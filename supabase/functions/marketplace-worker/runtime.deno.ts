@@ -44,14 +44,19 @@ Deno.test('local OAuth storage, rotation fencing, inbox to single central invent
     const push = (topic: string, path: string, id: string) =>
       db`select ml_private.record_event('7',${JSON.stringify([topic, path, id])})`;
     let updated = '2026-01-02T00:00:00Z';
-    const http = async (url: RequestInfo | URL) =>
-      Response.json(
+    let listingPrice=10;
+    const http = async (url: RequestInfo | URL,init?:RequestInit) => {
+      if(String(url).endsWith('/items/MLB1')&&init?.method==='PUT'){
+        const body=JSON.parse(String(init.body));if(body.price!=null)listingPrice=body.price;
+        return Response.json({});
+      }
+      return Response.json(
         String(url).endsWith('/items/MLB1')
           ? {
             id: 'MLB1',
             seller_id: 7,
             title: 'Produto',
-            price: 10,
+            price: listingPrice,
             status: 'active',
             last_updated: updated,
             variations: [],
@@ -66,9 +71,16 @@ Deno.test('local OAuth storage, rotation fencing, inbox to single central invent
             order_items: [{ item: { id: 'MLB1' }, quantity: 1 }],
           },
       );
+    };
     const settings = { clientId: 'app', clientSecret: 'fixture', redirect: 'https://example.test/' };
     await push('items', '/items/MLB1', 'item');
     assert.equal(await work(db, vault, settings, http), 'done');
+    await db`update marketplace_accounts set listing_write_enabled=true where id=${f.account}`;
+    await db`select request_listing_command(${f.org},'ML',${f.account},'MLB1','','price',
+      ${{price:12.5}}::jsonb,'price-command')`;
+    assert.equal(await work(db,vault,settings,http),'done');
+    assert.equal(listingPrice,12.5);
+    assert.equal((await db`select status from listing_commands where idempotency_key='price-command'`)[0].status,'done');
     await db`insert into listing_mappings values(${f.org},'ML',${f.account},'MLB1','',md5('inv-var')::uuid)`;
     for (const id of ['order', 'duplicate', 'older']) {
       if (id === 'older') updated = '2026-01-01T00:00:00Z';

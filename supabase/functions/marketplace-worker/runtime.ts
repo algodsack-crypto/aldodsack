@@ -20,6 +20,41 @@ export async function work(
   http: typeof fetch,
 ) {
   const worker = crypto.randomUUID();
+  const [command] = await db`select * from public.claim_listing_command(${worker},'ML')`;
+  if(command){
+    try{
+      const {organization_id:org,account_id:account}=command;
+      const [initial]=await db`select seller,expires_at from ml_private.accounts where org=${org} and account=${account}`;
+      if(!initial)throw Error('reauthorization_required');
+      if(+initial.expires_at<=Date.now()+60000)await rotate(settings,rotationStore(db,vault,org,initial.seller),account,http);
+      await db.begin(async sql=>{
+        const [locked]=await sql`select c.* from listing_commands c where c.id=${command.id}
+          and c.status='running' and c.worker_id=${worker} and c.lease_expires_at>now() for update`;
+        if(!locked)throw Error('lease_expired');
+        const [a]=await sql`select m.*,p.listing_write_enabled from ml_private.accounts m
+          join marketplace_accounts p on (p.organization_id,p.id,p.channel)=(m.org,m.account,'ML')
+          where m.org=${org} and m.account=${account} and not m.recovery
+            and p.status='connected' and p.listing_write_enabled for update`;
+        if(!a)throw Error('reauthorization_required');
+        const token=(await vault.open(a.cipher,org+'/'+account)).access_token;
+        const api=provider({token,seller:a.seller,stockEnabled:a.stock_enabled,listingEnabled:a.listing_write_enabled},http);
+        const item=locked.kind==='price'
+          ? await api.price(locked.external_listing_id,Number(locked.payload.price))
+          : await api.status(locked.external_listing_id,locked.payload.status);
+        await imports(sql,a as Scope).item(item);
+        await sql`update listing_commands set status='done',completed_at=now(),worker_id=null,lease_expires_at=null,error_message=null where id=${locked.id}`;
+      });
+      return 'done';
+    }catch(error){
+      const {status,retryAfter,message}=error as {status?:number;retryAfter?:number;message?:string};
+      const retry=command.attempt<10&&(status?providerError(status).retryable:
+        !['ownership','writes_disabled','reauthorization_required','invalid_price','invalid_status'].includes(message??''));
+      await db`update listing_commands set status=${retry?'queued':'failed'},worker_id=null,lease_expires_at=null,
+        error_message=${message??'provider_error'},available_at=now()+${retryAfter??0}*interval '1 second',
+        completed_at=${retry?null:new Date()} where id=${command.id} and worker_id=${worker}`;
+      return retry?'retry':'failed';
+    }
+  }
   const [job] = await db`select * from ml_private.claim_jobs(${worker},1,'ML')`;
   if (!job) return 'idle';
   try {
@@ -41,7 +76,7 @@ export async function work(
         await sql`select * from ml_private.accounts where org=${org} and account=${account} and not recovery for update`;
       if (!a) throw Error('reauthorization_required');
       const token = (await vault.open(a.cipher, org + '/' + account)).access_token;
-      const api = provider({ token, seller: a.seller, stockEnabled: a.stock_enabled }, http);
+      const api = provider({ token, seller: a.seller, stockEnabled: a.stock_enabled, listingEnabled: false }, http);
       const writer = imports(sql, a as Scope);
       const jobData = JSON.parse(event.event_key);
       const [topic, id, target] = jobData;
@@ -101,15 +136,14 @@ export async function work(
   }
 }
 export function serveWorker() {
-  const db = database(),
-    vault = encryption(required('ML_ENCRYPTION_KEY')),
-    settings = config(),
-    key = required('ML_WORKER_KEY');
   Deno.serve(async (request) => {
+    const key=Deno.env.get('ML_WORKER_KEY');
+    if(!key)return json({},503);
     if (request.method !== 'POST' || request.headers.get('authorization') !== 'Bearer ' + key) {
       return json({}, 403);
     }
     try {
+      const db=database(),vault=encryption(required('ML_ENCRYPTION_KEY')),settings=config();
       return json({ status: await work(db, vault, settings, fetch) });
     } catch {
       return json({}, 503);

@@ -8,11 +8,14 @@ import Login from './features/auth/Login';
 import { useSession } from './features/auth/useSession';
 import { supabase } from './lib/supabase';
 import UpdateBanner from './features/update/UpdateBanner';
+import DashboardPage from './features/dashboard/DashboardPage';
+import ListingsPage from './features/listings/ListingsPage';
+import SetupPage from './features/setup/SetupPage';
 
 export default function App() {
   const { userId, loading } = useSession();
 
-  const [page, setPage] = useState<'catalog' | 'home' | 'orders' | 'inventory' | 'mappings' | 'integrations'>('home');
+  const [page, setPage] = useState<'dashboard' | 'catalog' | 'home' | 'orders' | 'inventory' | 'mappings' | 'listings' | 'setup' | 'integrations'>('home');
 
   const [signOutError, setSignOutError] = useState(false);
   async function signOut() {
@@ -31,7 +34,7 @@ export default function App() {
     <div className="shell">
       <header>Gerenciador E-commerce</header>
       {userId && <UpdateBanner />}
-      <main className={userId && (page === 'inventory' || page === 'mappings') ? 'panel panel-wide' : 'panel'}>
+      <main className={userId && ['dashboard','inventory','mappings','listings','orders'].includes(page) ? 'panel panel-wide' : 'panel'}>
         {!supabase ? (
           <p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p>
         ) : loading ? (
@@ -42,10 +45,13 @@ export default function App() {
               <h1>Início</h1>
               <nav aria-label="Menu principal">
                 <button onClick={() => setPage('catalog')}>Cadastro de SKU</button>
+                <button onClick={() => setPage('dashboard')}>Painel operacional</button>
                 <button onClick={() => setPage('orders')}>Pedidos</button>
                 <button onClick={() => setPage('inventory')}>Estoque central</button>
                 <button onClick={() => setPage('mappings')}>Vínculos de anúncios</button>
+                <button onClick={() => setPage('listings')}>Anúncios e preços</button>
                 <button onClick={() => setPage('integrations')}>Integrações</button>
+                <button onClick={() => setPage('setup')}>Configuração e importação</button>
                 <button onClick={signOut}>Sair</button>
               </nav>
               {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
@@ -54,10 +60,13 @@ export default function App() {
             <>
               <button onClick={() => setPage('home')}>Voltar ao início</button>
               {page === 'integrations' && <IntegrationsPage key={userId} />}
+              {page === 'dashboard' && <DashboardPage key={userId} />}
               {page === 'catalog' && <CatalogPage key={userId} />}
               {page === 'orders' && <OrdersPage key={userId} />}
               {page === 'inventory' && <InventoryPage key={userId} userId={userId} />}
               {page === 'mappings' && <MappingPage key={userId} />}
+              {page === 'listings' && <ListingsPage key={userId} />}
+              {page === 'setup' && <SetupPage key={userId} />}
             </>
           )
         ) : (

@@ -1,5 +1,5 @@
 import { providerError } from '../../_shared/integrations/helpers.ts';
-type Account = { seller: string; token: string; stockEnabled: boolean };
+type Account = { seller: string; token: string; stockEnabled: boolean; listingEnabled?: boolean };
 type Target = { product?: string; store?: string; node?: string; variation?: string };
 type Location = { type: string; store_id: string | number; network_node_id: string; quantity: number };
 type Variant = { id: number; available_quantity: number; user_product_id?: string };
@@ -46,6 +46,16 @@ export function provider(account: Account, http: typeof fetch) {
     if (reply.warnings?.length || reply.cause?.some((c) => c.type === 'warning') || actual !== expected) {
       throw Error('stock_unverified');
     }
+  }
+  async function mutateListing(id:string,body:Record<string,unknown>,matches:(item:Record<string,unknown>)=>boolean){
+    if(account.listingEnabled!==true)throw Error('writes_disabled');
+    const initial=await item(id);
+    if(matches(initial))return initial;
+    const result=await request('/items/'+id,body);
+    const current=await item(id);
+    if(result.data.warnings?.length||result.data.cause?.some((cause:{type:string})=>cause.type==='warning')||!matches(current))
+      throw Error('listing_unverified');
+    return current;
   }
   return {
     item,
@@ -147,6 +157,14 @@ export function provider(account: Account, http: typeof fetch) {
           q,
         );
       }
+    },
+    async price(id:string,value:number){
+      if(!Number.isFinite(value)||value<0||value!==Math.round(value*100)/100)throw Error('invalid_price');
+      return mutateListing(id,{price:value},current=>Number(current.price)===value);
+    },
+    async status(id:string,value:'active'|'paused'){
+      if(!['active','paused'].includes(value))throw Error('invalid_status');
+      return mutateListing(id,{status:value},current=>current.status===value);
     },
   };
 }
