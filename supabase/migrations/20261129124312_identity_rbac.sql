@@ -9,17 +9,31 @@ update public.organization_members set business_role=case role
 create function public.sync_membership_roles() returns trigger
 language plpgsql set search_path='' as $$
 begin
-  if new.business_role is null then
+  if tg_op='INSERT' then
+    if new.business_role is null then
+      new.business_role:=case new.role
+        when 'owner' then 'administrator'::public.business_role
+        when 'member' then 'operator'::public.business_role
+        else 'viewer'::public.business_role end;
+    else
+      new.role:=case new.business_role
+        when 'administrator' then 'owner'::public.organization_role
+        when 'manager' then 'owner'::public.organization_role
+        when 'operator' then 'member'::public.organization_role
+        else 'viewer'::public.organization_role end;
+    end if;
+  elsif new.business_role is distinct from old.business_role then
+    new.role:=case new.business_role
+      when 'administrator' then 'owner'::public.organization_role
+      when 'manager' then 'owner'::public.organization_role
+      when 'operator' then 'member'::public.organization_role
+      else 'viewer'::public.organization_role end;
+  elsif new.role is distinct from old.role then
     new.business_role:=case new.role
       when 'owner' then 'administrator'::public.business_role
       when 'member' then 'operator'::public.business_role
       else 'viewer'::public.business_role end;
   end if;
-  new.role:=case new.business_role
-    when 'administrator' then 'owner'::public.organization_role
-    when 'manager' then 'owner'::public.organization_role
-    when 'operator' then 'member'::public.organization_role
-    else 'viewer'::public.organization_role end;
   return new;
 end $$;
 

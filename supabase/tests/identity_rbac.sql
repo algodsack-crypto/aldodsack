@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
-select plan(19);
+select plan(20);
 
 select has_type('public', 'business_role', 'business role enum exists');
 select has_table('public', 'role_permissions', 'permission matrix exists');
@@ -53,6 +53,8 @@ insert into auth.users(id) values ('10000000-0000-0000-0000-000000000005');
 insert into organization_members(organization_id,user_id,role) values
  ('10000000-0000-0000-0000-000000000012','10000000-0000-0000-0000-000000000005','owner');
 select is((select business_role from organization_members where user_id='10000000-0000-0000-0000-000000000005'), 'administrator'::business_role, 'legacy owner is mapped automatically');
+update organization_members set role='viewer' where user_id='10000000-0000-0000-0000-000000000005';
+select is((select business_role from organization_members where user_id='10000000-0000-0000-0000-000000000005'), 'viewer'::business_role, 'legacy role updates remain compatible');
 
 set local role authenticated;
 set local request.jwt.claim.sub='10000000-0000-0000-0000-000000000001';
