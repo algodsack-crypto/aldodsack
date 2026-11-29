@@ -17,6 +17,15 @@ create schema extensions;
 grant usage on schema extensions to anon, authenticated, service_role;
 create schema auth;
 create table auth.users(id uuid primary key);
+create schema storage;
+create table storage.buckets(
+  id text primary key, name text not null, public boolean not null default false,
+  file_size_limit bigint, allowed_mime_types text[]
+);
+create table storage.objects(
+  id uuid primary key default gen_random_uuid(), bucket_id text not null references storage.buckets(id),
+  name text not null, unique(bucket_id,name)
+);
 create function auth.uid() returns uuid language sql stable as $$
 select coalesce(nullif(current_setting('request.jwt.claim.sub', true),''),
 nullif(current_setting('request.jwt.claims',true),'')::jsonb->>'sub')::uuid
@@ -47,5 +56,13 @@ done
 "${sql[@]}" -c "create database scenario_test template postgres"
 PGDATABASE=scenario_test "${sql[@]}" -f tests/foundation/store.psql
 PGDATABASE=scenario_test FOUNDATION_SOCKET="$PGHOST" npx --no-install vitest run --environment jsdom tests/foundation/scenario.test.jsx
+if [[ -n "${DENO_BIN:-}" ]]; then
+  "${sql[@]}" -c 'create database ml_scenario template postgres'
+  PGDATABASE=ml_scenario "${sql[@]}" -f supabase/tests/fixtures/inventory.psql
+  ML_TEST_DATABASE=ml_scenario ML_TEST_SOCKET="$PGHOST" ML_TEST_PORT="$PGPORT" "$DENO_BIN" test \
+    --no-config --no-lock --allow-env --allow-net --allow-read --allow-write \
+    supabase/functions/marketplace-worker/runtime.deno.ts
+fi
+bash supabase/tests/integration-race.sh
 bash supabase/tests/inventory-race.sh
 PGDATABASE=upgrade_test bash supabase/tests/order-upgrade.sh

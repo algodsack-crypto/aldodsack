@@ -1,0 +1,77 @@
+name: Publicar aplicativo Windows
+on:
+  push:
+    branches: [main]
+    paths: ['src/**', 'src-tauri/**', 'package.json', 'package-lock.json']
+  workflow_dispatch:
+permissions:
+  contents: write
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+      - run: supabase link --project-ref hjtdappsrhbxgjzeexdd --password "$SUPABASE_DB_PASSWORD"
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      - run: supabase db push --linked --include-all
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      - run: supabase functions deploy windows-updates --project-ref hjtdappsrhbxgjzeexdd
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+
+  release:
+    needs: backend
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - name: Validar configuração pública do aplicativo
+        shell: pwsh
+        env:
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:VITE_SUPABASE_PUBLISHABLE_KEY) -or -not $env:VITE_SUPABASE_PUBLISHABLE_KEY.StartsWith('sb_publishable_')) {
+            throw 'Configure VITE_SUPABASE_PUBLISHABLE_KEY nos segredos do repositório.'
+          }
+      - name: Configurar chave pública do atualizador
+        shell: pwsh
+        env:
+          UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+        run: (Get-Content src-tauri/tauri.conf.json -Raw).Replace('REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY', $env:UPDATER_PUBLIC_KEY) | Set-Content src-tauri/tauri.conf.json
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        with:
+          tagName: app-v__VERSION__
+          releaseName: Gerenciador E-commerce v__VERSION__
+          releaseBody: Atualização automática do Gerenciador E-commerce.
+          releaseDraft: false
+          prerelease: false
+      - name: Enviar instalador privado e ativar versão
+        shell: pwsh
+        env:
+          SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $artifact = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.nsis.zip' | Select-Object -First 1
+          if (-not $artifact) { throw 'Pacote de atualização NSIS não encontrado' }
+          $signature = (Get-Content ($artifact.FullName + '.sig') -Raw).Trim()
+          $artifactPath = "$version/$($artifact.Name)"
+          $headers = @{ Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"; apikey = $env:SUPABASE_SERVICE_ROLE_KEY }
+          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-releases/$artifactPath" -Headers ($headers + @{ 'x-upsert' = 'false' }) -ContentType 'application/octet-stream' -InFile $artifact.FullName
+          $body = @{ p_version=$version; p_arch='x86_64'; p_signature=$signature; p_artifact_path=$artifactPath; p_notes='Atualização automática do Gerenciador E-commerce.' } | ConvertTo-Json
+          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/rest/v1/rpc/promote_desktop_release" -Headers ($headers + @{ Prefer = 'return=minimal' }) -ContentType 'application/json' -Body $body
