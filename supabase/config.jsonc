@@ -1,0 +1,13 @@
+{
+  "$schema": "https://supabase.com/schemas/config/v1.json",
+  "project_id": "aldodsack",
+  "api": {
+    "auto_expose_new_tables": false
+  },
+  "db": {
+    "major_version": 17,
+    "seed": {
+      "enabled": false
+    }
+  }
+}

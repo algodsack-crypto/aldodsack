@@ -1,0 +1,64 @@
+import CatalogPage from './features/catalog/CatalogPage';
+import { useState } from 'react';
+import OrdersPage from './features/orders/OrdersPage';
+import InventoryPage from './features/inventory/InventoryPage';
+import MappingPage from './features/mappings/MappingPage';
+import Login from './features/auth/Login';
+import { useSession } from './features/auth/useSession';
+import { supabase } from './lib/supabase';
+
+export default function App() {
+  const { userId, loading } = useSession();
+
+  const [page, setPage] = useState<'catalog' | 'home' | 'orders' | 'inventory' | 'mappings'>('home');
+
+  const [signOutError, setSignOutError] = useState(false);
+  async function signOut() {
+    if (!supabase) return;
+    setSignOutError(false);
+    try {
+      const { error } = await supabase.auth.signOut({ scope: 'local' });
+      if (error) throw error;
+      setPage('home');
+    } catch {
+      setSignOutError(true);
+    }
+  }
+
+  return (
+    <div className="shell">
+      <header>Gerenciador E-commerce</header>
+      <main className={userId && (page === 'inventory' || page === 'mappings') ? 'panel panel-wide' : 'panel'}>
+        {!supabase ? (
+          <p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p>
+        ) : loading ? (
+          <p role="status">Carregando sessão…</p>
+        ) : userId ? (
+          page === 'home' ? (
+            <>
+              <h1>Início</h1>
+              <nav aria-label="Menu principal">
+                <button onClick={() => setPage('catalog')}>Cadastro de SKU</button>
+                <button onClick={() => setPage('orders')}>Pedidos</button>
+                <button onClick={() => setPage('inventory')}>Estoque central</button>
+                <button onClick={() => setPage('mappings')}>Vínculos de anúncios</button>
+                <button onClick={signOut}>Sair</button>
+              </nav>
+              {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
+            </>
+          ) : (
+            <>
+              <button onClick={() => setPage('home')}>Voltar ao início</button>
+              {page === 'catalog' && <CatalogPage key={userId} />}
+              {page === 'orders' && <OrdersPage key={userId} />}
+              {page === 'inventory' && <InventoryPage key={userId} userId={userId} />}
+              {page === 'mappings' && <MappingPage key={userId} />}
+            </>
+          )
+        ) : (
+          <Login auth={supabase.auth} />
+        )}
+      </main>
+    </div>
+  );
+}
