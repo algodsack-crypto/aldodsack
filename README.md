@@ -1,6 +1,6 @@
 # Gerenciador E-commerce
 
-Aplicativo Windows para controlar o estoque central e consultar os pedidos e anúncios de uma organização. Comece pelo [guia de uso](docs/usuario/primeiros-passos.md). A [arquitetura](docs/architecture.md) descreve o processamento e a próxima entrega.
+Aplicativo Windows para controlar estoque central, pedidos e vínculos de anúncios do Mercado Livre e da Shopee. Comece pelo [guia de uso](docs/usuario/primeiros-passos.md). A [entrega MVP](docs/integrations/ENTREGA-MVP.md) separa o que funciona do que depende de credenciais externas.
 
 ## Executar o aplicativo
 
@@ -12,6 +12,10 @@ Instale Node.js 24, Rust estável (mínimo 1.92) e, no Windows, as ferramentas d
 | VITE_SUPABASE_PUBLISHABLE_KEY | Chave publicável do mesmo projeto, com prefixo `sb_publishable_` |
 
 Use `npm run tauri -- dev` para abrir o aplicativo e `npm run tauri -- build --no-bundle -- --locked` para compilar o executável. A chave publicável fica visível no cliente. Mantenha credenciais privilegiadas exclusivamente no servidor.
+
+## Publicar uma atualização
+
+Aumente a versão em `src-tauri/tauri.conf.json` e `src-tauri/Cargo.toml` e integre a alteração em `main`. O workflow **Publicar aplicativo Windows** aplica o backend no Supabase E-commerce, gera e assina o instalador NSIS, publica a release e ativa o artefato privado. Na próxima abertura, o aplicativo oferece **Instalar atualização** e reinicia já atualizado, sem desinstalação manual.
 
 ## Verificar a base
 

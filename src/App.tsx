@@ -1,3 +1,4 @@
+import IntegrationsPage from './features/integrations/IntegrationsPage';
 import CatalogPage from './features/catalog/CatalogPage';
 import { useState } from 'react';
 import OrdersPage from './features/orders/OrdersPage';
@@ -6,11 +7,12 @@ import MappingPage from './features/mappings/MappingPage';
 import Login from './features/auth/Login';
 import { useSession } from './features/auth/useSession';
 import { supabase } from './lib/supabase';
+import UpdateBanner from './features/update/UpdateBanner';
 
 export default function App() {
   const { userId, loading } = useSession();
 
-  const [page, setPage] = useState<'catalog' | 'home' | 'orders' | 'inventory' | 'mappings'>('home');
+  const [page, setPage] = useState<'catalog' | 'home' | 'orders' | 'inventory' | 'mappings' | 'integrations'>('home');
 
   const [signOutError, setSignOutError] = useState(false);
   async function signOut() {
@@ -28,6 +30,7 @@ export default function App() {
   return (
     <div className="shell">
       <header>Gerenciador E-commerce</header>
+      {userId && <UpdateBanner />}
       <main className={userId && (page === 'inventory' || page === 'mappings') ? 'panel panel-wide' : 'panel'}>
         {!supabase ? (
           <p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p>
@@ -42,6 +45,7 @@ export default function App() {
                 <button onClick={() => setPage('orders')}>Pedidos</button>
                 <button onClick={() => setPage('inventory')}>Estoque central</button>
                 <button onClick={() => setPage('mappings')}>Vínculos de anúncios</button>
+                <button onClick={() => setPage('integrations')}>Integrações</button>
                 <button onClick={signOut}>Sair</button>
               </nav>
               {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
@@ -49,6 +53,7 @@ export default function App() {
           ) : (
             <>
               <button onClick={() => setPage('home')}>Voltar ao início</button>
+              {page === 'integrations' && <IntegrationsPage key={userId} />}
               {page === 'catalog' && <CatalogPage key={userId} />}
               {page === 'orders' && <OrdersPage key={userId} />}
               {page === 'inventory' && <InventoryPage key={userId} userId={userId} />}

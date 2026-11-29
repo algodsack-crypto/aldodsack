@@ -1,0 +1,40 @@
+import { json } from '../_shared/integrations/helpers.ts';
+import type { oauth } from './index.ts';
+type Identity = { session: string; actor: string };
+export function oauthHandler(
+  config: { redirect: string },
+  authenticate: (req: Request, org: string, account: string) => Promise<Identity | null>,
+  service: ReturnType<typeof oauth>,
+) {
+  return async (request: Request) => {
+    try {
+      const url = new URL(request.url);
+      if (request.method === 'GET') {
+        const callback = new URL(config.redirect);
+        if (url.origin !== callback.origin || url.pathname !== callback.pathname) return json({}, 400);
+        if (url.searchParams.getAll('state').length !== 1 || url.searchParams.getAll('code').length !== 1) {
+          return json({}, 400);
+        }
+        const fixed = new URLSearchParams(url.searchParams);
+        fixed.delete('state');
+        fixed.delete('code');
+        if (fixed.toString() !== callback.searchParams.toString()) return json({}, 400);
+        return json({
+          status: await service.callback(
+            url.searchParams.get('state') ?? '',
+            url.searchParams.get('code') ?? '',
+          ),
+        });
+      }
+      if (request.method !== 'POST') return json({}, 405);
+      const { org, account, action } = await request.json();
+      const identity = await authenticate(request, org, account);
+      if (!identity) return json({}, 403);
+      if (action === 'status') return json({ connected: await service.status(identity.session) });
+      if (action && action !== 'start') return json({}, 400);
+      return json({ url: await service.start(org, account, identity.session) });
+    } catch {
+      return json({ erro: 'Não foi possível concluir a conexão.' }, 400);
+    }
+  };
+}
