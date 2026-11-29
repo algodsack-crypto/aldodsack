@@ -1,9 +1,11 @@
 import { useState, type FormEvent } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import PasswordRecovery from './PasswordRecovery';
 
 const retryMessage = 'Não foi possível entrar. Tente novamente.';
 
 export default function Login({ auth }: { auth: SupabaseClient['auth'] }) {
+  const [recovering, setRecovering] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
 
@@ -32,6 +34,8 @@ export default function Login({ auth }: { auth: SupabaseClient['auth'] }) {
     }
   }
 
+  if (recovering) return <PasswordRecovery auth={auth} mode="request" onBack={() => setRecovering(false)} />;
+
   return (
     <>
       <h1>Entrar</h1>
@@ -51,6 +55,7 @@ export default function Login({ auth }: { auth: SupabaseClient['auth'] }) {
         <input id="password" name="password" type="password" autoComplete="current-password" required />
         {error && <p role="alert">{error}</p>}
         <button type="submit" disabled={pending}>{pending ? 'Entrando…' : 'Entrar'}</button>
+        <button type="button" onClick={() => setRecovering(true)}>Esqueci minha senha</button>
       </form>
     </>
   );

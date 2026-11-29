@@ -7,7 +7,10 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "lint": "tsc --noEmit --noUnusedLocals --noUnusedParameters && node --check scripts/verify-edge-functions.mjs",
     "test": "node --test \"supabase/functions/**/*.test.mjs\" && vitest run --environment jsdom",
+    "test:security": "npm audit --audit-level=high",
+    "verify:functions": "node scripts/verify-edge-functions.mjs",
     "tauri": "tauri",
     "test:db": "bash tests/foundation/database.sh"
   },

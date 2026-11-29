@@ -5,28 +5,20 @@ on:
     paths: ['src/**', 'src-tauri/**', 'package.json', 'package-lock.json']
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   backend:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: supabase/setup-cli@v1
-      - run: supabase link --project-ref hjtdappsrhbxgjzeexdd --password "$SUPABASE_DB_PASSWORD"
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-      - run: supabase db push --linked --include-all
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
-          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
-      - run: supabase functions deploy windows-updates --project-ref hjtdappsrhbxgjzeexdd
-        env:
-          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+    if: ${{ github.ref == 'refs/heads/main' }}
+    uses: ./.github/workflows/deploy-backend.yml
+    with:
+      environment: production
 
   release:
     needs: backend
+    environment: production
+    permissions:
+      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -34,19 +26,23 @@ jobs:
         with: { node-version: 24, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
-      - name: Validar configuração pública do aplicativo
+      - name: Validar segredos e configurar o atualizador
         shell: pwsh
         env:
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:VITE_SUPABASE_PUBLISHABLE_KEY) -or -not $env:VITE_SUPABASE_PUBLISHABLE_KEY.StartsWith('sb_publishable_')) {
-            throw 'Configure VITE_SUPABASE_PUBLISHABLE_KEY nos segredos do repositório.'
+            throw 'Configure VITE_SUPABASE_PUBLISHABLE_KEY nos segredos do ambiente.'
           }
-      - name: Configurar chave pública do atualizador
-        shell: pwsh
-        env:
-          UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
-        run: (Get-Content src-tauri/tauri.conf.json -Raw).Replace('REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY', $env:UPDATER_PUBLIC_KEY) | Set-Content src-tauri/tauri.conf.json
+          foreach ($name in @('TAURI_UPDATER_PUBLIC_KEY', 'TAURI_SIGNING_PRIVATE_KEY', 'SUPABASE_SERVICE_ROLE_KEY')) {
+            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
+              throw "Configure $name nos segredos do ambiente."
+            }
+          }
+          (Get-Content src-tauri/tauri.conf.json -Raw).Replace('REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY', $env:TAURI_UPDATER_PUBLIC_KEY) | Set-Content src-tauri/tauri.conf.json
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
