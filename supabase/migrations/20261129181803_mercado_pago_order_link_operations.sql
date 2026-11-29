@@ -6,6 +6,21 @@ create table mp_private.order_link_audit(
 );
 create index order_link_audit_org_time on mp_private.order_link_audit(org,recorded_at desc,id);
 
+create table mp_private.legacy_order_links(
+  org uuid not null,
+  mp_channel text not null,
+  mp_account uuid not null,
+  external_reference text not null,
+  order_id uuid not null,
+  marketplace_channel text not null,
+  marketplace_account_id uuid not null,
+  archived_at timestamptz not null default clock_timestamp(),
+  archive_reason text not null check(archive_reason in('ambiguous_account_mapping','missing_account_mapping')),
+  primary key(org,mp_account,external_reference)
+);
+comment on table mp_private.legacy_order_links is
+  'Recoverable snapshot of pre-operational Mercado Pago order links that cannot satisfy the account mapping constraint.';
+
 create table mp_private.account_links(
   org uuid not null,mp_account uuid not null,marketplace_channel text not null check(marketplace_channel in('ML','Shopee')),
   marketplace_account_id uuid not null,configured_by uuid not null references auth.users(id),updated_at timestamptz not null default now(),
@@ -30,6 +45,15 @@ select l.org,l.mp_account,'legacy_removed',l.marketplace_channel,l.marketplace_a
 from mp_private.order_links l left join mp_private.account_links a on(a.org,a.mp_account)=(l.org,l.mp_account)
   and (a.marketplace_channel,a.marketplace_account_id)=(l.marketplace_channel,l.marketplace_account_id)
 where a.mp_account is null;
+insert into mp_private.legacy_order_links(org,mp_channel,mp_account,external_reference,order_id,
+  marketplace_channel,marketplace_account_id,archive_reason)
+select l.org,l.mp_channel,l.mp_account,l.external_reference,l.order_id,l.marketplace_channel,l.marketplace_account_id,
+  case when exists(select from mp_private.account_links a where(a.org,a.mp_account)=(l.org,l.mp_account))
+    then 'ambiguous_account_mapping' else 'missing_account_mapping' end
+from mp_private.order_links l
+where not exists(select from mp_private.account_links a
+  where(a.org,a.mp_account,a.marketplace_channel,a.marketplace_account_id)=
+    (l.org,l.mp_account,l.marketplace_channel,l.marketplace_account_id));
 delete from mp_private.order_links l where not exists(select from mp_private.account_links a
   where(a.org,a.mp_account,a.marketplace_channel,a.marketplace_account_id)=
     (l.org,l.mp_account,l.marketplace_channel,l.marketplace_account_id));
@@ -39,7 +63,9 @@ alter table mp_private.order_links add constraint order_links_operational_accoun
   references mp_private.account_links(org,mp_account,marketplace_channel,marketplace_account_id) on delete cascade;
 alter table mp_private.account_links enable row level security;
 alter table mp_private.order_link_audit enable row level security;
-revoke all on mp_private.account_links,mp_private.order_link_audit from public,anon,authenticated,service_role;
+alter table mp_private.legacy_order_links enable row level security;
+revoke all on mp_private.account_links,mp_private.order_link_audit,mp_private.legacy_order_links
+  from public,anon,authenticated,service_role;
 
 create function public.configure_mercado_pago_account_link(
   requested_org uuid,requested_mp_account uuid,requested_channel text,requested_marketplace_account uuid

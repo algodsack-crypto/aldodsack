@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(47);
+select plan(49);
 \ir fixtures/inventory.psql
 select has_schema('mp_private','private Mercado Pago schema exists');
 select ok(not has_schema_privilege('authenticated','mp_private','usage'),'private schema is not exposed');
@@ -12,6 +12,9 @@ select has_table('mp_private','order_links','explicit payment-order links exist'
 select has_table('mp_private','payment_reviews','chargeback review inbox exists');
 select has_table('mp_private','account_links','operational account links exist');
 select has_table('mp_private','order_link_audit','link audit exists');
+select has_table('mp_private','legacy_order_links','ambiguous legacy links are archived before operational constraints');
+select ok(not has_table_privilege('authenticated','mp_private.legacy_order_links','select'),
+  'legacy payment links remain private');
 select col_not_null('mp_private','accounts','cipher','encrypted grant is required');
 select ok(not has_table_privilege('authenticated','mp_private.accounts','select'),'tokens cannot be selected by clients');
 select has_function('mp_private','record_event',array['text','text','text','text','jsonb'],'verified inbox RPC exists');
