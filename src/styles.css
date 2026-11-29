@@ -1,0 +1,73 @@
+:root {
+  font-family: system-ui, sans-serif;
+  color: #142b29;
+  background: #edf3f1;
+}
+
+body { margin: 0; }
+
+.shell > header {
+  background: #153c37;
+  color: white;
+  padding: 1rem clamp(1rem, 5vw, 3rem);
+  font-weight: 650;
+}
+
+.panel {
+  max-width: 24rem;
+  margin: clamp(1rem, 8vh, 4rem) auto;
+  width: calc(100% - 2rem);
+  box-sizing: border-box;
+  padding: clamp(1rem, 5vw, 2rem);
+  background: white;
+  border: 1px solid #cbdad6;
+  border-radius: 0.75rem;
+}
+
+h1 { margin: 0 0 1.25rem; }
+form { display: grid; gap: 0.625rem; }
+form label { font-weight: 600; }
+
+input, button {
+  font: inherit;
+  padding: 0.625rem 0.75rem;
+  border: 1px solid #69857e;
+  border-radius: 0.375rem;
+}
+
+button {
+  margin-top: 0.5rem;
+  background: #176256;
+  color: white;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.65; cursor: wait; }
+[role="alert"] { color: #9d241c; }
+
+.panel-wide { max-width: 76rem; }
+.panel-wide > button { margin: 0 0 1rem; }
+.table-scroll { overflow-x: auto; }
+.table-scroll table { width: 100%; border-collapse: collapse; }
+.table-scroll th, .table-scroll td {
+  padding: 0.625rem;
+  border-bottom: 1px solid #cbdad6;
+  text-align: left;
+}
+.table-scroll th { white-space: nowrap; }
+.panel-wide select {
+  font: inherit;
+  padding: 0.5rem;
+  border: 1px solid #69857e;
+  border-radius: 0.375rem;
+}
+.panel-wide fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  gap: 0.75rem;
+  margin: 0;
+  border: 1px solid #cbdad6;
+}
+.panel-wide fieldset label { display: grid; gap: 0.25rem; }
+[aria-label="Menu principal"] { display: flex; flex-wrap: wrap; gap: 0.5rem; }
