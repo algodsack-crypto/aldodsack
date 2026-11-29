@@ -1,78 +1,73 @@
-import IntegrationsPage from './features/integrations/IntegrationsPage';
-import CatalogPage from './features/catalog/CatalogPage';
 import { useState } from 'react';
-import OrdersPage from './features/orders/OrdersPage';
-import InventoryPage from './features/inventory/InventoryPage';
-import MappingPage from './features/mappings/MappingPage';
-import Login from './features/auth/Login';
-import { useSession } from './features/auth/useSession';
-import { supabase } from './lib/supabase';
-import UpdateBanner from './features/update/UpdateBanner';
+import AppShell, { AuthorizedRoute, type AppRoute } from './components/AppShell';
+import { ToastProvider } from './components/ToastProvider';
+import CatalogPage from './features/catalog/CatalogPage';
 import DashboardPage from './features/dashboard/DashboardPage';
+import Login from './features/auth/Login';
+import PasswordRecovery from './features/auth/PasswordRecovery';
+import { useSession } from './features/auth/useSession';
+import IntegrationsPage from './features/integrations/IntegrationsPage';
+import InventoryPage from './features/inventory/InventoryPage';
 import ListingsPage from './features/listings/ListingsPage';
+import MappingPage from './features/mappings/MappingPage';
+import OrdersPage from './features/orders/OrdersPage';
+import PricingPage from './features/pricing/PricingPage';
+import ReportsPage from './features/reports/ReportsPage';
+import SettingsPage from './features/settings/SettingsPage';
 import SetupPage from './features/setup/SetupPage';
+import SyncPage from './features/sync/SyncPage';
+import UpdateBanner from './features/update/UpdateBanner';
+import { OrganizationProvider, OrganizationSelector, useOrganization } from './features/organizations/OrganizationScope';
+import { supabase } from './lib/supabase';
 
-export default function App() {
-  const { userId, loading } = useSession();
+function RouteContent({ route, userId }: { route: AppRoute; userId: string }) {
+  if (route === 'home') return <><h1>Início</h1><p>Use a navegação lateral para acessar estoque, pedidos, anúncios e relatórios.</p></>;
+  if (route === 'integrations') return <IntegrationsPage key={userId} />;
+  if (route === 'dashboard') return <DashboardPage key={userId} />;
+  if (route === 'reports') return <ReportsPage key={userId} />;
+  if (route === 'catalog') return <CatalogPage key={userId} />;
+  if (route === 'orders') return <OrdersPage key={userId} />;
+  if (route === 'inventory') return <InventoryPage key={userId} userId={userId} />;
+  if (route === 'mappings') return <MappingPage key={userId} />;
+  if (route === 'listings') return <ListingsPage key={userId} />;
+  if (route === 'pricing') return <PricingPage key={userId} />;
+  if (route === 'setup') return <SetupPage key={userId} />;
+  if (route === 'settings') return <SettingsPage key={userId} userId={userId} />;
+  return <SyncPage key={userId} />;
+}
 
-  const [page, setPage] = useState<'dashboard' | 'catalog' | 'home' | 'orders' | 'inventory' | 'mappings' | 'listings' | 'setup' | 'integrations'>('home');
-
+function AuthenticatedApp({ userId }: { userId: string }) {
+  const [route, setRoute] = useState<AppRoute>('home');
   const [signOutError, setSignOutError] = useState(false);
+  const [mandatoryUpdate, setMandatoryUpdate] = useState(false);
+  const { role } = useOrganization();
+
   async function signOut() {
     if (!supabase) return;
     setSignOutError(false);
     try {
       const { error } = await supabase.auth.signOut({ scope: 'local' });
       if (error) throw error;
-      setPage('home');
-    } catch {
-      setSignOutError(true);
-    }
+      setRoute('home');
+    } catch { setSignOutError(true); }
   }
 
-  return (
-    <div className="shell">
-      <header>Gerenciador E-commerce</header>
-      {userId && <UpdateBanner />}
-      <main className={userId && ['dashboard','inventory','mappings','listings','orders'].includes(page) ? 'panel panel-wide' : 'panel'}>
-        {!supabase ? (
-          <p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p>
-        ) : loading ? (
-          <p role="status">Carregando sessão…</p>
-        ) : userId ? (
-          page === 'home' ? (
-            <>
-              <h1>Início</h1>
-              <nav aria-label="Menu principal">
-                <button onClick={() => setPage('catalog')}>Cadastro de SKU</button>
-                <button onClick={() => setPage('dashboard')}>Painel operacional</button>
-                <button onClick={() => setPage('orders')}>Pedidos</button>
-                <button onClick={() => setPage('inventory')}>Estoque central</button>
-                <button onClick={() => setPage('mappings')}>Vínculos de anúncios</button>
-                <button onClick={() => setPage('listings')}>Anúncios e preços</button>
-                <button onClick={() => setPage('integrations')}>Integrações</button>
-                <button onClick={() => setPage('setup')}>Configuração e importação</button>
-                <button onClick={signOut}>Sair</button>
-              </nav>
-              {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
-            </>
-          ) : (
-            <>
-              <button onClick={() => setPage('home')}>Voltar ao início</button>
-              {page === 'integrations' && <IntegrationsPage key={userId} />}
-              {page === 'dashboard' && <DashboardPage key={userId} />}
-              {page === 'catalog' && <CatalogPage key={userId} />}
-              {page === 'orders' && <OrdersPage key={userId} />}
-              {page === 'inventory' && <InventoryPage key={userId} userId={userId} />}
-              {page === 'mappings' && <MappingPage key={userId} />}
-              {page === 'listings' && <ListingsPage key={userId} />}
-              {page === 'setup' && <SetupPage key={userId} />}
-            </>
-          )
-        ) : (
-          <Login auth={supabase.auth} />
-        )}
-      </main>
-    </div>
-  );
+  return <ToastProvider>
+    <UpdateBanner onMandatoryChange={setMandatoryUpdate} />
+    <AuthorizedRoute route={route} role={role} onRedirect={setRoute}>{safeRoute =>
+      <AppShell route={safeRoute} onNavigate={setRoute} role={role} onSignOut={() => void signOut()} blocked={mandatoryUpdate} organizationControl={<OrganizationSelector />}>
+        {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
+        <RouteContent route={safeRoute} userId={userId} />
+      </AppShell>
+    }</AuthorizedRoute>
+  </ToastProvider>;
+}
+
+export default function App() {
+  const { userId, loading, recoveryMode } = useSession();
+  if (!supabase) return <main className="auth-panel"><p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p></main>;
+  if (loading) return <main className="auth-panel"><p role="status">Carregando sessão…</p></main>;
+  if (recoveryMode) return <main className="auth-panel"><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void supabase!.auth.signOut({ scope: 'local' })} /></main>;
+  if (!userId) return <main className="auth-panel"><Login auth={supabase.auth} /></main>;
+  return <OrganizationProvider userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
 }

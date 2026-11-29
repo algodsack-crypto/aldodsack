@@ -1,26 +1,68 @@
 # Gerenciador E-commerce
 
-Aplicativo Windows para controlar estoque central, pedidos e vínculos de anúncios do Mercado Livre e da Shopee. Comece pelo [guia de uso](docs/usuario/primeiros-passos.md). A [entrega MVP](docs/integrations/ENTREGA-MVP.md) separa o que funciona do que depende de credenciais externas.
+Windows desktop ERP for centralized catalog, inventory, orders, pricing, listings, reports and marketplace operations. The desktop is Tauri 2 + React/TypeScript; Supabase Postgres is the transactional source of truth. The interface and [complete operator manual](docs/usuario/manual-completo.md) are in Brazilian Portuguese.
 
-O fluxo operacional inclui painel e alertas configuráveis, estoque central, pedidos com itens e exportação CSV, anúncios/preços auditáveis, onboarding da primeira loja e importação de até 5.000 SKUs por arquivo. Uma alteração de anúncio fica como rascunho enquanto a conta não possui escrita habilitada; quando habilitada, o worker valida propriedade, aplica e relê o anúncio antes de confirmar.
+## Honest delivery status
 
-## Executar o aplicativo
+The repository contains the complete inventory, order, financial, mapping, pricing, reporting, synchronization, Mercado Livre, Mercado Pago, Shopee v2 adapter and signed-updater code with automated coverage. It is **not production-activated by source code alone**. All providers still require owner-provisioned applications, secrets and controlled acceptance; Shopee writes remain fail-closed until official Open Platform partner approval and account capabilities are present. A signed Windows release and an in-place previous-to-current upgrade also require real signing/release secrets.
 
-Instale Node.js 24, Rust estável (mínimo 1.92) e, no Windows, as ferramentas de compilação C++ do Visual Studio, o Windows SDK e o WebView2. Execute `npm ci` na raiz. Copie `.env.example` para `.env` e configure os valores públicos antes de iniciar ou compilar.
+See the [completion matrix](docs/completion-matrix.md) for requirement-by-requirement evidence and external gates. No Sorax repository, database or account belongs to this project.
 
-| Variável | Valor esperado |
+## Quick start
+
+Requirements: Node.js 24, npm 11, Rust stable (minimum 1.92), Supabase CLI 3.4, PostgreSQL 17 + pgTAP + `prove`, and the Windows C++ build tools/WebView2 for native bundles.
+
+```bash
+npm ci
+cp .env.example .env
+npm run typecheck
+npm test
+npm run build
+npm run test:db
+npm run tauri -- dev
+```
+
+Set only the public values in `.env`:
+
+| Variable | Purpose |
 | --- | --- |
-| VITE_SUPABASE_URL | URL HTTPS do projeto E-commerce indicada no exemplo e permitida pela política do aplicativo |
-| VITE_SUPABASE_PUBLISHABLE_KEY | Chave publicável do mesmo projeto, com prefixo `sb_publishable_` |
+| `VITE_SUPABASE_URL` | HTTPS URL of the dedicated E-commerce Supabase project |
+| `VITE_SUPABASE_PUBLISHABLE_KEY` | Public `sb_publishable_...` key for that same project |
 
-Use `npm run tauri -- dev` para abrir o aplicativo e `npm run tauri -- build --no-bundle -- --locked` para compilar o executável. A chave publicável fica visível no cliente. Mantenha credenciais privilegiadas exclusivamente no servidor.
+Never put provider client secrets, refresh tokens, service-role keys or signing private keys in `.env`, the desktop bundle, chat, issues or source control.
 
-## Publicar uma atualização
+## Documentation
 
-Aumente a versão em `src-tauri/tauri.conf.json` e `src-tauri/Cargo.toml` e integre a alteração em `main`. O workflow **Publicar aplicativo Windows** aplica o backend no Supabase E-commerce, gera e assina o instalador NSIS, publica a release e ativa o artefato privado. Na próxima abertura, o aplicativo oferece **Instalar atualização** e reinicia já atualizado, sem desinstalação manual.
+- [Architecture](docs/architecture.md)
+- [Development and environments](docs/development.md)
+- [Database and RLS](docs/database-and-rls.md)
+- [Security](docs/security.md)
+- [Marketplace integrations](docs/integrations/marketplaces.md)
+- [Release and automatic update](docs/release-and-update.md)
+- [Backup and recovery](docs/backup-recovery.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Manual completo do usuário](docs/usuario/manual-completo.md)
 
-## Verificar a base
+## Verification
 
-Execute `npm run typecheck`, `npm test` e `npm run build`. A suíte padrão executa testes Node das integrações, componentes, CSV e empacotamento do frontend.
+```bash
+npm ci
+npm run typecheck
+npm run lint
+npm run verify:functions
+npm test
+npm run build
+npm run test:security
+npm run test:db
+bash tests/foundation/task11-handoff.sh
 
-No Linux, instale PostgreSQL 17 com cliente, pgTAP e o executor TAP `prove` (Perl), coloque os binários do PostgreSQL no PATH e execute `npm run test:db` como usuário sem privilégios de sistema. O comando cria um cluster temporário com socket privado, aplica as migrações e executa os testes SQL, a jornada da interface, a disputa de estoque e a atualização de pedidos legados. O cluster é removido ao sair. A CI também verifica formatação, Clippy, testes Rust e compilação nativa no Windows.
+cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml --locked
+```
+
+The Windows job in [`.github/workflows/check.yml`](.github/workflows/check.yml) is authoritative for native Tauri compilation. Local Linux Rust verification can require GTK/WebKit system libraries that are not part of a Windows bundle.
+
+## Deploy and release
+
+Backend deployment is environment-gated by [`.github/workflows/deploy-backend.yml`](.github/workflows/deploy-backend.yml). Windows releases are built, signed and promoted by [`.github/workflows/release-windows.yml`](.github/workflows/release-windows.yml). Follow the [release runbook](docs/release-and-update.md); never run production deployment with staging references or reuse secrets across environments.

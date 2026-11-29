@@ -5,6 +5,7 @@ select plan(11);
 \ir fixtures/inventory.psql
 insert into marketplace_accounts(organization_id,channel,id,name)
 values(md5('inv-org')::uuid,'ML',md5('cmd-account')::uuid,'Conta');
+update marketplace_accounts set capabilities='["price.write","listing.edit"]' where id=md5('cmd-account')::uuid;
 insert into listings values(md5('inv-org')::uuid,'ML',md5('cmd-account')::uuid,'MLB1','Caneca',10,'active');
 insert into listing_variations values(md5('inv-org')::uuid,'ML',md5('cmd-account')::uuid,'MLB1','V1');
 set local role authenticated;
@@ -26,7 +27,7 @@ select throws_ok($$select request_listing_command(md5('inv-org')::uuid,'ML',md5(
 reset role;
 update marketplace_accounts set status='connected',listing_write_enabled=true where id=md5('cmd-account')::uuid;
 select is((select status from listing_commands),'queued','habilitar capacidade enfileira rascunho');
-select is((select status from claim_listing_command(md5('worker-1')::uuid,'ML')),'running','worker reivindica comando');
+select is((select status from claim_listing_command(md5('worker-1')::uuid,'ML')),'processing','worker reivindica comando');
 update listing_commands set lease_expires_at=now()-interval '1 second';
 select is((select attempt from claim_listing_command(md5('worker-2')::uuid,'ML')),2,'lease expirado é recuperado');
 select * from finish();

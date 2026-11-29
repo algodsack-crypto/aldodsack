@@ -3,6 +3,7 @@
 set -eu
 cd "$(dirname "$0")"
 psql -Xq -v ON_ERROR_STOP=1 -f fixtures/inventory.psql
+psql -Xq -v ON_ERROR_STOP=1 -c "update organization_members set business_role='manager'"
 cmd() {
   psql -XqAt -v ON_ERROR_STOP=1 <<SQL
 begin;

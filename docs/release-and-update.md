@@ -1,0 +1,65 @@
+# Release and automatic update runbook
+
+## Preconditions
+
+Use the protected GitHub `production` environment. Configure these secrets there, never in source or chat:
+
+- `VITE_SUPABASE_PUBLISHABLE_KEY`
+- `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, `SUPABASE_SERVICE_ROLE_KEY`
+- `TAURI_UPDATER_PUBLIC_KEY`
+- `TAURI_SIGNING_PRIVATE_KEY`, optionally `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`
+
+The updater public key is compiled into the app; its matching private key stays only in GitHub. The backend project must be the E-commerce project and the workflow must run from current `main`.
+
+Backend deployment prerequisites (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD`, provider/worker Edge secrets) are separate from release prerequisites. The backend script automatically deploys migrations/functions and rotates `SYNC_SCHEDULER_KEY`; it does not create provider applications, supply ML/MP/Shopee credentials, rotate token-encryption keys, create signing keys or perform marketplace/live-upgrade acceptance. Those remain manual external gates.
+
+## Version and policy
+
+1. Choose SemVer `X.Y.Z` and update both `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`/lock state.
+2. Choose `stable` or `beta`.
+3. Set `minimum_version` no higher than the release version.
+4. Set `mandatory=true` only when older clients cannot safely continue.
+5. Write release notes without secrets or customer data.
+
+## Publication
+
+Dispatch **Publicar aplicativo Windows** or merge an eligible version change to `main`. The workflow:
+
+1. deploys migrations/functions and performs failure-safe scheduler rotation;
+2. validates release inputs and secrets;
+3. builds and signs the NSIS updater bundle;
+4. creates the GitHub release;
+5. uploads the private `.nsis.zip` and reads its `.sig`;
+6. calls `promote_desktop_release`, which validates artifact path, version, channel, architecture, minimum version and signature before activating it.
+
+The active feed is served by `windows-updates`; the raw service-role storage URL is never exposed. Stable/beta are independent. Release rows are retained indefinitely.
+
+## Client behavior
+
+- Checks run at startup and after changing update channel.
+- Optional updates show release notes, progress and **Atualizar agora** / **Lembrar depois**. Deferral expires automatically after 24 hours while the app remains open.
+- If installed version is below `minimum_version`, normal content is blocked and deferral is unavailable.
+- Tauri verifies the signature, downloads, installs in passive mode and restarts in place. User settings and Supabase data are not removed.
+- A platform, architecture, channel, signature or feed mismatch fails closed with recovery guidance.
+
+## Verification before promotion
+
+Automated checks validate the feed contract, mandatory policy and UI states. With real secrets, additionally verify:
+
+1. GitHub artifact contains `.exe`, `.nsis.zip`, matching `.sig` and release metadata.
+2. Supabase Storage path is `<channel>/<version>/<artifact>` and the active row matches it.
+3. Feed response contains Tauri fields `version`, `url`, `signature` and release notes, plus the enforced minimum/mandatory policy used by the client.
+4. Install the previous signed version on a clean Windows VM, update through the app, restart and confirm the current version, local preferences and login flow.
+5. Test an intentionally invalid signature in staging and confirm installation is rejected.
+
+Do not claim a signed release or in-place upgrade passed when real signing/release secrets are unavailable. Repository tests prove structure, not production activation.
+
+## Recovery
+
+- **Build/sign failure:** no release is promoted; fix and rerun.
+- **Upload succeeds, promotion fails:** the orphan object is inactive; investigate and remove it through an approved storage maintenance change.
+- **Bad active release:** publish a new compatible forward-fix. Database rollback is not automatic.
+- **Client cannot update:** provide the same signed installer from the protected release channel; installing over the current version preserves data. Never ask users to uninstall first unless Tauri/vendor support explicitly requires it.
+- **Schema incompatibility:** keep migrations expanded and publish a client compatible with that schema. A client rollback is allowed only while `minimum_version` and schema remain compatible.
+
+See [backup/recovery](backup-recovery.md) and [troubleshooting](troubleshooting.md).

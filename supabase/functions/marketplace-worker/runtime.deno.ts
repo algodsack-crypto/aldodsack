@@ -17,7 +17,10 @@ Deno.test('local OAuth storage, rotation fencing, inbox to single central invent
   try {
     const [f] =
       await db`select md5('inv-org')::uuid org,md5('inv-user')::uuid actor,md5('ml')::uuid account,md5('origem')::uuid warehouse`;
-    await db`insert into marketplace_accounts(organization_id,channel,id,name) values(${f.org},'ML',${f.account},'ML')`;
+    await db`update organization_members set business_role='manager' where organization_id=${f.org} and user_id=${f.actor}`;
+    await db`insert into marketplace_accounts(organization_id,channel,id,name,capabilities)
+      values(${f.org},'ML',${f.account},'ML',
+        '["catalog.read","orders.read","stock.read","price.read","price.write","listing.edit"]'::jsonb)`;
     const vault = encryption(btoa('x'.repeat(32))), store = oauthStore(db, vault);
     const t = {
       org: f.org,
@@ -77,21 +80,26 @@ Deno.test('local OAuth storage, rotation fencing, inbox to single central invent
     assert.equal(await work(db, vault, settings, http), 'done');
     await db`update marketplace_accounts set listing_write_enabled=true where id=${f.account}`;
     await db`select request_listing_command(${f.org},'ML',${f.account},'MLB1','','price',
-      ${{price:12.5}}::jsonb,'price-command')`;
-    assert.equal(await work(db,vault,settings,http),'done');
+      '{"price":12.5}'::jsonb,'price-command')`;
+    const commandOutcome=await work(db,vault,settings,http);
+    const [commandState]=await db`select status,error_message from listing_commands where idempotency_key='price-command'`;
+    assert.equal(commandOutcome,'done',commandState.error_message);
     assert.equal(listingPrice,12.5);
-    assert.equal((await db`select status from listing_commands where idempotency_key='price-command'`)[0].status,'done');
+    assert.equal((await db`select status from listing_commands where idempotency_key='price-command'`)[0].status,'confirmed');
     await db`insert into listing_mappings values(${f.org},'ML',${f.account},'MLB1','',md5('inv-var')::uuid)`;
     for (const id of ['order', 'duplicate', 'older']) {
       if (id === 'older') updated = '2026-01-01T00:00:00Z';
       await push('orders_v2', '/orders/1', id);
-      assert.equal(await work(db, vault, settings, http), 'done');
+      const orderOutcome=await work(db, vault, settings, http);
+      const [orderJob]=await db`select status,last_error_message from sync_jobs order by created_at desc limit 1`;
+      assert.equal(orderOutcome,'done',orderJob.last_error_message??orderJob.status);
     }
     assert.equal(
       (await db`select available from stock_balances where organization_id=${f.org}`)[0].available,
       4,
     );
     await db`update ml_private.accounts set stock_enabled=true`;
+    await db`update marketplace_accounts set capabilities=capabilities||'["stock.write"]'::jsonb where id=${f.account}`;
     const target = { product: 'MLBU1', store: 'other', node: 'node' };
     await db`select ml_private.record_event('7',${JSON.stringify(['stock', 'MLB1', target, 'stock'])})`;
     let writes = 0;

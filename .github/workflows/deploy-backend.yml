@@ -1,0 +1,48 @@
+name: Publicar backend
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Ambiente do Supabase
+        type: choice
+        options: [staging, production]
+        default: staging
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    if: ${{ inputs.environment == 'staging' || github.ref == 'refs/heads/main' }}
+    environment: ${{ inputs.environment || 'production' }}
+    concurrency:
+      group: supabase-deploy-${{ inputs.environment || 'production' }}
+      queue: max
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Aplicar migrações e publicar funções
+        shell: bash
+        env:
+          DEPLOY_ENVIRONMENT: ${{ inputs.environment || 'production' }}
+          PRODUCTION_SUPABASE_PROJECT_REF: hjtdappsrhbxgjzeexdd
+          STAGING_SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+        run: bash scripts/deploy-backend.sh

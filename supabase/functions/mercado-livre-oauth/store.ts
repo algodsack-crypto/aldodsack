@@ -48,6 +48,22 @@ export function oauthStore(db: Database, vault: Vault) {
         await db`update ml_private.transactions set handoff_until=null where session=${session} and handoff_until>now() returning hash`;
       return rows.length > 0;
     },
+    async disconnect(org: string, account: string) {
+      const [row] = await db`select seller,cipher from ml_private.accounts where org=${org} and account=${account}`;
+      if (!row) {
+        await db`update marketplace_accounts set status='disconnected',listing_write_enabled=false,capabilities='[]'::jsonb
+          where organization_id=${org} and channel='ML' and id=${account}`;
+        return null;
+      }
+      const grant = await vault.open(row.cipher, org + '/' + account);
+      await db.begin(async (sql) => {
+        await sql`delete from integration_token_refs where organization_id=${org} and channel='ML' and account_id=${account}`;
+        await sql`delete from ml_private.accounts where org=${org} and account=${account}`;
+        await sql`update marketplace_accounts set status='disconnected',listing_write_enabled=false,capabilities='[]'::jsonb
+          where organization_id=${org} and channel='ML' and id=${account}`;
+      });
+      return { seller: String(row.seller), accessToken: String(grant.access_token) };
+    },
   };
 }
 

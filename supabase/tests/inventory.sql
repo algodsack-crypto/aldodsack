@@ -2,8 +2,10 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path = public, extensions;
 \ir fixtures/inventory.psql
+update organization_members set business_role='manager';
 insert into auth.users(id) values (md5('outro-ator')::uuid);
-insert into organization_members values (md5('inv-org')::uuid,md5('outro-ator')::uuid,'member');
+insert into organization_members(organization_id,user_id,role,business_role)
+ values (md5('inv-org')::uuid,md5('outro-ator')::uuid,'member','manager');
 insert into organizations values (md5('outra-loja')::uuid,'Outra loja');
 insert into warehouses values (md5('externo')::uuid,md5('outra-loja')::uuid,'Depósito externo');
 select plan(21);

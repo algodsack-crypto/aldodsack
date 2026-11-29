@@ -1,0 +1,30 @@
+{
+  "error": "",
+  "message": "",
+  "request_id": "fixture-request",
+  "response": {
+    "more": false,
+    "next_cursor": "",
+    "order_list": [
+      {
+        "order_sn": "240101ABC",
+        "order_status": "COMPLETED",
+        "update_time": 1795940000,
+        "pay_time": 1795939900,
+        "currency": "BRL",
+        "total_amount": 49.9,
+        "item_list": [
+          {
+            "item_id": 101,
+            "model_id": 201,
+            "model_quantity_purchased": 2,
+            "model_discounted_price": 24.95
+          }
+        ],
+        "payment_method": "Credit Card",
+        "shipping_carrier": "Shopee Xpress",
+        "tracking_number": "BR123"
+      }
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ListingTable, filterListings, isValidPrice, type Listing } from './ListingsPage';
+import { ListingTable, ListingWorkspace, filterListings, isValidPrice, type Listing } from './ListingsPage';
 
 const listings: Listing[] = [
   { organization_id: 'org', channel: 'ML', account_id: 'a', account_name: 'Principal',
@@ -33,8 +33,25 @@ it('solicita preço e pausa sem alterar o valor confirmado localmente', async ()
   await userEvent.clear(price);
   await userEvent.type(price, '31.50');
   await userEvent.click(screen.getByRole('button', { name: 'Solicitar preço de Caneca azul' }));
-  expect(request).toHaveBeenCalledWith(listings[0], 'price', { price: 31.5 });
+  expect(request).toHaveBeenCalledWith(listings[0], 'price', { price_minor: 3150 });
   expect(screen.getByText(/R\$\s*29,90/)).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Pausar Caneca azul' }));
   expect(request).toHaveBeenLastCalledWith(listings[0], 'status', { status: 'paused' });
+});
+
+it('abre o editor real pelo fluxo de anúncios com capacidades da conta', async () => {
+  const preview=vi.fn(async()=>({token:'t',hash:'h',affected:1,expires_at:'2099-01-01'}));
+  render(<ListingWorkspace listings={[listings[0]]} capabilities={{ 'ML:a': ['listing.edit', 'price.write'] }}
+    requestCommand={vi.fn(async()=>undefined)}
+    previewCommand={preview}
+    applyCommand={vi.fn(async()=>({affected:1}))} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Editar Caneca azul' }));
+  expect(screen.getByRole('group', { name: 'Editor do anúncio' })).toBeTruthy();
+  expect((screen.getByLabelText('Título') as HTMLInputElement).disabled).toBe(false);
+  await userEvent.click(screen.getByRole('button', { name: 'Pré-visualizar alteração' }));
+  expect(preview).toHaveBeenCalledWith('org',[{
+    channel:'ML',account_id:'a',external_listing_id:'MLB1',external_variation_id:'V1',kind:'edit',
+    idempotency_key:expect.any(String),payload:{title:'Caneca azul',description:'',images:[],attributes:{},
+      variations:[],status:'active'},
+  }]);
 });

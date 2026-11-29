@@ -122,3 +122,20 @@ test('callback binds static redirect query and rejects ambiguous state', async (
   }
   assert.equal((await handle(new Request(redirect + '&state=s&code=c'))).status, 200);
 });
+
+test('disconnect revokes the Mercado Livre application and removes local credentials', async () => {
+  const { oauth } = await import('./index.ts');
+  let removed = 0, method = '';
+  const service = oauth(config, {
+    start: async () => {}, consume: async () => null, connect: async () => {}, redeem: async () => false,
+    disconnect: async () => { removed++; return { seller: '12', accessToken: 'secret-token' }; },
+  }, async (url, init) => {
+    method = init.method;
+    assert.equal(new URL(url).pathname, '/users/12/applications/app');
+    assert.equal(init.headers.Authorization, 'Bearer secret-token');
+    return new Response(null, { status: 204 });
+  });
+  assert.deepEqual(await service.disconnect('org', 'account'), { disconnected: true, providerRevoked: true });
+  assert.equal(method, 'DELETE');
+  assert.equal(removed, 1);
+});

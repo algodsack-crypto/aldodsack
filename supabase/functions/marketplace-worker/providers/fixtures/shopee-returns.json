@@ -1,0 +1,20 @@
+{
+  "error": "",
+  "message": "",
+  "request_id": "fixture-return",
+  "response": {
+    "more": false,
+    "next_cursor": "",
+    "return": [
+      {
+        "return_sn": "RET-1",
+        "order_sn": "240101ABC",
+        "status": "ACCEPTED",
+        "reason": "DAMAGED_ITEM",
+        "create_time": 1795940000,
+        "update_time": 1795940100,
+        "item": [{ "item_id": 101, "model_id": 201, "amount": 1 }]
+      }
+    ]
+  }
+}

@@ -1,6 +1,7 @@
 \set ON_ERROR_STOP on
 begin;
 \ir fixtures/inventory.psql
+update organization_members set business_role='manager';
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::uuid::text,true);
 do $$
