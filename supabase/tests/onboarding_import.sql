@@ -4,7 +4,7 @@ set local search_path=public,extensions;
 select plan(6);
 insert into auth.users(id) values(md5('new-user')::uuid);
 set local role authenticated;
-set local request.jwt.claim.sub=md5('new-user')::text;
+select set_config('request.jwt.claim.sub',md5('new-user')::text,true);
 select lives_ok($$select bootstrap_organization('Minha loja')$$,'cria primeira organização');
 select is((select count(*) from organization_members where user_id=md5('new-user')::uuid and role='owner'),1::bigint,'usuário vira proprietário');
 select lives_ok($$select import_catalog_rows((select organization_id from organization_members where user_id=md5('new-user')::uuid),

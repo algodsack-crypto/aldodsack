@@ -8,7 +8,7 @@ values(md5('inv-org')::uuid,'ML',md5('cmd-account')::uuid,'Conta');
 insert into listings values(md5('inv-org')::uuid,'ML',md5('cmd-account')::uuid,'MLB1','Caneca',10,'active');
 insert into listing_variations values(md5('inv-org')::uuid,'ML',md5('cmd-account')::uuid,'MLB1','V1');
 set local role authenticated;
-set local request.jwt.claim.sub=md5('inv-user')::text;
+select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 
 select lives_ok($$select request_listing_command(md5('inv-org')::uuid,'ML',md5('cmd-account')::uuid,
   'MLB1','V1','price','{"price":12.50}'::jsonb,'price-1')$$,'aceita alteração válida');

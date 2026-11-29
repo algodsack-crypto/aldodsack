@@ -14,7 +14,7 @@ select is((select unmapped from operational_dashboard where organization_id=md5(
 select is((select count(*) from replenishment_alerts where organization_id=md5('inv-org')::uuid and kind='stockout'),1::bigint,'gera alerta de ruptura');
 select is((select count(*) from replenishment_alerts where organization_id=md5('inv-org')::uuid and kind='unmapped'),1::bigint,'gera alerta sem vínculo');
 set local role authenticated;
-set local request.jwt.claim.sub=md5('inv-user')::text;
+select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 select is((select count(*) from operational_dashboard),1::bigint,'visão respeita organização do usuário');
 select * from finish();
 rollback;
