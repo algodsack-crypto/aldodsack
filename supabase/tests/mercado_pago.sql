@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(49);
+select plan(50);
 \ir fixtures/inventory.psql
 select has_schema('mp_private','private Mercado Pago schema exists');
 select ok(not has_schema_privilege('authenticated','mp_private','usage'),'private schema is not exposed');
@@ -12,9 +12,10 @@ select has_table('mp_private','order_links','explicit payment-order links exist'
 select has_table('mp_private','payment_reviews','chargeback review inbox exists');
 select has_table('mp_private','account_links','operational account links exist');
 select has_table('mp_private','order_link_audit','link audit exists');
-select has_table('mp_private','legacy_order_links','ambiguous legacy links are archived before operational constraints');
-select ok(not has_table_privilege('authenticated','mp_private.legacy_order_links','select'),
-  'legacy payment links remain private');
+select has_function('mp_private','enforce_operational_order_link',array[]::text[],
+  'future payment links are guarded without rewriting history');
+select has_trigger('mp_private','order_links','enforce_operational_order_link_before_write',
+  'operational guard applies to future order links');
 select col_not_null('mp_private','accounts','cipher','encrypted grant is required');
 select ok(not has_table_privilege('authenticated','mp_private.accounts','select'),'tokens cannot be selected by clients');
 select has_function('mp_private','record_event',array['text','text','text','text','jsonb'],'verified inbox RPC exists');
@@ -42,10 +43,14 @@ select is((select count(*) from webhook_inbox where channel='MP'),1::bigint,'one
 select is((select count(*) from sync_jobs),1::bigint,'one worker job exists');
 insert into marketplace_accounts(organization_id,channel,id,name)
   values(md5('inv-org')::uuid,'ML',md5('ml-account')::uuid,'Loja ML');
+insert into marketplace_accounts(organization_id,channel,id,name)
+  values(md5('inv-org')::uuid,'Shopee',md5('shopee-account')::uuid,'Loja Shopee');
 insert into orders(id,organization_id,channel,external_order_id,status,marketplace_account_id)
   values(md5('mp-order')::uuid,md5('inv-org')::uuid,'ML','ORDER-42','confirmed',md5('ml-account')::uuid);
 insert into orders(id,organization_id,channel,external_order_id,status,marketplace_account_id)
   values(md5('mp-order-manual')::uuid,md5('inv-org')::uuid,'ML','ORDER-43','confirmed',md5('ml-account')::uuid);
+insert into orders(id,organization_id,channel,external_order_id,status,marketplace_account_id)
+  values(md5('mp-order-unlinked')::uuid,md5('inv-org')::uuid,'Shopee','ORDER-44','confirmed',md5('shopee-account')::uuid);
 insert into organizations values(md5('other-org')::uuid,'Outra organização');
 insert into marketplace_accounts(organization_id,channel,id,name)
   values(md5('other-org')::uuid,'ML',md5('other-account')::uuid,'Conta externa');
@@ -76,6 +81,10 @@ select is((select count(*) from mp_private.order_link_audit where action='order_
 select throws_ok($$select * from mp_private.ensure_order_link(md5('inv-org')::uuid,md5('mp-account')::uuid,
   'ORDER-42','Shopee',md5('ml-account')::uuid)$$,'23503','account_not_linked',
   'mismatched channel fails closed');
+select throws_ok($$insert into mp_private.order_links(org,mp_account,external_reference,order_id,
+  marketplace_channel,marketplace_account_id) values(md5('inv-org')::uuid,md5('mp-account')::uuid,'UNLINKED-REF',
+  md5('mp-order-unlinked')::uuid,'Shopee',md5('shopee-account')::uuid)$$,'23503','account_not_linked',
+  'direct writes cannot bypass the operational account mapping');
 select lives_ok($$insert into mp_private.order_links(org,mp_account,external_reference,order_id,
   marketplace_channel,marketplace_account_id) values(md5('inv-org')::uuid,md5('mp-account')::uuid,'PAYMENT-REF',
   md5('mp-order-manual')::uuid,'ML',md5('ml-account')::uuid)$$,'explicit scoped order link is accepted');
