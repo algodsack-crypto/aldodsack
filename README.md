@@ -2,6 +2,8 @@
 
 Aplicativo Windows para controlar estoque central, pedidos e vínculos de anúncios do Mercado Livre e da Shopee. Comece pelo [guia de uso](docs/usuario/primeiros-passos.md). A [entrega MVP](docs/integrations/ENTREGA-MVP.md) separa o que funciona do que depende de credenciais externas.
 
+O fluxo operacional inclui painel e alertas configuráveis, estoque central, pedidos com itens e exportação CSV, anúncios/preços auditáveis, onboarding da primeira loja e importação de até 5.000 SKUs por arquivo. Uma alteração de anúncio fica como rascunho enquanto a conta não possui escrita habilitada; quando habilitada, o worker valida propriedade, aplica e relê o anúncio antes de confirmar.
+
 ## Executar o aplicativo
 
 Instale Node.js 24, Rust estável (mínimo 1.92) e, no Windows, as ferramentas de compilação C++ do Visual Studio, o Windows SDK e o WebView2. Execute `npm ci` na raiz. Copie `.env.example` para `.env` e configure os valores públicos antes de iniciar ou compilar.
@@ -19,6 +21,6 @@ Aumente a versão em `src-tauri/tauri.conf.json` e `src-tauri/Cargo.toml` e inte
 
 ## Verificar a base
 
-Execute `npm run typecheck`, `npm test` e `npm run build`. A suíte padrão executa os testes Node da função de estoque, os componentes e os testes de empacotamento do frontend.
+Execute `npm run typecheck`, `npm test` e `npm run build`. A suíte padrão executa testes Node das integrações, componentes, CSV e empacotamento do frontend.
 
 No Linux, instale PostgreSQL 17 com cliente, pgTAP e o executor TAP `prove` (Perl), coloque os binários do PostgreSQL no PATH e execute `npm run test:db` como usuário sem privilégios de sistema. O comando cria um cluster temporário com socket privado, aplica as migrações e executa os testes SQL, a jornada da interface, a disputa de estoque e a atualização de pedidos legados. O cluster é removido ao sair. A CI também verifica formatação, Clippy, testes Rust e compilação nativa no Windows.

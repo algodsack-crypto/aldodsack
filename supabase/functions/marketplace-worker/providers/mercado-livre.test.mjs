@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 async function fixture(responses, enabled = true) {
   const { provider } = await import('./mercado-livre.ts');
   const calls = [];
-  const api = provider({ seller: '7', token: 'fixture', stockEnabled: enabled }, async (url, init) => {
+  const api = provider({ seller: '7', token: 'fixture', stockEnabled: enabled, listingEnabled: enabled }, async (url, init) => {
     calls.push([new URL(url).pathname, init]);
     const next = responses.shift();
     assert.ok(next);
@@ -80,6 +80,18 @@ test('legacy variation preserves siblings, accepts empty PUT response, verifies 
 test('provider warning cause fails verification even when quantity matches', async () => {
   const { api } = await fixture([[item], [{ cause: [{ type: 'warning' }] }], [item]]);
   await assert.rejects(api.stock('MLB1', {}, async () => 2), /stock_unverified/);
+});
+
+test('listing price and status writes verify the authoritative item',async()=>{
+  const priced={...item,price:12.34,status:'active'};
+  const paused={...priced,status:'paused'};
+  const {api,calls}=await fixture([[item],[{}],[priced],[priced],[{}],[paused],[paused]]);
+  assert.equal((await api.price('MLB1',12.34)).price,12.34);
+  assert.equal((await api.status('MLB1','paused')).status,'paused');
+  assert.deepEqual(JSON.parse(calls[1][1].body),{price:12.34});
+  assert.deepEqual(JSON.parse(calls[4][1].body),{status:'paused'});
+  await api.status('MLB1','paused');
+  assert.equal(calls.filter(([,init])=>init.method==='PUT').length,2);
 });
 
 test('warehouse stock binds a migrated variant to its own User Product', async () => {
