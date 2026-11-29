@@ -47,4 +47,4 @@ fi
 functions=$(node scripts/verify-edge-functions.mjs --list)
 mapfile -t function_names <<< "$functions"
 npm exec -- supabase db push --remote="$project_ref" --include-all --yes
-npm exec -- supabase functions deploy --remote="$project_ref" --use-api --yes "${function_names[@]}"
+bash scripts/rotate-sync-scheduler.sh "$project_ref" "${function_names[@]}"

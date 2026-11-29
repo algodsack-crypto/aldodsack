@@ -10,16 +10,83 @@ import { json, providerError } from '../_shared/integrations/helpers.ts';
 import { rotate } from '../mercado-livre-oauth/index.ts';
 import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { provider } from './providers/mercado-livre.ts';
-import { imports, type Scope } from './persistence.ts';
+import { claimReconciliationJob,dispatchInventoryOutbox,finishReconciliationJob,guardSyncStockWrite,imports,
+  startReconciliationJob,type Scope } from './persistence.ts';
 import { dispatch } from './index.ts';
+import type{ListingCommand}from'../_shared/integrations/provider-contract.ts';
+import { processMercadoPago } from './mercado-pago-runtime.ts';
+import { classifySyncError,computeRetryDelay,executeConvergentWrite } from './sync-runtime.ts';
+import{processShopee,type ShopeeSettings}from'./shopee-runtime.ts';
+
+async function workReconciliation(db:Database,vault:Vault,settings:ReturnType<typeof config>,http:typeof fetch,worker:string){
+  const job=await claimReconciliationJob(db as never,worker);
+  if(!job)return 'idle';
+  if(!await startReconciliationJob(db as never,job.id,job.attempt,worker))return 'superseded';
+  try{
+    if(job.channel!=='ML')throw Error('provider_unavailable');
+    const [initial]=await db`select seller,expires_at from ml_private.accounts where org=${job.organization_id}
+      and account=${job.account_id}`;
+    if(!initial)throw Error('reauthorization_required');
+    if(+initial.expires_at<=Date.now()+60000)await rotate(settings,
+      rotationStore(db,vault,job.organization_id,initial.seller),job.account_id,http);
+    const [account]=await db`select m.*,p.listing_write_enabled,p.capabilities from ml_private.accounts m
+      join public.marketplace_accounts p on(p.organization_id,p.channel,p.id)=(m.org,'ML',m.account)
+      where m.org=${job.organization_id} and m.account=${job.account_id} and not m.recovery
+        and p.status='connected' and p.capabilities ? 'stock.write'`;
+    if(!account)throw Error('reauthorization_required');
+    const token=(await vault.open(account.cipher,job.organization_id+'/'+job.account_id)).access_token;
+    const api=provider({token,seller:account.seller,stockEnabled:account.stock_enabled,
+      listingEnabled:account.listing_write_enabled,capabilities:account.capabilities},http);
+    if(job.job_kind==='reconcile'){
+      const snapshot=await api.item(job.external_listing_id);
+      const variants=snapshot.variations??[];
+      const observed=job.external_variation_id
+        ? Number(variants.find((item:{id:number})=>String(item.id)===job.external_variation_id)?.available_quantity)
+        : Number(snapshot.available_quantity);
+      if(!Number.isSafeInteger(observed)||observed<0)throw Error('invalid_quantity');
+      const sourceTime=Date.parse(job.payload?.source_created_at??'');
+      const externalTime=Date.parse(snapshot.last_updated??'');
+      if(observed!==job.desired_quantity&&Number.isFinite(externalTime)&&Number.isFinite(sourceTime)&&externalTime>sourceTime){
+        await finishReconciliationJob(db as never,job.id,job.attempt,worker,{outcome:'conflict',code:'newer_external',
+          message:'O marketplace possui uma alteração externa mais recente.',providerVersion:snapshot.last_updated,
+          observedQuantity:observed});
+        return 'conflict';
+      }
+      if(observed===job.desired_quantity){
+        await finishReconciliationJob(db as never,job.id,job.attempt,worker,{outcome:'confirmed',
+          providerVersion:snapshot.last_updated,observedQuantity:observed});
+        return 'done';
+      }
+    }
+    const outcome=await executeConvergentWrite(job,
+      (_job,phase,writtenVersion)=>guardSyncStockWrite(db as never,job.id,job.attempt,worker,phase,writtenVersion),
+      async(_job,prepared)=>{
+        await api.stock(job.external_listing_id,{variation:job.external_variation_id},async()=>prepared.desiredQuantity);
+        return {providerVersion:String(prepared.sourceVersion),observedQuantity:prepared.desiredQuantity};
+      },
+      async(_job,result)=>{await finishReconciliationJob(db as never,job.id,job.attempt,worker,result)});
+    return outcome==='confirmed'?'done':'superseded';
+  }catch(error){
+    const value=error as {status?:number;retryAfter?:number;message?:string};
+    const classified=classifySyncError(value);
+    const retryAfterSeconds=classified.outcome==='retry'
+      ?Math.ceil(computeRetryDelay(job.attempt,classified.retryAfter)/1000):undefined;
+    await finishReconciliationJob(db as never,job.id,job.attempt,worker,{...classified,
+      message:value.message,retryAfterSeconds});
+    return classified.outcome==='retry'?'retry':'failed';
+  }
+}
 
 export async function work(
   db: Database,
   vault: Vault,
   settings: ReturnType<typeof config>,
   http: typeof fetch,
+  mercadoPago?: { vault: Vault; config: { clientId: string; clientSecret: string } },
+  shopee?:{vault:Vault;settings:ShopeeSettings},
 ) {
   const worker = crypto.randomUUID();
+  await dispatchInventoryOutbox(db as never,worker);
   const [command] = await db`select * from public.claim_listing_command(${worker},'ML')`;
   if(command){
     try{
@@ -29,31 +96,49 @@ export async function work(
       if(+initial.expires_at<=Date.now()+60000)await rotate(settings,rotationStore(db,vault,org,initial.seller),account,http);
       await db.begin(async sql=>{
         const [locked]=await sql`select c.* from listing_commands c where c.id=${command.id}
-          and c.status='running' and c.worker_id=${worker} and c.lease_expires_at>now() for update`;
+          and c.status='processing' and c.worker_id=${worker} and c.lease_expires_at>now() for update`;
         if(!locked)throw Error('lease_expired');
-        const [a]=await sql`select m.*,p.listing_write_enabled from ml_private.accounts m
+        const [a]=await sql`select m.*,p.listing_write_enabled,p.capabilities from ml_private.accounts m
           join marketplace_accounts p on (p.organization_id,p.id,p.channel)=(m.org,m.account,'ML')
           where m.org=${org} and m.account=${account} and not m.recovery
-            and p.status='connected' and p.listing_write_enabled for update`;
+            and p.status='connected' and p.listing_write_enabled
+            and p.capabilities ? ${locked.kind==='price'?'price.write':'listing.edit'}
+            and (${locked.kind!=='edit'||locked.payload.price_minor==null} or p.capabilities ? 'price.write') for update`;
         if(!a)throw Error('reauthorization_required');
         const token=(await vault.open(a.cipher,org+'/'+account)).access_token;
-        const api=provider({token,seller:a.seller,stockEnabled:a.stock_enabled,listingEnabled:a.listing_write_enabled},http);
-        const item=locked.kind==='price'
-          ? await api.price(locked.external_listing_id,Number(locked.payload.price))
-          : await api.status(locked.external_listing_id,locked.payload.status);
-        await imports(sql,a as Scope).item(item);
-        await sql`update listing_commands set status='done',completed_at=now(),worker_id=null,lease_expires_at=null,error_message=null where id=${locked.id}`;
+        const api=provider({token,seller:a.seller,stockEnabled:a.stock_enabled,listingEnabled:a.listing_write_enabled,
+          capabilities:a.capabilities},http);
+        const listingCommand:ListingCommand=locked.kind==='price'
+          ?{kind:'price',listingId:locked.external_listing_id,variationId:locked.external_variation_id??'',
+            priceMinor:Math.round(Number(locked.payload.price)*100),idempotencyKey:locked.idempotency_key}
+          :locked.kind==='status'?{kind:'status',listingId:locked.external_listing_id,status:locked.payload.status,
+            idempotencyKey:locked.idempotency_key}
+          :{kind:'edit',listingId:locked.external_listing_id,title:String(locked.payload.title),
+            description:String(locked.payload.description??''),attributes:Object.fromEntries(Object.entries(locked.payload.attributes??{})
+              .map(([key,value])=>[key,String(value)])),idempotencyKey:locked.idempotency_key};
+        await api.execute(listingCommand);const item=await api.listing(locked.external_listing_id);
+        await imports(sql,{...a,channel:'ML',providerLabel:'Mercado Livre'} as Scope).item(item);
+        await sql`update listing_commands set status='confirmed',completed_at=now(),worker_id=null,lease_expires_at=null,error_message=null where id=${locked.id}`;
       });
       return 'done';
     }catch(error){
       const {status,retryAfter,message}=error as {status?:number;retryAfter?:number;message?:string};
       const retry=command.attempt<10&&(status?providerError(status).retryable:
-        !['ownership','writes_disabled','reauthorization_required','invalid_price','invalid_status'].includes(message??''));
-      await db`update listing_commands set status=${retry?'queued':'failed'},worker_id=null,lease_expires_at=null,
-        error_message=${message??'provider_error'},available_at=now()+${retryAfter??0}*interval '1 second',
-        completed_at=${retry?null:new Date()} where id=${command.id} and worker_id=${worker}`;
+        !['ownership','writes_disabled','reauthorization_required','invalid_price','invalid_status','invalid_edit'].includes(message??''));
+      await db.begin(async sql=>{
+        await sql`update listing_commands set status=${retry?'retryable':'dead_letter'},worker_id=null,lease_expires_at=null,
+          error_message=${message??'provider_error'},completed_at=${retry?null:new Date()} where id=${command.id} and worker_id=${worker}`;
+        if(retry)await sql`update listing_commands set status='queued',available_at=now()+${retryAfter??0}*interval '1 second' where id=${command.id}`;
+      });
       return retry?'retry':'failed';
     }
+  }
+  if(shopee){const outcome=await processShopee(db,shopee.vault,shopee.settings,http,worker);if(outcome!=='idle')return outcome}
+  const reconciliation=await workReconciliation(db,vault,settings,http,worker);
+  if(reconciliation!=='idle')return reconciliation;
+  if (mercadoPago) {
+    const outcome = await processMercadoPago(db, mercadoPago.vault, mercadoPago.config, http);
+    if (outcome !== 'idle') return outcome;
   }
   const [job] = await db`select * from ml_private.claim_jobs(${worker},1,'ML')`;
   if (!job) return 'idle';
@@ -72,16 +157,18 @@ export async function work(
         await sql`select 1 from sync_jobs where id=${job.id} and attempt=${job.attempt} and worker_id=${worker}
         and available_at>clock_timestamp() for update`;
       if (!lease) throw Error('lease_expired');
-      const [a] =
-        await sql`select * from ml_private.accounts where org=${org} and account=${account} and not recovery for update`;
+      const [a] = await sql`select m.*,p.capabilities from ml_private.accounts m join marketplace_accounts p
+        on(p.organization_id,p.channel,p.id)=(m.org,'ML',m.account)
+        where m.org=${org} and m.account=${account} and not m.recovery for update of m`;
       if (!a) throw Error('reauthorization_required');
       const token = (await vault.open(a.cipher, org + '/' + account)).access_token;
-      const api = provider({ token, seller: a.seller, stockEnabled: a.stock_enabled, listingEnabled: false }, http);
-      const writer = imports(sql, a as Scope);
+      const api = provider({ token, seller: a.seller, stockEnabled: a.stock_enabled, listingEnabled: false,
+        capabilities:a.capabilities }, http);
+      const writer=imports(sql,{...a,channel:'ML',providerLabel:'Mercado Livre'} as Scope);
       const jobData = JSON.parse(event.event_key);
       const [topic, id, target] = jobData;
       if (topic === 'catalog') {
-        for await (const item of api.catalog()) await writer.item(item);
+        let cursor:string|null='';do{const page=await api.catalog(cursor);for(const item of page.items)await writer.item(item);cursor=page.cursor}while(cursor);
       } else if (topic === 'identity') {
         await api.identity();
       } else if (topic === 'stock') {
@@ -144,7 +231,15 @@ export function serveWorker() {
     }
     try {
       const db=database(),vault=encryption(required('ML_ENCRYPTION_KEY')),settings=config();
-      return json({ status: await work(db, vault, settings, fetch) });
+      const mpClientId=Deno.env.get('MP_CLIENT_ID'),mpClientSecret=Deno.env.get('MP_CLIENT_SECRET'),mpKey=Deno.env.get('MP_ENCRYPTION_KEY');
+      const mercadoPago=mpClientId&&mpClientSecret&&mpKey?{
+        vault:encryption(mpKey),config:{clientId:mpClientId,clientSecret:mpClientSecret},
+      }:undefined;
+      const shopeeKey=Deno.env.get('SHOPEE_ENCRYPTION_KEY'),partnerKey=Deno.env.get('SHOPEE_PARTNER_KEY'),host=Deno.env.get('SHOPEE_API_HOST'),
+        partnerId=Deno.env.get('SHOPEE_PARTNER_ID'),redirect=Deno.env.get('SHOPEE_REDIRECT_URI'),verifiedAt=Deno.env.get('SHOPEE_CONTRACT_VERIFIED_AT');
+      const shopee=shopeeKey&&partnerKey&&host&&partnerId&&redirect&&verifiedAt?{vault:encryption(shopeeKey),settings:{partnerKey,
+        contract:{verifiedAt,host,partnerId,redirect,scopes:(Deno.env.get('SHOPEE_SCOPES')??'shop').split(','),contractVersion:'v2',country:'BR'}}}:undefined;
+      return json({ status: await work(db, vault, settings, fetch, mercadoPago,shopee) });
     } catch {
       return json({}, 503);
     }

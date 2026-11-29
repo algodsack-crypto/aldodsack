@@ -3,7 +3,7 @@
 // @ts-ignore
 import { spawnSync } from 'node:child_process';
 // @ts-ignore
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 // @ts-ignore
 import { tmpdir } from 'node:os';
 // @ts-ignore
@@ -29,7 +29,9 @@ const checks = readWorkflow('check');
 const repository = fileURLToPath(new URL('../', import.meta.url));
 const verifier = join(repository, 'scripts/verify-edge-functions.mjs');
 const deployBackend = join(repository, 'scripts/deploy-backend.sh');
+const rotateScheduler = join(repository, 'scripts/rotate-sync-scheduler.sh');
 const deployScript = readFileSync(deployBackend, 'utf8');
+const releasePolicyMigration = readFileSync(join(repository, 'supabase', 'migrations', '20261129190333_desktop_release_policy.sql'), 'utf8');
 const temporaryProjects: string[] = [];
 
 function runInventory(project: string) {
@@ -73,6 +75,9 @@ function newDeploymentProject() {
   command('git', ['config', 'user.email', 'workflow@example.test'], project);
   command('git', ['remote', 'add', 'origin', origin], project);
   writeFileSync(join(project, 'README.md'), 'initial\n');
+  mkdirSync(join(project,'scripts'));
+  writeFileSync(join(project,'scripts','rotate-sync-scheduler.sh'),
+    readFileSync(join(repository,'scripts','rotate-sync-scheduler.sh'),'utf8'));
   const initial = commit(project, 'initial');
 
   const bin = join(fixture, 'bin');
@@ -82,9 +87,20 @@ function newDeploymentProject() {
   writeFileSync(join(bin, 'node'), '#!/usr/bin/env bash\nprintf \'inventory-command\\n\'\n');
   writeFileSync(join(bin, 'npm'), '#!/usr/bin/env bash\nprintf \'%s\\n\' "$*" >> "$SUPABASE_CALLS"\n');
   writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\ngit rev-parse refs/remotes/origin/main\n');
+  writeFileSync(join(bin, 'openssl'), '#!/usr/bin/env bash\nprintf \'%064d\\n\' 0\n');
+  writeFileSync(join(bin, 'curl'), `#!/usr/bin/env bash
+set -euo pipefail
+test "$1" = --config
+url=$(sed -n 's/^url = "\\(.*\\)"$/\\1/p' "$2")
+test -n "$url"
+printf 'curl %s\\n' "$url" >> "$SUPABASE_CALLS"
+`);
+  copyFileSync(rotateScheduler, join(project, 'scripts', 'rotate-sync-scheduler.sh'));
   chmodSync(join(bin, 'node'), 0o755);
   chmodSync(join(bin, 'npm'), 0o755);
   chmodSync(join(bin, 'gh'), 0o755);
+  chmodSync(join(bin, 'openssl'), 0o755);
+  chmodSync(join(bin, 'curl'), 0o755);
   return { fixture, project, initial, calls, bin };
 }
 
@@ -114,6 +130,22 @@ function runDeployment(
   });
 }
 
+function normalizedDeploymentCalls(setup: ReturnType<typeof newDeploymentProject>) {
+  return readFileSync(setup.calls, 'utf8').trim().split('\n').map((call: string) =>
+    call.replace(/--env-file \/tmp\/[^ ]+\/edge\.env/, '--env-file <rotation>/edge.env')
+  );
+}
+
+const expectedDeploymentCalls = [
+  'exec -- supabase db push --remote=hjtdappsrhbxgjzeexdd --include-all --yes',
+  'exec -- supabase functions deploy --remote=hjtdappsrhbxgjzeexdd --use-api --yes inventory-command',
+  'exec -- supabase secrets set --remote=hjtdappsrhbxgjzeexdd --env-file <rotation>/edge.env --yes',
+  'curl https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/sync-scheduler/ready',
+  'curl https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/sync-scheduler/install',
+  'curl https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/sync-scheduler/health',
+  'curl https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/sync-scheduler/finalize',
+];
+
 afterEach(() => {
   for (const project of temporaryProjects.splice(0)) {
     rmSync(project, { recursive: true, force: true });
@@ -142,10 +174,7 @@ describe('backend deployment', () => {
     const result = runDeployment(setup, setup.initial, sha);
 
     expect(result.status, result.stderr).toBe(0);
-    expect(readFileSync(setup.calls, 'utf8').trim().split('\n')).toEqual([
-      'exec -- supabase db push --remote=hjtdappsrhbxgjzeexdd --include-all --yes',
-      'exec -- supabase functions deploy --remote=hjtdappsrhbxgjzeexdd --use-api --yes inventory-command',
-    ]);
+    expect(normalizedDeploymentCalls(setup)).toEqual(expectedDeploymentCalls);
   });
 
   it('deploys current backend after a stale backend push is superseded by a frontend-only push', () => {
@@ -162,10 +191,7 @@ describe('backend deployment', () => {
     expect(staleResult.status).toBe(1);
     expect(staleResult.stderr).toContain('execução de produção está desatualizada');
     expect(currentResult.status, currentResult.stderr).toBe(0);
-    expect(readFileSync(setup.calls, 'utf8').trim().split('\n')).toEqual([
-      'exec -- supabase db push --remote=hjtdappsrhbxgjzeexdd --include-all --yes',
-      'exec -- supabase functions deploy --remote=hjtdappsrhbxgjzeexdd --use-api --yes inventory-command',
-    ]);
+    expect(normalizedDeploymentCalls(setup)).toEqual(expectedDeploymentCalls);
   });
 
   it('rejects a stale production run before any remote write', () => {
@@ -187,11 +213,11 @@ describe('backend deployment', () => {
   it('deploys every verified function after applying migrations to the same project', () => {
     const inventory = deployScript.match(/^functions=\$\(node scripts\/verify-edge-functions\.mjs --list\)/m);
     const migrations = deployScript.match(/^npm exec -- supabase db push --remote="\$project_ref" .*--yes/m);
-    const deploy = deployScript.match(/^npm exec -- supabase functions deploy --remote="\$project_ref" .*--yes "\$\{function_names\[@\]\}"/m);
+    const deploy = deployScript.match(/^bash scripts\/rotate-sync-scheduler\.sh "\$project_ref" "\$\{function_names\[@\]\}"/m);
     expect(inventory, 'deployment must consume the verified inventory').not.toBeNull();
     expect(deployScript).toContain('mapfile -t function_names <<< "$functions"');
     expect(migrations, 'hosted migrations must run with explicit confirmation').not.toBeNull();
-    expect(deploy, 'deployment must include all the verified names').not.toBeNull();
+    expect(deploy, 'deployment must pass all verified names to failure-safe rotation').not.toBeNull();
     expect(inventory!.index!).toBeLessThan(migrations!.index!);
     expect(migrations!.index!).toBeLessThan(deploy!.index!);
     expect(backend).toContain('run: bash scripts/deploy-backend.sh');
@@ -212,6 +238,25 @@ describe('backend deployment', () => {
   it('keeps manual Windows releases off non-production branches', () => {
     const backendJob = release.match(/^  backend:\n((?:^    .*\n)+)/m)?.[1] ?? '';
     expect(backendJob).toMatch(/^    if: \$\{\{ github\.ref == 'refs\/heads\/main' \}\}$/m);
+  });
+
+  it('publishes validated stable or beta policy without changing the signed artifact', () => {
+    expect(release).toMatch(/channel:[\s\S]*?type: choice[\s\S]*?stable[\s\S]*?beta/);
+    expect(release).toMatch(/minimum_version:[\s\S]*?type: string/);
+    expect(release).toMatch(/mandatory:[\s\S]*?type: boolean/);
+    expect(release).toContain("$artifactPath = \"$channel/$version/$($artifact.Name)\"");
+    expect(release).toContain("p_channel=$channel");
+    expect(release).toContain("p_minimum_version=$minimumVersion");
+    expect(release).toContain("p_mandatory=$mandatory");
+    expect(release).toContain("[version]$minimumVersion -gt [version]$version");
+    expect(release).toContain("Get-Content ($artifact.FullName + '.sig')");
+
+    expect(releasePolicyMigration).toMatch(/p_channel text/);
+    expect(releasePolicyMigration).toMatch(/p_minimum_version text/);
+    expect(releasePolicyMigration).toMatch(/p_mandatory boolean/);
+    expect(releasePolicyMigration).toMatch(/p_channel not in \('stable', 'beta'\)/);
+    expect(releasePolicyMigration).toMatch(/p_minimum_version !~ '\^\[0-9\]/);
+    expect(releasePolicyMigration).toMatch(/insert into public\.desktop_releases[\s\S]*?minimum_version[\s\S]*?mandatory/);
   });
 
   it('runs lint, function inventory, dependency and secret checks in CI', () => {

@@ -13,6 +13,7 @@ interface Store {
   consume(hash: string): Promise<Transaction | null>;
   connect(t: Transaction, seller: string, grant: Grant): Promise<void>;
   redeem(session: string): Promise<boolean>;
+  disconnect?(org: string, account: string): Promise<{ seller: string; accessToken: string } | null>;
 }
 const base64url = (bytes: Uint8Array) =>
   btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
@@ -92,6 +93,19 @@ export function oauth(config: Config, store: Store, http: typeof fetch) {
       return 'connected';
     },
     status: (session: string) => store.redeem(session),
+    async disconnect(org: string, account: string) {
+      if (!store.disconnect) throw Error('disconnect_unavailable');
+      const credentials = await store.disconnect(org, account);
+      if (!credentials) return { disconnected: true, providerRevoked: false };
+      let providerRevoked = false;
+      try {
+        const response = await http('https://api.mercadolibre.com/users/' + encodeURIComponent(credentials.seller) +
+          '/applications/' + encodeURIComponent(config.clientId), { method: 'DELETE', redirect: 'error',
+          headers: { Authorization: 'Bearer ' + credentials.accessToken } });
+        providerRevoked = response.ok || response.status === 404;
+      } catch { /* Local disconnect is authoritative; reconnect is required if remote revoke failed. */ }
+      return { disconnected: true, providerRevoked };
+    },
   };
 }
 interface Rotation {

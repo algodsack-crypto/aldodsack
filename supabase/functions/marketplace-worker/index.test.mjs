@@ -10,7 +10,9 @@ test('order notifications refetch authoritative state and retain only normalized
     status: 'paid',
     last_updated: '2026-01-01T00:00:00Z',
     pack_id: 2,
-    payments: [{ id: 3, status: 'approved' }],
+    currency_id: 'BRL',
+    payments: [{ id: 3, status: 'approved', transaction_amount: 20, transaction_amount_refunded: 0,
+      date_approved: '2026-01-01T00:00:00Z' }],
     order_items: [{ item: { id: 'MLB1', variation_id: null }, quantity: 2 }],
   };
   const api = provider({ seller: '7', token: 'fixture' }, async () => Response.json(order));
@@ -19,9 +21,15 @@ test('order notifications refetch authoritative state and retain only normalized
   assert.deepEqual(seen, [{
     id: '1',
     status: 'paid',
+    updatedAt:order.last_updated,
+    currency:'BRL',
     updated: order.last_updated,
     pack: 2,
-    payments: order.payments,
-    lines: [{ listing: 'MLB1', variation: '', quantity: 2 }],
+    payments: [{ id:'3',status:'captured',amountMinor:2000,currency:'BRL',occurredAt:order.last_updated }],
+    refunds: [],
+    providerStatus:'paid',reviewRequired:false,
+    shipment:null,
+    shipmentId: null,
+    lines: [{ listing: 'MLB1',listingId:'MLB1', variation: '',variationId:'', quantity: 2 }],
   }]);
 });

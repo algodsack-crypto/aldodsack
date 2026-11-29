@@ -40,7 +40,7 @@ select is(has_permission('users','manage_administrator','10000000-0000-0000-0000
 select throws_ok($$select update_organization_member_role('10000000-0000-0000-0000-000000000011','10000000-0000-0000-0000-000000000001','viewer')$$,'42501',null,'manager cannot demote administrator');
 
 set local request.jwt.claim.sub='10000000-0000-0000-0000-000000000003';
-select ok(has_permission('inventory','write','10000000-0000-0000-0000-000000000011'), 'operator writes ordinary inventory');
+select ok(has_permission('inventory','reserve','10000000-0000-0000-0000-000000000011'), 'operator reserves inventory');
 select is(has_permission('pricing','bulk_write','10000000-0000-0000-0000-000000000011'),false,'operator cannot bulk-price');
 select throws_ok($$select invite_organization_member('10000000-0000-0000-0000-000000000011','new@example.com','viewer')$$,'42501',null,'operator cannot invite');
 

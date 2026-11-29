@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 async function fixture(responses, enabled = true) {
   const { provider } = await import('./mercado-livre.ts');
   const calls = [];
@@ -59,10 +60,8 @@ test('scan cursor traverses seller catalog and verifies identity', async () => {
     results: [],
   }]]);
   assert.equal(await api.identity(), '7');
-  const items = [];
-  for await (const listing of api.catalog()) items.push(listing.id);
-  assert.deepEqual(items, ['MLB1']);
-  assert.equal(calls[3][0], '/users/7/items/search');
+  const page=await api.catalog();assert.deepEqual(page.items.map(listing=>listing.id),['MLB1']);
+  assert.equal(calls[1][0], '/users/7/items/search');
 });
 test('legacy variation preserves siblings, accepts empty PUT response, verifies selected variant', async () => {
   const { provider } = await import('./mercado-livre.ts');
@@ -94,6 +93,26 @@ test('listing price and status writes verify the authoritative item',async()=>{
   assert.equal(calls.filter(([,init])=>init.method==='PUT').length,2);
 });
 
+test('listing edit sends the supported item and description contracts and verifies them',async()=>{
+  const edited={...item,title:'Caneca azul',price:31.5,status:'paused',pictures:[{source:'https://example.com/a.jpg'}],
+    attributes:[{id:'COLOR',value_name:'Azul'}],variations:[]};
+  const {api,calls}=await fixture([[item],[{}],[{}],[edited],[{plain_text:'Cerâmica'}]]);
+  const result=await api.edit('MLB1',{title:'Caneca azul',description:'Cerâmica',images:['https://example.com/a.jpg'],
+    attributes:{COLOR:'Azul'},variations:[],price_minor:3150,status:'paused'});
+  assert.equal(result.title,'Caneca azul');
+  assert.deepEqual(JSON.parse(calls[1][1].body),{title:'Caneca azul',pictures:[{source:'https://example.com/a.jpg'}],
+    attributes:[{id:'COLOR',value_name:'Azul'}],variations:[],price:31.5,status:'paused'});
+  assert.equal(calls[2][0],'/items/MLB1/description');
+  assert.deepEqual(JSON.parse(calls[2][1].body),{plain_text:'Cerâmica'});
+});
+
+test('listing edit omits price when the command did not request a price change',async()=>{
+  const edited={...item,title:'Caneca azul',status:'active',pictures:[],attributes:[],variations:[]};
+  const {api,calls}=await fixture([[item],[{}],[{}],[edited],[{plain_text:'Cerâmica'}]]);
+  await api.edit('MLB1',{title:'Caneca azul',description:'Cerâmica',images:[],attributes:{},variations:[],status:'active'});
+  assert.deepEqual(JSON.parse(calls[1][1].body),{title:'Caneca azul',pictures:[],attributes:[],variations:[],status:'active'});
+});
+
 test('warehouse stock binds a migrated variant to its own User Product', async () => {
   const listing = { ...item, user_product_id: 'MLBU1', variations: [{ id: 11, user_product_id: 'MLBU2' }] };
   const location = { type: 'seller_warehouse', store_id: 1, network_node_id: 'n', quantity: 3 };
@@ -107,4 +126,89 @@ test('warehouse stock binds a migrated variant to its own User Product', async (
     /invalid_location/,
   );
   assert.equal(wrong.calls.length, 1);
+});
+
+test('normalizes order payments, refunds, shipment and return without crossing seller accounts', async () => {
+  const order = JSON.parse(await readFile(new URL('./fixtures/mercado-livre-order.json', import.meta.url)));
+  const shipment = { id: 7001, sender_id: 7, status: 'delivered', substatus: 'delivered',
+    tracking_number: 'BR123', tracking_method: 'Expresso', date_last_updated: '2026-11-29T13:00:00Z' };
+  const claim = { id: 5001, seller_id: 7, resource_id: 9001, status: 'closed', type: 'return',
+    date_created: '2026-11-29T12:30:00Z', last_updated: '2026-11-29T13:30:00Z' };
+  const { api } = await fixture([[order], [shipment], [claim]]);
+  const normalized = await api.order('9001');
+  assert.deepEqual(normalized.payments[0], { id: '6001', status: 'captured', amountMinor: 4990,
+    currency: 'BRL', occurredAt: '2026-11-29T11:59:00.000Z' });
+  assert.deepEqual(normalized.refunds[0], { id: '6001:refund', paymentId: '6001', amountMinor: 1000,
+    currency: 'BRL', occurredAt: '2026-11-29T12:00:00.000Z' });
+  assert.deepEqual(await api.shipment('7001'), { id: '7001', orderId: null, status: 'delivered',
+    substatus: 'delivered', tracking: 'BR123', carrier: 'Expresso', updatedAt: '2026-11-29T13:00:00Z',
+    providerStatus:'delivered',reviewRequired:false });
+  assert.deepEqual(await api.returnRecord('5001'), { id: '5001', orderId: '9001', status: 'inspected',
+    reason: null, createdAt: '2026-11-29T12:30:00Z', updatedAt: '2026-11-29T13:30:00Z', lines: [],
+    providerStatus:'closed',reviewRequired:false });
+  const foreign = await fixture([[{ ...shipment, sender_id: 8 }]]);
+  await assert.rejects(foreign.api.shipment('7001'), /ownership/);
+});
+
+test('capability-safe listing creation uses idempotency and rejects unavailable operations before HTTP', async () => {
+  const { provider } = await import('./mercado-livre.ts');
+  const calls = [];
+  const api = provider({ seller: '7', token: 'fixture', stockEnabled: true, listingEnabled: true,
+    capabilities: ['listing.create'] }, async (url, init) => {
+    calls.push([url, init]);
+    return Response.json({ id: 'MLB2', seller_id: 7, title: 'Caneca' });
+  });
+  assert.equal((await api.create({ title: 'Caneca', category_id: 'MLB123', price: 10, currency_id: 'BRL',
+    available_quantity: 1, buying_mode: 'buy_it_now', condition: 'new', listing_type_id: 'gold_special' }, 'create-1')).id, 'MLB2');
+  assert.equal(calls[0][1].method, 'POST');
+  assert.equal(calls[0][1].headers['X-Idempotency-Key'], 'create-1');
+  await assert.rejects(api.price('MLB2', 11), /capability_unavailable/);
+  await assert.rejects(api.refund('6001', 100, 'refund-1'), /capability_unavailable/);
+  assert.equal(calls.length, 1);
+});
+
+test('read capabilities expose normalized listing stock and price snapshots', async () => {
+  const { api } = await fixture([[{ ...item, title:'Caneca', price:12.34, currency_id:'BRL', status:'active',
+    variations:[{id:11,available_quantity:4,price:11.5}] }],
+  [{ ...item, price:12.34, currency_id:'BRL', variations:[{id:11,available_quantity:4,price:11.5}] }],
+  [{ ...item, price:12.34, currency_id:'BRL', variations:[{id:11,available_quantity:4,price:11.5}] }]]);
+  assert.equal((await api.listing('MLB1')).title,'Caneca');
+  assert.deepEqual(await api.stockSnapshot('MLB1'),[{variationId:'11',available:4,providerVersion:null}]);
+  assert.deepEqual(await api.priceSnapshot('MLB1'),[{variationId:'11',amountMinor:1150,currency:'BRL'}]);
+});
+
+test('shipment and return statuses are bounded and rejected semantics are preserved',async()=>{
+  const unknownShipment={id:7001,sender_id:7,status:'mystery',substatus:'carrier_review',date_last_updated:'2026-11-29T13:00:00Z'};
+  const rejectedReturn={id:5001,seller_id:7,resource_id:9001,status:'cancelled',reason_id:'seller_rejected',
+    date_created:'2026-11-29T12:30:00Z',last_updated:'2026-11-29T13:30:00Z',items:[]};
+  const unknownReturn={...rejectedReturn,id:5002,status:'mystery'};
+  const{api}=await fixture([[unknownShipment],[rejectedReturn],[unknownReturn]]);
+  const shipment=await api.shipment('7001');
+  assert.equal(shipment.status,null);assert.equal(shipment.reviewRequired,true);assert.equal(shipment.providerStatus,'mystery');
+  const returned=await api.returnRecord('5001');
+  assert.equal(returned.status,'rejected');assert.equal(returned.reviewRequired,false);assert.equal(returned.providerStatus,'cancelled');
+  const review=await api.returnRecord('5002');
+  assert.equal(review.status,null);assert.equal(review.reviewRequired,true);assert.equal(review.providerStatus,'mystery');
+});
+
+test('absent, null and blank shipment and return statuses preserve their review reason',async()=>{
+  const shipments=[
+    {id:7101,sender_id:7,date_last_updated:'2026-11-29T14:00:00Z'},
+    {id:7102,sender_id:7,status:null,date_last_updated:'2026-11-29T14:01:00Z'},
+    {id:7103,sender_id:7,status:'  ',date_last_updated:'2026-11-29T14:02:00Z'},
+  ];
+  const returns=[
+    {id:5101,seller_id:7,resource_id:9001,items:[]},
+    {id:5102,seller_id:7,resource_id:9001,status:null,items:[]},
+    {id:5103,seller_id:7,resource_id:9001,status:'  ',items:[]},
+  ];
+  const{api}=await fixture([...shipments.map(value=>[value]),...returns.map(value=>[value])]);
+  const normalizedShipments=[];for(const value of shipments)normalizedShipments.push(await api.shipment(String(value.id)));
+  const normalizedReturns=[];for(const value of returns)normalizedReturns.push(await api.returnRecord(String(value.id)));
+  assert.deepEqual(normalizedShipments.map(value=>[value.status,value.reviewRequired,value.providerStatus,value.reviewReason]),[
+    [null,true,null,'status_missing'],[null,true,null,'status_null'],[null,true,'  ','status_blank'],
+  ]);
+  assert.deepEqual(normalizedReturns.map(value=>[value.status,value.reviewRequired,value.providerStatus,value.reviewReason]),[
+    [null,true,null,'status_missing'],[null,true,null,'status_null'],[null,true,'  ','status_blank'],
+  ]);
 });

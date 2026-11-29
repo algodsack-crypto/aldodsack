@@ -20,6 +20,24 @@ type Listing = ListingKey & {
   available: number | null;
 };
 type Variation = { organization_id: string; id: string; sku: string };
+export type MappingSuggestion = { id: string; external_listing_id: string; external_title: string; suggested_variation_id: string | null;
+  suggested_sku: string | null; candidate_variation_ids?: string[]; match_kind: string; confidence_bps: number; reason: string; status: string };
+type MappingResolution={suggestion_id:string;chosen_variation_id:string|null};
+
+export function MappingSuggestionPanel({ suggestions, variations=[], onResolve }: { suggestions: MappingSuggestion[]; variations?:Variation[]; onResolve: (resolutions:MappingResolution[]) => Promise<{ affected: number }> }) {
+  const [selected, setSelected] = useState<string[]>([]); const [reviewing, setReviewing] = useState(false); const [confirmed, setConfirmed] = useState(false);
+  const [chosen,setChosen]=useState<Record<string,string>>({}); const selectedConflicts=suggestions.filter(item=>selected.includes(item.id)&&item.status==='conflict');
+  if (!suggestions.length) return <p>Nenhuma sugestão pendente.</p>;
+  return <div><h2>Sugestões e conflitos</h2>{suggestions.map(item => <label key={item.id}>
+    <input type="checkbox" aria-label={`Selecionar sugestão ${item.external_listing_id}`} checked={selected.includes(item.id)}
+      onChange={event => setSelected(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />
+    {item.external_title} · {item.suggested_sku ?? 'Conflito'} · <span>{Math.round(item.confidence_bps / 100)}%</span> · <span>{item.reason}</span>
+  </label>)}<button disabled={!selected.length} onClick={() => setReviewing(true)}>Revisar {selected.length} vínculos</button>
+    {reviewing && <div>{selectedConflicts.map(conflict=><label key={conflict.id}>SKU escolhido para {conflict.external_listing_id}<select value={chosen[conflict.id]??''} onChange={e=>setChosen(current=>({...current,[conflict.id]:e.target.value}))}><option value="">Selecione</option>
+      {(conflict.candidate_variation_ids??[]).map(id=><option key={id} value={id}>{variations.find(v=>v.id===id)?.sku??id}</option>)}</select></label>)}
+      <p>{selected.length} vínculos serão resolvidos</p><label><input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />Confirmo a resolução de {selected.length} vínculos</label>
+      <button disabled={!confirmed||selectedConflicts.some(item=>!chosen[item.id])} onClick={() => void onResolve(selected.map(id=>({suggestion_id:id,chosen_variation_id:chosen[id]??null})))}>Confirmar vínculos</button></div>}</div>;
+}
 
 const currency = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const channels: Record<string, string> = { ML: 'Mercado Livre', Shopee: 'Shopee' };
@@ -42,20 +60,12 @@ function ListingLink({ listing, variations, onSaved }: {
     if (!supabase || external_variation_id === null || !(linkedVariation || variationId) || saving) return;
     setSaving(true);
     setError('');
-    const key = { organization_id, channel, account_id, external_listing_id, external_variation_id };
     try {
-      if (linkedVariation) {
-        const result = await supabase.from('listing_mappings').delete()
-          .match({ ...key, variation_id: linkedVariation }).select('variation_id');
-        if (result.error || !result.data?.length) throw new Error();
-      } else {
-        const result = await supabase.from('listing_mappings').insert({ ...key, variation_id: variationId });
-        if (result.error?.code === '23505') {
-          setError('Esta variação do anúncio já está vinculada.');
-          return;
-        }
-        if (result.error) throw result.error;
-      }
+      const result = await supabase.rpc('set_listing_mapping', { org_id: organization_id, provider: channel,
+        marketplace_account_id: account_id, listing_id: external_listing_id, external_variation: external_variation_id,
+        internal_variation: linkedVariation ? null : variationId, reason: linkedVariation ? 'Desvinculação manual' : 'Vínculo manual' });
+      if (result.error?.code === '23505') { setError('Esta variação do anúncio já está vinculada.'); return; }
+      if (result.error) throw result.error;
       onSaved();
     } catch {
       setError(linkedVariation
@@ -94,6 +104,7 @@ export default function MappingPage() {
 function OrganizationMappings({ organizationId }: { organizationId: string }) {
   const [listings, setListings] = useState<Listing[]>([]);
   const [variations, setVariations] = useState<Variation[]>([]);
+  const [suggestions,setSuggestions]=useState<MappingSuggestion[]>([]);
   const [message, setMessage] = useState('Carregando anúncios…');
   const [revision, setRevision] = useState(0);
 
@@ -103,16 +114,20 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
     async function load() {
       try {
         if (!client) throw new Error();
-        const [rows, catalog] = await Promise.all([
+        const [rows, catalog, suggestionRows, conflicts] = await Promise.all([
           fetchAllPages<Listing>((from, to) => client.from('listing_stock').select('*')
             .eq('organization_id', organizationId).order('channel').order('account_id')
             .order('external_listing_id').order('external_variation_id').range(from, to)),
           fetchAllPages<Variation>((from, to) => client.from('variations')
             .select('organization_id,id,sku').eq('organization_id', organizationId).order('sku').range(from, to)),
+          fetchAllPages<Record<string,unknown>>((from,to)=>client.from('listing_mapping_suggestions').select('*').eq('organization_id',organizationId).order('created_at').range(from,to)),
+          fetchAllPages<Record<string,unknown>>((from,to)=>client.from('mapping_conflicts').select('*').eq('organization_id',organizationId).eq('status','open').order('external_listing_id').range(from,to)),
         ]);
         if (active) {
           setListings(rows);
           setVariations(catalog);
+          setSuggestions(suggestionRows.filter(row=>['suggested','conflict'].includes(String(row.status))).map(row=>{const conflict=conflicts.find(item=>item.external_listing_id===row.external_listing_id&&item.external_variation_id===row.external_variation_id);
+            return {...row,external_title:rows.find(item=>item.external_listing_id===row.external_listing_id)?.title??String(row.external_listing_id),suggested_sku:catalog.find(item=>item.id===row.suggested_variation_id)?.sku??null,candidate_variation_ids:conflict?.candidate_variation_ids??[]} as MappingSuggestion;}));
           setMessage(rows.length ? '' : 'Nenhum anúncio encontrado.');
         }
       } catch {
@@ -124,7 +139,7 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
   }, [organizationId, revision]);
 
   if (message) return <p role="status">{message}</p>;
-  return <div className="table-scroll"><table>
+  return <><MappingSuggestionPanel suggestions={suggestions} variations={variations} onResolve={async(resolutions)=>{if(!supabase)throw new Error();const result=await supabase.rpc('resolve_listing_mappings',{org_id:organizationId,resolutions,decision:'map'});if(result.error)throw result.error;setRevision(value=>value+1);return result.data as {affected:number};}}/><div className="table-scroll"><table>
       <thead><tr><th>Canal</th><th>Conta</th><th>Anúncio</th><th>ID externo</th><th>Variação externa</th>
         <th>Preço</th><th>Situação</th><th>SKU</th><th>Disponível</th></tr></thead>
       <tbody>{listings.map(listing => <tr key={JSON.stringify([
@@ -138,5 +153,5 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
           onSaved={() => { setMessage('Carregando anúncios…'); setRevision(current => current + 1); }} /></td>
         <td>{listing.available ?? '—'}</td>
       </tr>)}</tbody>
-    </table></div>;
+    </table></div></>;
 }

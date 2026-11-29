@@ -6,7 +6,8 @@ describe('matriz de permissões', () => {
     expect(canPerform('administrator', 'users', 'manage')).toBe(true);
     expect(canPerform('manager', 'users', 'manage_operator')).toBe(true);
     expect(canPerform('manager', 'users', 'manage_administrator')).toBe(false);
-    expect(canPerform('operator', 'inventory', 'write')).toBe(true);
+    expect(canPerform('operator', 'inventory', 'reserve')).toBe(true);
+    expect(canPerform('operator', 'inventory', 'write_off')).toBe(false);
     expect(canPerform('operator', 'pricing', 'bulk_write')).toBe(false);
     expect(canPerform('viewer', 'orders', 'read')).toBe(true);
     expect(canPerform('viewer', 'orders', 'write')).toBe(false);

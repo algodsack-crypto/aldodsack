@@ -50,7 +50,7 @@ vi.mock('../../src/lib/supabase', () => ({supabase: {
     };
   },
   rpc(name, args) {
-    query('select * from ' + name + '(' + Object.entries(args).map(([k,v]) => k + ' => ' + literal(v)).join(',') + ')');
+    query('select * from ' + name + '(' + Object.entries(args).map(([k,v]) => k + ' => ' + literal(typeof v === 'object' ? JSON.stringify(v) : v)).join(',') + ')');
     if (name === 'apply_inventory_command' && ++adjustments === 1) {
       return new Promise((_resolve, reject) => { loseResponse = () => reject(Error('Resposta perdida')); });
     }
@@ -65,26 +65,26 @@ it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a ve
   await user.type(screen.getByLabelText('E-mail'), 'loja@example.test');
   await user.type(screen.getByLabelText('Senha'), 'teste');
   await click('Entrar');
-  await click('Cadastro de SKU');
+  await click('Catálogo');
   await user.selectOptions(await screen.findByLabelText('Produto'), screen.getByRole('option',{name:'Caneca'}));
   await user.type(screen.getByLabelText('SKU'), 'CANECA-AZUL');
   await click('Cadastrar SKU');
   await screen.findByText('SKU cadastrado.');
-  await click('Voltar ao início');
-  await click('Estoque central');
-  await user.selectOptions(await screen.findByLabelText('SKU'), screen.getByRole('option',{name:'CANECA-AZUL'}));
-  await user.selectOptions(screen.getByLabelText('Depósito'), screen.getByRole('option',{name:'Prateleira'}));
+  await click('Estoque');
+  let adjustment = within(await screen.findByRole('group',{name:'Dados do ajuste'}));
+  await user.selectOptions(adjustment.getByLabelText('SKU'), adjustment.getByRole('option',{name:'CANECA-AZUL'}));
+  await user.selectOptions(adjustment.getByLabelText('Depósito'), adjustment.getByRole('option',{name:'Prateleira'}));
   await user.type(screen.getByLabelText('Quantidade'), '5');
   await user.type(screen.getByLabelText('Motivo'), 'Contagem');
   await click('Registrar ajuste');
-  await click('Voltar ao início');
   loseResponse();
-  await click('Estoque central');
+  await click('Estoque');
   const reason = await screen.findByLabelText('Motivo');
   // An operator re-enters the same adjustment if navigation cleared the form.
   if (!reason.value) {
-    await user.selectOptions(screen.getByLabelText('SKU'), screen.getByRole('option',{name:'CANECA-AZUL'}));
-    await user.selectOptions(screen.getByLabelText('Depósito'), screen.getByRole('option',{name:'Prateleira'}));
+    adjustment = within(await screen.findByRole('group',{name:'Dados do ajuste'}));
+    await user.selectOptions(adjustment.getByLabelText('SKU'), adjustment.getByRole('option',{name:'CANECA-AZUL'}));
+    await user.selectOptions(adjustment.getByLabelText('Depósito'), adjustment.getByRole('option',{name:'Prateleira'}));
     await user.type(screen.getByLabelText('Quantidade'), '5');
     await user.type(reason, 'Contagem');
   }
@@ -92,8 +92,7 @@ it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a ve
   await screen.findByText('Ajuste registrado.');
   expect(adjustments).toBe(2);
   expect(query('select count(*) from stock_movements')).toBe('1');
-  await click('Voltar ao início');
-  await click('Vínculos de anúncios');
+  await click('Vínculos');
   for (const channel of ['ML','Shopee']) {
     const row = within(await screen.findByRole('row',{name:new RegExp(channel)}));
     await user.selectOptions(row.getByRole('combobox'), row.getByRole('option',{name:'CANECA-AZUL'}));
@@ -104,7 +103,6 @@ it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a ve
     jsonb_build_array(jsonb_build_object('variation_id',variation_id,'warehouse_id',md5('shelf')::uuid,'quantity',2)))
     from listing_mappings where channel='ML'`);
   expect(query("select count(*) from listing_stock where available=3 and sku='CANECA-AZUL'")).toBe('2');
-  await click('Voltar ao início');
   await click('Pedidos');
   await screen.findByRole('row',{name:/ML-123.*Pago/});
 });

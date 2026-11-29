@@ -1,6 +1,7 @@
 insert into auth.users values (md5('shopper')::uuid);
 insert into organizations values (md5('store')::uuid,'Loja teste');
-insert into organization_members values (md5('store')::uuid,md5('shopper')::uuid,'member');
+insert into organization_members(organization_id,user_id,role,business_role)
+ values (md5('store')::uuid,md5('shopper')::uuid,'member','manager');
 insert into products values (md5('cup')::uuid,md5('store')::uuid,'Caneca');
 insert into warehouses values (md5('shelf')::uuid,md5('store')::uuid,'Prateleira');
 insert into marketplace_accounts(organization_id,channel,id,name)

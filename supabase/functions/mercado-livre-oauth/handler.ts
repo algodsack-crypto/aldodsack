@@ -31,6 +31,7 @@ export function oauthHandler(
       const identity = await authenticate(request, org, account);
       if (!identity) return json({}, 403);
       if (action === 'status') return json({ connected: await service.status(identity.session) });
+      if (action === 'disconnect') return json(await service.disconnect(org, account));
       if (action && action !== 'start') return json({}, 400);
       return json({ url: await service.start(org, account, identity.session) });
     } catch {

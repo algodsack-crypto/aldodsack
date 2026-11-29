@@ -3,7 +3,8 @@ export type BusinessRole = 'administrator' | 'manager' | 'operator' | 'viewer';
 const permissions: Record<Exclude<BusinessRole, 'administrator'>, ReadonlySet<string>> = {
   manager: new Set([
     'dashboard:read','catalog:read','catalog:write','catalog:bulk_write',
-    'inventory:read','inventory:write','inventory:bulk_write',
+    'inventory:read','inventory:adjust','inventory:transfer','inventory:receive','inventory:reserve',
+    'inventory:capture','inventory:write_off','inventory:bulk_write',
     'mappings:read','mappings:write','mappings:bulk_write',
     'orders:read','orders:write','orders:export',
     'pricing:read','pricing:write','pricing:bulk_write',
@@ -12,7 +13,7 @@ const permissions: Record<Exclude<BusinessRole, 'administrator'>, ReadonlySet<st
     'users:read','users:manage_operator','integrations:read','settings:read','settings:write',
   ]),
   operator: new Set([
-    'dashboard:read','catalog:read','catalog:write','inventory:read','inventory:write',
+    'dashboard:read','catalog:read','catalog:write','inventory:read','inventory:transfer','inventory:receive','inventory:reserve',
     'mappings:read','mappings:write','orders:read','orders:write','pricing:read',
     'listings:read','reports:read','sync:read','sync:retry','settings:profile',
   ]),

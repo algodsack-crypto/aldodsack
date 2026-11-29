@@ -1,6 +1,7 @@
 \set ON_ERROR_STOP on
 begin;
 \ir fixtures/inventory.psql
+update organization_members set business_role='manager';
 insert into warehouses(id,organization_id,name)
  values ('ffffffff-ffff-ffff-ffff-ffffffffffff',md5('inv-org')::uuid,'Sem saldo');
 set local role authenticated;
@@ -13,7 +14,7 @@ create function pg_temp.event(ord text, event text, state text) returns uuid lan
 $$;
 create function pg_temp.balance(physical integer, held integer) returns void language plpgsql as $$
 begin
- if not exists(select from stock_balances where sellable_physical=physical and reserved=held) then
+ if not exists(select from stock_balances where sellable_physical=$1 and reserved=$2) then
  raise exception 'Saldo incorreto, esperado físico %, reservado %', physical,held;
  end if;
 end $$;
@@ -89,6 +90,9 @@ select pg_temp.event('C','receipt','return_received');
 select pg_temp.event('C','inspection','return_sellable');
 select pg_temp.event('E','paid','paid');
 select pg_temp.event('E','hold','cancelled');
+reset role;
+update organization_members set business_role='operator';
+set local role authenticated;
 do $$begin
  perform pg_temp.event('E','verified','cancelled_before_dispatch');
  raise exception 'Confirmação sem autorização';

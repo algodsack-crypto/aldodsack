@@ -47,7 +47,7 @@ for suite in supabase/tests/*.sql; do
         echo "Missing positive TAP plan: $suite" >&2
         exit 1
       fi
-      prove --exec cat "$root/results"
+      if ! prove --exec cat "$root/results"; then cat "$root/results"; exit 1; fi
       ;;
   esac
   if grep -Eq '^not ok|^# (Looks like|Failed)' "$root/results"; then cat "$root/results"; exit 1; fi
@@ -65,4 +65,6 @@ if [[ -n "${DENO_BIN:-}" ]]; then
 fi
 bash supabase/tests/integration-race.sh
 bash supabase/tests/inventory-race.sh
+bash supabase/tests/catalog-transfer-race.sh
+bash supabase/tests/kit-order-race.sh
 PGDATABASE=upgrade_test bash supabase/tests/order-upgrade.sh

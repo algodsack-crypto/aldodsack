@@ -42,59 +42,58 @@ select throws_ok($$update organization_members set role = 'owner'$$, '42501', nu
 select is((select count(*) from products), 2::bigint, 'Member and viewer can read products');
 select is(has_column_privilege(current_user, 'public.products', 'id', 'INSERT'), false,
   'Authenticated clients cannot supply products.id');
-with inserted as (
-  insert into products (organization_id, name)
-  values ('00000000-0000-0000-0000-000000000011', 'Novo')
-  returning id
-)
-select is((select count(id) from inserted), 1::bigint, 'Member can insert products with a generated ID');
-with changed as (update products set name = 'Produto C' where id = '00000000-0000-0000-0000-000000000021' returning id)
-select is((select count(*) from changed), 1::bigint, 'Member can update products');
-select throws_ok($$insert into products (organization_id, name) values ('00000000-0000-0000-0000-000000000012', 'Novo')$$, '42501', null, 'Viewer cannot insert products');
-with changed as (update products set name = 'Produto C' where id = '00000000-0000-0000-0000-000000000022' returning id)
-select is((select count(*) from changed), 0::bigint, 'Viewer cannot update products');
-with changed as (delete from products where id = '00000000-0000-0000-0000-000000000022' returning id)
-select is((select count(*) from changed), 0::bigint, 'Viewer cannot delete products');
-with changed as (delete from products where organization_id = '00000000-0000-0000-0000-000000000011' and name = 'Novo' returning id)
-select is((select count(*) from changed), 1::bigint, 'Member can delete products');
-select is((select count(*) from variations), 2::bigint, 'Member and viewer can read variations');
+select lives_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000011',
+  '{"produto":"Novo","sku":"SKU-NOVO"}')$$, 'Member creates products through audited RPC');
+select lives_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000011',jsonb_build_object(
+  'product_id','00000000-0000-0000-0000-000000000021','variation_id','00000000-0000-0000-0000-000000000031',
+  'produto','Produto C','sku','SKU-1'))$$, 'Member updates products through audited RPC');
+select throws_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000012','{"produto":"Novo","sku":"SKU-X"}')$$,
+  '42501', null, 'Viewer cannot create products through RPC');
+select throws_ok($$update products set name='Produto C' where id='00000000-0000-0000-0000-000000000022'$$,
+  '42501', null, 'Direct product update is revoked');
+select throws_ok($$delete from products where id='00000000-0000-0000-0000-000000000022'$$,
+  '42501', null, 'Direct product delete is revoked');
+select throws_ok($$delete from products where organization_id='00000000-0000-0000-0000-000000000011'$$,
+  '42501', null, 'Members cannot bypass catalog lifecycle');
+select is((select count(*) from variations), 3::bigint, 'Member and viewer can read variations');
 select is(has_column_privilege(current_user, 'public.variations', 'id', 'INSERT'), false,
   'Authenticated clients cannot supply variations.id');
-with inserted as (
-  insert into variations (organization_id, product_id, sku)
-  values ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000021', 'SKU-3')
-  returning id
-)
-select is((select count(id) from inserted), 1::bigint, 'Member can insert variations with a generated ID');
-with changed as (update variations set sku = 'SKU-2' where id = '00000000-0000-0000-0000-000000000031' returning id)
-select is((select count(*) from changed), 1::bigint, 'Member can update variations');
-select throws_ok($$insert into variations (organization_id, product_id, sku) values ('00000000-0000-0000-0000-000000000012', '00000000-0000-0000-0000-000000000022', 'SKU-3')$$, '42501', null, 'Viewer cannot insert variations');
-with changed as (update variations set sku = 'SKU-2' where id = '00000000-0000-0000-0000-000000000032' returning id)
-select is((select count(*) from changed), 0::bigint, 'Viewer cannot update variations');
-with changed as (delete from variations where id = '00000000-0000-0000-0000-000000000032' returning id)
-select is((select count(*) from changed), 0::bigint, 'Viewer cannot delete variations');
-with changed as (delete from variations where organization_id = '00000000-0000-0000-0000-000000000011' and sku = 'SKU-3' returning id)
-select is((select count(*) from changed), 1::bigint, 'Member can delete variations');
+select lives_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000011',jsonb_build_object(
+  'product_id','00000000-0000-0000-0000-000000000021','sku','SKU-3'))$$,
+  'Member creates variations through audited RPC');
+select lives_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000011',jsonb_build_object(
+  'product_id','00000000-0000-0000-0000-000000000021','variation_id',(select id from variations where sku='SKU-3'),
+  'sku','SKU-2'))$$, 'Member updates variations through audited RPC');
+select throws_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000012',jsonb_build_object(
+  'product_id','00000000-0000-0000-0000-000000000022','sku','SKU-3'))$$,
+  '42501', null, 'Viewer cannot create variations through RPC');
+select throws_ok($$update variations set sku='SKU-X' where id='00000000-0000-0000-0000-000000000032'$$,
+  '42501', null, 'Direct variation update is revoked');
+select throws_ok($$delete from variations where id='00000000-0000-0000-0000-000000000032'$$,
+  '42501', null, 'Direct variation delete is revoked');
+select throws_ok($$delete from variations where organization_id='00000000-0000-0000-0000-000000000011'$$,
+  '42501', null, 'Members cannot bypass variation lifecycle');
 select is((select count(*) from warehouses), 2::bigint, 'Member and viewer can read warehouses');
 select is(has_column_privilege(current_user, 'public.warehouses', 'id', 'INSERT'), false,
   'Authenticated clients cannot supply warehouses.id');
-with inserted as (
-  insert into warehouses (organization_id, name)
-  values ('00000000-0000-0000-0000-000000000011', 'Novo')
-  returning id
-)
-select is((select count(id) from inserted), 1::bigint, 'Member can insert warehouses with a generated ID');
-with changed as (update warehouses set name = 'Depósito C' where id = '00000000-0000-0000-0000-000000000041' returning id)
-select is((select count(*) from changed), 1::bigint, 'Member can update warehouses');
-select throws_ok($$insert into warehouses (organization_id, name) values ('00000000-0000-0000-0000-000000000012', 'Novo')$$, '42501', null, 'Viewer cannot insert warehouses');
-with changed as (update warehouses set name = 'Depósito C' where id = '00000000-0000-0000-0000-000000000042' returning id)
-select is((select count(*) from changed), 0::bigint, 'Viewer cannot update warehouses');
-with changed as (delete from warehouses where id = '00000000-0000-0000-0000-000000000042' returning id)
-select is((select count(*) from changed), 0::bigint, 'Viewer cannot delete warehouses');
-with changed as (delete from warehouses where organization_id = '00000000-0000-0000-0000-000000000011' and name = 'Novo' returning id)
-select is((select count(*) from changed), 1::bigint, 'Member can delete warehouses');
-select throws_ok($$insert into variations (organization_id, product_id, sku) values ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000022', 'SKU-X')$$, '23503', null, 'Variation must reference a product in its own organization');
-select throws_ok($$insert into variations (organization_id, product_id, sku) values ('00000000-0000-0000-0000-000000000011', '00000000-0000-0000-0000-000000000021', 'SKU-2')$$, '23505', null, 'SKU is unique within each organization');
+select lives_ok($$select create_stock_warehouse('00000000-0000-0000-0000-000000000011','Novo')$$,
+  'Member creates warehouses through audited RPC');
+select throws_ok($$update warehouses set name='Depósito C' where id='00000000-0000-0000-0000-000000000041'$$,
+  '42501', null, 'Direct warehouse update is revoked');
+select throws_ok($$select create_stock_warehouse('00000000-0000-0000-0000-000000000012','Novo')$$,
+  '42501', null, 'Viewer cannot create warehouses');
+select throws_ok($$update warehouses set name='Depósito C' where id='00000000-0000-0000-0000-000000000042'$$,
+  '42501', null, 'Viewer cannot update warehouses directly');
+select throws_ok($$delete from warehouses where id='00000000-0000-0000-0000-000000000042'$$,
+  '42501', null, 'Viewer cannot delete warehouses directly');
+select throws_ok($$delete from warehouses where organization_id='00000000-0000-0000-0000-000000000011'$$,
+  '42501', null, 'Members cannot bypass warehouse lifecycle');
+select throws_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000011',jsonb_build_object(
+  'product_id','00000000-0000-0000-0000-000000000022','sku','SKU-X'))$$,
+  '22023', null, 'Variation must reference a product in its own organization');
+select throws_ok($$select save_catalog_item('00000000-0000-0000-0000-000000000011',jsonb_build_object(
+  'product_id','00000000-0000-0000-0000-000000000021','sku','SKU-2'))$$,
+  '23505', null, 'SKU is unique within each organization');
 select throws_ok($$update products set organization_id = '00000000-0000-0000-0000-000000000012' where id = '00000000-0000-0000-0000-000000000021'$$, '42501', null, 'Client cannot reassign organization');
 
 set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-000000000002"}';
@@ -102,12 +101,13 @@ select is((select count(*) from organizations), 1::bigint, 'Owner sees only thei
 select is_empty($$select id from products where organization_id = '00000000-0000-0000-0000-000000000011'$$, 'Owner cannot read products in another organization');
 select is_empty($$select id from variations where organization_id = '00000000-0000-0000-0000-000000000011'$$, 'Owner cannot read variations in another organization');
 select is_empty($$select id from warehouses where organization_id = '00000000-0000-0000-0000-000000000011'$$, 'Owner cannot read warehouses in another organization');
-with changed as (update products set name = 'Intrusão' where organization_id = '00000000-0000-0000-0000-000000000011' returning id)
-select is((select count(*) from changed), 0::bigint, 'Owner cannot update products in another organization');
-with changed as (delete from warehouses where organization_id = '00000000-0000-0000-0000-000000000011' returning id)
-select is((select count(*) from changed), 0::bigint, 'Owner cannot delete warehouses in another organization');
+select throws_ok($$update products set name='Intrusão' where organization_id='00000000-0000-0000-0000-000000000011'$$,
+  '42501', null, 'Owner cannot update products directly');
+select throws_ok($$delete from warehouses where organization_id='00000000-0000-0000-0000-000000000011'$$,
+  '42501', null, 'Owner cannot delete warehouses directly');
 select throws_ok($$insert into products (organization_id, name) values ('00000000-0000-0000-0000-000000000011', 'Intrusão')$$, '42501', null, 'Owner cannot insert products in another organization');
-select lives_ok($$insert into warehouses (organization_id, name) values ('00000000-0000-0000-0000-000000000012', 'Depósito secundário')$$, 'Owner can write in their organization');
+select lives_ok($$select create_stock_warehouse('00000000-0000-0000-0000-000000000012','Depósito secundário')$$,
+  'Owner can write through the warehouse RPC');
 
 set local request.jwt.claims = '{"sub":"00000000-0000-0000-0000-000000000003","user_metadata":{"role":"owner","organization_id":"00000000-0000-0000-0000-000000000011"}}';
 select is_empty($$select id from products$$, 'Editable metadata cannot grant read access');

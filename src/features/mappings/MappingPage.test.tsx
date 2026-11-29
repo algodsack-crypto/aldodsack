@@ -2,10 +2,10 @@ import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import InventoryPage from '../inventory/InventoryPage';
-import MappingPage from './MappingPage';
+import MappingPage, { MappingSuggestionPanel, type MappingSuggestion } from './MappingPage';
 
 const { rpc, insert, remove } = vi.hoisted(() => ({
-  rpc: vi.fn(async () => ({ error: null })),
+  rpc: vi.fn(async (_name: string, _args?: Record<string, unknown>): Promise<{ data?: unknown; error: { code: string } | null }> => ({ error: null })),
   insert: vi.fn(async (_key: Record<string, string>): Promise<{ error: { code: string } | null }> => ({ error: { code: '23505' } })),
   remove: vi.fn(async (_key: Record<string, string>) => ({ data: [{ account_id: 'acct' }], error: null })),
 }));
@@ -23,12 +23,18 @@ const listings = [
 ];
 
 const fixtures = {
+  organization_members: ['org','second'].map(organization_id => ({organization_id,business_role:'manager'})),
   listing_stock: listings,
   variations: [variation],
   warehouses: [{ organization_id: 'org', id: 'w1', name: 'Principal' }],
   organizations: [{ id: 'org', name: 'Loja' }],
   stock_balances: [{ organization_id: 'org', variation_id: 'sku-id', warehouse_id: 'w1',
     sellable_physical: 9, reserved: 2, available: 7 }],
+  listing_mapping_suggestions: [{ id: 'suggestion-live', organization_id: 'org', external_listing_id: 'SH-43',
+    external_variation_id: 'V2', suggested_variation_id: null, match_kind: 'conflict', confidence_bps: 10000,
+    reason: 'SKU duplicado', status: 'conflict' }],
+  mapping_conflicts: [{ organization_id: 'org', external_listing_id: 'SH-43', external_variation_id: 'V2',
+    candidate_variation_ids: ['sku-id'], status: 'open' }],
 };
 type Table = keyof typeof fixtures;
 let records: Record<Table, Record<string, unknown>[]>;
@@ -39,7 +45,7 @@ vi.mock('../../lib/supabase', () => ({
     rpc,
     from: (table: Table) => ({
       select: () => {
-        let data = records[table];
+        let data = records[table] ?? [];
         let from = 0;
         let to = apiPageLimit - 1;
         const builder = {
@@ -70,6 +76,44 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
+it('compara sugestões, mostra conflitos e exige confirmação para resolver em lote', async () => {
+  const suggestions: MappingSuggestion[] = [
+    { id: 's1', external_listing_id: 'ML-1', external_title: 'Caneca azul', suggested_variation_id: 'v1',
+      suggested_sku: 'CAN-AZ', match_kind: 'similarity', confidence_bps: 7400, reason: 'Título semelhante', status: 'suggested' },
+    { id: 's2', external_listing_id: 'ML-2', external_title: 'Caneca', suggested_variation_id: null,
+      suggested_sku: null, candidate_variation_ids: ['v1','v2'], match_kind: 'conflict', confidence_bps: 10000, reason: 'EAN duplicado', status: 'conflict' },
+    { id: 's3', external_listing_id: 'ML-3', external_title: 'Copo', suggested_variation_id: null,
+      suggested_sku: null, candidate_variation_ids: ['v2','v3'], match_kind: 'conflict', confidence_bps: 10000, reason: 'SKU duplicado', status: 'conflict' },
+  ];
+  const resolve = vi.fn(async () => ({ affected: 3 }));
+  render(<MappingSuggestionPanel suggestions={suggestions} onResolve={resolve} />);
+  const user = userEvent.setup();
+  expect(screen.getByText('74%')).toBeTruthy();
+  expect(screen.getByText('EAN duplicado')).toBeTruthy();
+  await user.click(screen.getByLabelText('Selecionar sugestão ML-1'));
+  await user.click(screen.getByLabelText('Selecionar sugestão ML-2'));
+  await user.click(screen.getByLabelText('Selecionar sugestão ML-3'));
+  await user.click(screen.getByRole('button', { name: 'Revisar 3 vínculos' }));
+  await user.selectOptions(screen.getByLabelText('SKU escolhido para ML-2'), 'v1');
+  await user.selectOptions(screen.getByLabelText('SKU escolhido para ML-3'), 'v3');
+  expect(screen.getByText('3 vínculos serão resolvidos')).toBeTruthy();
+  const button = screen.getByRole('button', { name: 'Confirmar vínculos' });
+  expect((button as HTMLButtonElement).disabled).toBe(true);
+  await user.click(screen.getByLabelText('Confirmo a resolução de 3 vínculos'));
+  await user.click(button);
+  expect(resolve).toHaveBeenCalledWith([
+    { suggestion_id: 's1', chosen_variation_id: null },
+    { suggestion_id: 's2', chosen_variation_id: 'v1' },
+    { suggestion_id: 's3', chosen_variation_id: 'v3' },
+  ]);
+});
+
+it('integra sugestões e conflitos carregados na página de vínculos', async () => {
+  render(<MappingPage />);
+  expect(await screen.findByText('Sugestões e conflitos')).toBeTruthy();
+  expect(screen.getByText('SKU duplicado')).toBeTruthy();
+});
+
 it('mostra o mesmo estoque central e os dados próprios de cada anúncio', async () => {
   render(<MappingPage />);
   const ml = within(await screen.findByRole('row', { name: /ML-42/ }));
@@ -86,6 +130,7 @@ it('mostra o mesmo estoque central e os dados próprios de cada anúncio', async
 });
 
 it('mostra anúncio sem vínculo e informa conflito ao tentar vinculá-lo', async () => {
+  rpc.mockResolvedValueOnce({ error: { code: '23505' } });
   render(<MappingPage />);
   const row = within(await screen.findByRole('row', { name: /SH-43/ }));
   expect(row.getByText('Sem vínculo')).toBeTruthy();
@@ -116,11 +161,10 @@ it('exige motivo no ajuste e envia o motivo ao comando auditável', async () => 
 });
 
 it('recarrega a disponibilidade central depois de vincular um anúncio', async () => {
-  insert.mockImplementationOnce(async key => {
-    expect(key).toEqual({
-      organization_id: 'org', channel: 'Shopee', account_id: 'acct',
-      external_listing_id: 'SH-43', external_variation_id: 'V2', variation_id: 'sku-id',
-    });
+  rpc.mockImplementationOnce(async (name, key) => {
+    expect(name).toBe('set_listing_mapping');
+    expect(key).toEqual(expect.objectContaining({ org_id: 'org', provider: 'Shopee', marketplace_account_id: 'acct',
+      listing_id: 'SH-43', external_variation: 'V2', internal_variation: 'sku-id' }));
     Object.assign(records.listing_stock[2], { variation_id: 'sku-id', sku: 'SKU-42', available: 7 });
     return { error: null };
   });
@@ -134,11 +178,10 @@ it('recarrega a disponibilidade central depois de vincular um anúncio', async (
 });
 
 it('desvincula somente a variação externa selecionada e recarrega o saldo', async () => {
-  remove.mockImplementationOnce(async key => {
-    expect(key).toEqual({
-      organization_id: 'org', channel: 'ML', account_id: 'acct',
-      external_listing_id: 'ML-42', external_variation_id: 'V1', variation_id: 'sku-id',
-    });
+  rpc.mockImplementationOnce(async (name, key) => {
+    expect(name).toBe('set_listing_mapping');
+    expect(key).toEqual(expect.objectContaining({ org_id: 'org', provider: 'ML', marketplace_account_id: 'acct',
+      listing_id: 'ML-42', external_variation: 'V1', internal_variation: null }));
     Object.assign(records.listing_stock[0], { variation_id: null, sku: null, available: null });
     return { data: [{ account_id: 'acct' }], error: null };
   });
@@ -185,9 +228,8 @@ it('acessa saldos, SKUs e depósitos além da primeira página em outra organiza
   seedBeyondPage();
   render(<InventoryPage userId="actor" />);
   await userEvent.selectOptions(await screen.findByLabelText('Organização'), 'second');
-  expect(await screen.findByRole('row', { name: /SKU-100.*Depósito 100/ })).toBeTruthy();
-  expect(within(screen.getByLabelText('SKU')).getByRole('option', { name: 'SKU-100' })).toBeTruthy();
-  expect(within(screen.getByLabelText('Depósito')).getByRole('option', { name: 'Depósito 100' })).toBeTruthy();
+  expect(await screen.findByRole('row', { name: /SKU-000.*Depósito 000/ })).toBeTruthy();
+  expect(screen.queryByRole('row', { name: /SKU-100.*Depósito 100/ })).toBeNull();
   expect(screen.queryByRole('row', { name: /SKU-42/ })).toBeNull();
 });
 

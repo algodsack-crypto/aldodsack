@@ -7,9 +7,12 @@ const orders = [
   { organization_id: 'first', id: 'a', external_order_id: 'ML-43', channel: 'ML', status: 'pending' },
   { organization_id: 'first', id: 'b', external_order_id: 'ML-42', channel: 'ML', status: 'paid' },
 ];
-const orderItems=[{organization_id:'first',order_id:'b',quantity:2,variation_id:'sku-1',warehouse_id:'wh-1'}];
-
 vi.mock('../../lib/supabase', () => ({ supabase: {
+  rpc: (name:string,args:Record<string,string>) => name==='search_orders'
+    ? Promise.resolve({data:orders.filter(order=>order.organization_id===args.org_id),error:null})
+    : Promise.resolve({data:{order:{currency:'BRL',subtotal_minor:0,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,total_minor:0},
+      customer:null,items:[{order_id:'b',quantity:2,variation_id:'sku-1',sku:'sku-1',warehouse_id:'wh-1',total_minor:0,currency:'BRL'}],
+      payments:[],shipments:[],returns:[],refunds:[],notes:[],events:[]},error:null}),
   from: (table: string) => ({
     select: () => ({
       organization: '',
@@ -18,7 +21,6 @@ vi.mock('../../lib/supabase', () => ({ supabase: {
       range(from: number) {
         // The server caps responses at one record, below the requested page size.
         const rows = table === 'organizations' ? [{id:'first',name:'Loja A'},{id:'second',name:'Loja B'}]
-          : table === 'order_items' ? orderItems.filter(item=>item.organization_id===this.organization)
           : orders.filter(order => order.organization_id === this.organization);
         return Promise.resolve({ data: rows.slice(from, from + 1), error: null });
       },
@@ -29,10 +31,10 @@ vi.mock('../../lib/supabase', () => ({ supabase: {
 it('exibe os pedidos de ambas as páginas com situação em português', async () => {
   render(<OrdersPage />);
   expect((await screen.findByLabelText<HTMLSelectElement>('Organização')).selectedOptions[0].text).toBe('Loja A');
-  expect(await screen.findByRole('row', { name: /ML-42 Mercado Livre Pago/ })).toBeTruthy();
-  await userEvent.click(screen.getByLabelText('Ver itens de ML-42'));
+  expect(await screen.findByRole('row', { name: /ML-42.*Mercado Livre.*Pago/ })).toBeTruthy();
+  await userEvent.click(screen.getByLabelText('Ver detalhes de ML-42'));
   expect(screen.getByText(/sku-1.*2 unidade/)).toBeTruthy();
-  expect(screen.getByRole('row', { name: /ML-43 Mercado Livre Pendente/ })).toBeTruthy();
+  expect(screen.getByRole('row', { name: /ML-43.*Mercado Livre.*Pendente/ })).toBeTruthy();
   await userEvent.selectOptions(screen.getByLabelText('Organização'), 'second');
   await screen.findByText('Nenhum pedido encontrado.');
 });

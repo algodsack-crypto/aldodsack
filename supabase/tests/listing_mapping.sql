@@ -1,6 +1,7 @@
 \set ON_ERROR_STOP on
 begin;
 \ir fixtures/inventory.psql
+update organization_members set business_role='manager';
 insert into organizations values (md5('other-org')::uuid,'Outra loja');
 insert into products values (md5('other-prod')::uuid,md5('other-org')::uuid,'Outro produto');
 insert into variations values (md5('other-var')::uuid,md5('other-org')::uuid,md5('other-prod')::uuid,'INV');
@@ -17,6 +18,9 @@ insert into listing_variations values
   (md5('inv-org')::uuid,'Shopee',md5('shopee')::uuid,'42','V1'),
   (md5('inv-org')::uuid,'Shopee',md5('shopee')::uuid,'42','V2'),
   (md5('other-org')::uuid,'ML',md5('other')::uuid,'42','V1');
+insert into listing_mappings values
+  (md5('inv-org')::uuid,'ML',md5('ml')::uuid,'42','V1',md5('inv-var')::uuid),
+  (md5('inv-org')::uuid,'Shopee',md5('shopee')::uuid,'42','V1',md5('inv-var')::uuid);
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::uuid::text,true);
 
@@ -26,23 +30,10 @@ declare
   sku uuid := md5('inv-var')::uuid;
   account uuid := md5('ml')::uuid;
 begin
-  insert into listing_mappings values
-    (org,'ML',account,'42','V1',sku),
-    (org,'Shopee',md5('shopee')::uuid,'42','V1',sku);
   begin
     insert into listing_mappings values (org,'ML',account,'42','V1',sku);
-    raise exception 'Accepted duplicate mapping';
-  exception when unique_violation then null;
-  end;
-  begin
-    insert into listing_mappings values (org,'Shopee',md5('shopee')::uuid,'42','V2',md5('other-var')::uuid);
-    raise exception 'Accepted cross-tenant SKU';
-  exception when foreign_key_violation then null;
-  end;
-  begin
-    insert into listing_mappings values (org,'ML',md5('other')::uuid,'42','V1',sku);
-    raise exception 'Accepted cross-tenant listing';
-  exception when foreign_key_violation then null;
+    raise exception 'Accepted direct mapping write';
+  exception when insufficient_privilege then null;
   end;
   begin
     perform apply_inventory_command(org,sku,md5('origem')::uuid,'adjust_in',9,'seed',auth.uid(),' ');
@@ -73,9 +64,12 @@ begin
 exception when insufficient_privilege then null;
 end $$;
 -- Viewers cannot delete, even on a visible mapping.
-delete from listing_mappings where channel='ML';
 do $$
 begin
+  begin
+    delete from listing_mappings where channel='ML';
+    raise exception 'Viewer deleted a mapping';
+  exception when insufficient_privilege then null; end;
   if (select count(*) from listing_mappings) <> 2 then
     raise exception 'Viewer removed a mapping';
   end if;
@@ -87,15 +81,15 @@ insert into listing_mappings values
   (md5('other-org')::uuid,'ML',md5('other')::uuid,'42','V1',md5('other-var')::uuid);
 set local role authenticated;
 do $$
-declare affected integer;
 begin
-  delete from listing_mappings where organization_id=md5('other-org')::uuid;
-  get diagnostics affected = row_count;
-  if affected <> 0 then raise exception 'Member removed a cross-tenant mapping'; end if;
-  delete from listing_mappings where organization_id=md5('inv-org')::uuid and channel='ML'
-    and account_id=md5('ml')::uuid and external_listing_id='42' and external_variation_id='V1';
-  get diagnostics affected = row_count;
-  if affected <> 1
+  begin
+    perform set_listing_mapping(md5('other-org')::uuid,'ML',md5('other')::uuid,'42','V1',null,'Ataque');
+    raise exception 'Member removed a cross-tenant mapping';
+  exception when insufficient_privilege then null; end;
+  perform set_listing_mapping(md5('inv-org')::uuid,'ML',md5('ml')::uuid,'42','V1',null,'Desvinculação manual');
+  if
+    exists(select from listing_mappings where organization_id=md5('inv-org')::uuid and channel='ML'
+      and account_id=md5('ml')::uuid and external_listing_id='42' and external_variation_id='V1')
     or not exists (select from listing_stock where channel='ML' and sku is null and available is null)
     or not exists (select from listing_stock where channel='Shopee' and sku='INV' and available=7)
     or (select sum(available) from stock_balances) is distinct from 7::bigint

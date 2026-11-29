@@ -7,7 +7,8 @@
   "db": {
     "major_version": 17,
     "seed": {
-      "enabled": false
+      "enabled": false,
+      "sql_paths": ["./seed.sql"]
     }
   },
   "functions": {
@@ -17,7 +18,22 @@
     "mercado-livre-webhook": {
       "verify_jwt": false
     },
+    "mercado-pago-oauth": {
+      "verify_jwt": false
+    },
+    "mercado-pago-webhook": {
+      "verify_jwt": false
+    },
+    "shopee-oauth": {
+      "verify_jwt": false
+    },
+    "shopee-push": {
+      "verify_jwt": false
+    },
     "marketplace-worker": {
+      "verify_jwt": false
+    },
+    "sync-scheduler": {
       "verify_jwt": false
     }
   }

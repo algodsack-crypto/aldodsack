@@ -1,0 +1,65 @@
+import test from'node:test';import assert from'node:assert/strict';
+test('shipment and rejected return establish actor context and persist only allowed ordered statuses',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  return text.includes('listing_mappings')?[{variation_id:'variation'}]:[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ await writer.shipment('order',{id:'shipment',orderId:'order',status:'failed',substatus:null,tracking:null,carrier:null,
+  updatedAt:'2026-11-29T00:00:00Z',providerStatus:'cancelled',reviewRequired:false});
+ await writer.returnRecord({id:'return',orderId:'order',status:'rejected',reason:'seller_rejected',createdAt:'2026-11-29T00:00:00Z',
+  updatedAt:'2026-11-29T00:01:00Z',providerStatus:'cancelled',reviewRequired:false,
+  lines:[{listingId:'MLB1',variationId:'',quantity:1}]});
+ const actorIndexes=calls.flatMap((call,index)=>call.text.includes("set_config('request.jwt.claim.sub'")?[index]:[]);
+ const shipmentIndex=calls.findIndex(call=>call.text.includes('record_marketplace_shipment_event'));
+ const returnCalls=calls.filter(call=>call.text.includes('record_return_event'));
+ assert.ok(actorIndexes.some(index=>index<shipmentIndex));assert.ok(actorIndexes.some(index=>index<calls.indexOf(returnCalls[0])));
+ assert.deepEqual(returnCalls.map(call=>call.values.at(-1).status),['requested','authorized','in_transit','received','inspected','rejected']);
+});
+
+test('Shopee pending order imports through the Task4 pending state',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'Shopee',providerLabel:'Shopee'});
+ await writer.order({id:'S1',status:'pending',updatedAt:'2026-11-29T00:00:00Z',currency:'BRL',payments:[],refunds:[],shipment:null,
+  lines:[{listingId:'1',variationId:'2',quantity:1,unitPriceMinor:1250}]});
+ const snapshots=calls.filter(call=>call.text.includes('ingest_order_snapshot')).map(call=>call.values.at(-1));
+ assert.deepEqual(snapshots.map(value=>value.status),['pending']);assert.equal(snapshots[0].items[0].total_minor,1250);
+});
+
+test('later order snapshot advances from stored Task4 state without replaying pending',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('from orders where'))return[{status:'paid'}];
+  if(text.includes('listing_mappings'))return[{variation_id:'variation'}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'Shopee',providerLabel:'Shopee'});
+ await writer.order({id:'S2',status:'shipped',updatedAt:'2026-11-29T01:00:00Z',currency:'BRL',payments:[],refunds:[],shipment:null,
+  lines:[{listingId:'1',variationId:'2',quantity:1,unitPriceMinor:1250}]});
+ assert.deepEqual(calls.filter(call=>call.text.includes('ingest_order_snapshot')).map(call=>call.values.at(-1).status),['shipped']);
+});
+
+test('review-required order, shipment and return create review records without false canonical events',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ await writer.order({id:'O1',status:'review_required',updatedAt:'2026-11-29T00:00:00Z',currency:'BRL',payments:[],refunds:[],shipment:null,lines:[]});
+ await writer.shipment('O1',{id:'S1',orderId:'O1',status:null,substatus:null,tracking:null,carrier:null,
+  updatedAt:'2026-11-29T00:01:00Z',providerStatus:'mystery',reviewRequired:true});
+ await writer.returnRecord({id:'R1',orderId:'O1',status:null,reason:null,createdAt:null,updatedAt:'2026-11-29T00:02:00Z',
+  providerStatus:'mystery',reviewRequired:true,lines:[]});
+ const reviews=calls.filter(call=>call.text.includes('record_marketplace_review')).map(call=>call.values.at(-1));
+ assert.deepEqual(reviews.map(value=>value.kind),['order','shipment','return']);
+ assert.equal(calls.some(call=>call.text.includes('ingest_order_snapshot')),false);
+ assert.equal(calls.some(call=>call.text.includes('record_marketplace_shipment_event')),false);
+ assert.equal(calls.some(call=>call.text.includes('record_return_event')),false);
+});
+
+test('missing, null and blank ML statuses only emit explicit review records',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{calls.push({text:strings.join('?'),values});return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ const cases=[[null,'status_missing'],[null,'status_null'],['  ','status_blank']];let index=0;
+ for(const[providerStatus,reviewReason]of cases){index++;await writer.shipment('O1',{id:`S${index}`,orderId:'O1',status:null,
+  substatus:null,tracking:null,carrier:null,updatedAt:`2026-11-29T00:0${index}:00Z`,providerStatus,reviewRequired:true,reviewReason});
+  await writer.returnRecord({id:`R${index}`,orderId:'O1',status:null,reason:null,createdAt:null,
+   updatedAt:`2026-11-29T01:0${index}:00Z`,providerStatus,reviewRequired:true,reviewReason,lines:[]})}
+ const reviews=calls.filter(call=>call.text.includes('record_marketplace_review')).map(call=>call.values.at(-1));
+ assert.deepEqual(reviews.map(value=>value.provider_status),['status_missing','status_missing','status_null','status_null','status_blank','status_blank']);
+ assert.equal(calls.some(call=>call.text.includes('record_marketplace_shipment_event')||call.text.includes('record_return_event')),false);
+});

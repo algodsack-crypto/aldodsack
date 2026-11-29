@@ -4,6 +4,23 @@ on:
     branches: [main]
     paths: ['src/**', 'src-tauri/**', 'package.json', 'package-lock.json']
   workflow_dispatch:
+    inputs:
+      channel:
+        description: Canal de publicação
+        type: choice
+        options: [stable, beta]
+        default: stable
+        required: true
+      minimum_version:
+        description: Versão mínima compatível (SemVer)
+        type: string
+        default: 0.1.0
+        required: true
+      mandatory:
+        description: Bloquear versões abaixo da mínima
+        type: boolean
+        default: false
+        required: true
 permissions:
   contents: read
 
@@ -33,6 +50,9 @@ jobs:
           TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
+          RELEASE_MINIMUM_VERSION: ${{ inputs.minimum_version || '0.1.0' }}
+          RELEASE_MANDATORY: ${{ inputs.mandatory || false }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:VITE_SUPABASE_PUBLISHABLE_KEY) -or -not $env:VITE_SUPABASE_PUBLISHABLE_KEY.StartsWith('sb_publishable_')) {
             throw 'Configure VITE_SUPABASE_PUBLISHABLE_KEY nos segredos do ambiente.'
@@ -42,6 +62,12 @@ jobs:
               throw "Configure $name nos segredos do ambiente."
             }
           }
+          if ($env:RELEASE_CHANNEL -notin @('stable', 'beta')) { throw 'Canal de publicação inválido.' }
+          if ($env:RELEASE_MINIMUM_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'RELEASE_MINIMUM_VERSION deve usar SemVer.' }
+          if ($env:RELEASE_MANDATORY -notin @('true', 'false', 'True', 'False')) { throw 'RELEASE_MANDATORY deve ser booleano.' }
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $minimumVersion = $env:RELEASE_MINIMUM_VERSION.Trim()
+          if ([version]$minimumVersion -gt [version]$version) { throw 'A versão mínima não pode superar a versão publicada.' }
           (Get-Content src-tauri/tauri.conf.json -Raw).Replace('REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY', $env:TAURI_UPDATER_PUBLIC_KEY) | Set-Content src-tauri/tauri.conf.json
       - uses: tauri-apps/tauri-action@v0
         env:
@@ -51,23 +77,32 @@ jobs:
           VITE_SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         with:
-          tagName: app-v__VERSION__
-          releaseName: Gerenciador E-commerce v__VERSION__
+          tagName: app-${{ inputs.channel || 'stable' }}-v__VERSION__
+          releaseName: Gerenciador E-commerce (${{ inputs.channel || 'stable' }}) v__VERSION__
           releaseBody: Atualização automática do Gerenciador E-commerce.
           releaseDraft: false
-          prerelease: false
+          prerelease: ${{ inputs.channel == 'beta' }}
       - name: Enviar instalador privado e ativar versão
         shell: pwsh
         env:
           SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
+          RELEASE_MINIMUM_VERSION: ${{ inputs.minimum_version || '0.1.0' }}
+          RELEASE_MANDATORY: ${{ inputs.mandatory || false }}
         run: |
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $channel = $env:RELEASE_CHANNEL.Trim().ToLowerInvariant()
+          $minimumVersion = $env:RELEASE_MINIMUM_VERSION.Trim()
+          $mandatory = [System.Convert]::ToBoolean($env:RELEASE_MANDATORY)
+          if ($channel -notin @('stable', 'beta')) { throw 'Canal de publicação inválido.' }
+          if ($version -notmatch '^\d+\.\d+\.\d+$' -or $minimumVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Versões devem usar SemVer.' }
+          if ([version]$minimumVersion -gt [version]$version) { throw 'A versão mínima não pode superar a versão publicada.' }
           $artifact = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.nsis.zip' | Select-Object -First 1
           if (-not $artifact) { throw 'Pacote de atualização NSIS não encontrado' }
           $signature = (Get-Content ($artifact.FullName + '.sig') -Raw).Trim()
-          $artifactPath = "$version/$($artifact.Name)"
+          $artifactPath = "$channel/$version/$($artifact.Name)"
           $headers = @{ Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"; apikey = $env:SUPABASE_SERVICE_ROLE_KEY }
           Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-releases/$artifactPath" -Headers ($headers + @{ 'x-upsert' = 'false' }) -ContentType 'application/octet-stream' -InFile $artifact.FullName
-          $body = @{ p_version=$version; p_arch='x86_64'; p_signature=$signature; p_artifact_path=$artifactPath; p_notes='Atualização automática do Gerenciador E-commerce.' } | ConvertTo-Json
+          $body = @{ p_version=$version; p_channel=$channel; p_arch='x86_64'; p_signature=$signature; p_artifact_path=$artifactPath; p_minimum_version=$minimumVersion; p_mandatory=$mandatory; p_notes='Atualização automática do Gerenciador E-commerce.' } | ConvertTo-Json
           Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/rest/v1/rpc/promote_desktop_release" -Headers ($headers + @{ Prefer = 'return=minimal' }) -ContentType 'application/json' -Body $body
