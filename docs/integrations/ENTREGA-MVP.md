@@ -20,6 +20,7 @@
 
 - `SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD` e `SUPABASE_SERVICE_ROLE_KEY`;
 - `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` e `TAURI_UPDATER_PUBLIC_KEY`.
+- `VITE_SUPABASE_PUBLISHABLE_KEY`, a chave publicável `sb_publishable_` do projeto E-commerce.
 
 A chave privada do Tauri e a `service_role` nunca entram no aplicativo. A versão deve ser aumentada em `src-tauri/tauri.conf.json` e `src-tauri/Cargo.toml` a cada publicação. Após o merge em `main`, o workflow publica a versão e os aplicativos instalados exibem o botão **Instalar atualização**.
 

@@ -34,6 +34,14 @@ jobs:
         with: { node-version: 24, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
+      - name: Validar configuração pública do aplicativo
+        shell: pwsh
+        env:
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:VITE_SUPABASE_PUBLISHABLE_KEY) -or -not $env:VITE_SUPABASE_PUBLISHABLE_KEY.StartsWith('sb_publishable_')) {
+            throw 'Configure VITE_SUPABASE_PUBLISHABLE_KEY nos segredos do repositório.'
+          }
       - name: Configurar chave pública do atualizador
         shell: pwsh
         env:
@@ -44,6 +52,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          VITE_SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
         with:
           tagName: app-v__VERSION__
           releaseName: Gerenciador E-commerce v__VERSION__
