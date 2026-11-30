@@ -8,7 +8,7 @@ const contract = {
   redirect: 'https://api.example.test/shopee/callback', scopes: ['shop'], contractVersion: 'v2', country: 'BR',
 };
 const credentials = { partnerKey: 'partner-secret', accessToken: 'access', refreshToken: 'refresh', shopId: 42,
-  expiresAt: '2026-11-30T00:00:00Z' };
+  expiresAt: '2099-11-30T00:00:00Z' };
 
 test('v2 request signing follows partner/path/timestamp/access-token/shop contract', async () => {
   const { signRequest } = await import('./shopee.ts');

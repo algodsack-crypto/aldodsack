@@ -49,6 +49,31 @@ test('rotated function accepts the previous database key while the new environme
   assert.equal(calls[0][0],'https://project.supabase.co/rest/v1/rpc/authorize_sync_scheduler_key');
 });
 
+test('scheduler accepts a Vault-backed key when no custom Edge secret is configured',async()=>{
+  const calls=[];
+  const http=async(url,init)=>{calls.push([url,init]);return new Response('true',{
+    status:200,headers:{'content-type':'application/json'},
+  })};
+  assert.equal(await authorizeSchedule({url:'https://project.supabase.co',serviceKey:'service-role'},
+    'a'.repeat(64),http),true);
+  assert.equal(calls[0][0],'https://project.supabase.co/rest/v1/rpc/authorize_sync_scheduler_key');
+});
+
+test('scheduler performs database maintenance while provider worker credentials are pending',async()=>{
+  const calls=[];
+  const http=async(url,init)=>{calls.push([url,init]);return new Response(
+    url.includes('dispatch_inventory_outbox')?'[]':url.includes('schedule_sync_reconciliation')?'0':'0',
+    {status:200,headers:{'content-type':'application/json'}})};
+  const result=await runSchedule({url:'https://project.supabase.co',serviceKey:'service-key'},http);
+  assert.deepEqual(result,{reconciliation:0,processed:0,providerWorkerConfigured:false});
+  assert.equal(calls.length,3);
+});
+
+test('request handler does not require a duplicate scheduler secret outside Vault',()=>{
+  const source=readFileSync('supabase/functions/sync-scheduler/index.ts','utf8');
+  assert.doesNotMatch(source,/if\(!schedulerKey\)return json\(\{error:'scheduler_unconfigured'\},503\)/);
+});
+
 test('rotation health requires the new key in Vault and an installed cron',async()=>{
   const responses=['true','{"installed":true,"job_name":"aldodsack-sync-scheduler","missing":[]}'];
   const http=async()=>new Response(responses.shift(),{status:200,headers:{'content-type':'application/json'}});
