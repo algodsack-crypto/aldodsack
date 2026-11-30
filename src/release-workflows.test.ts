@@ -280,6 +280,8 @@ describe('backend deployment', () => {
     expect(release).toContain('/storage/v1/object/desktop-installers/$channel/latest.exe');
     expect(release).toContain('/storage/v1/object/public/desktop-installers/stable/latest.exe');
     expect(release).toContain('Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck');
+    expect(release).toContain('$previousBytes[0] -ne 0x4D');
+    expect(release).toContain("$responseBody -notmatch 'NoSuchKey|Object not found'");
     expect(release).toContain("Start-Process -FilePath $previousInstaller -ArgumentList '/S' -Wait");
     expect(release).toContain("Start-Process -FilePath $currentInstaller.FullName -ArgumentList '/S' -Wait");
     expect(release).toContain("$installed.DisplayVersion -ne $version");

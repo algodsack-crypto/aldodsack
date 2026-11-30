@@ -115,7 +115,12 @@ jobs:
           $previousUrl = 'https://hjtdappsrhbxgjzeexdd.supabase.co/storage/v1/object/public/desktop-installers/stable/latest.exe'
           $previousInstaller = Join-Path $env:RUNNER_TEMP 'previous-setup.exe'
           $download = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Uri $previousUrl -OutFile $previousInstaller
-          if ($download.StatusCode -eq 404) {
+          $previousBytes = [IO.File]::ReadAllBytes($previousInstaller)
+          if ($download.StatusCode -eq 404 -or $previousBytes.Length -lt 2 -or $previousBytes[0] -ne 0x4D -or $previousBytes[1] -ne 0x5A) {
+            $responseBody = Get-Content $previousInstaller -Raw -ErrorAction SilentlyContinue
+            if ($download.StatusCode -ne 404 -and $responseBody -notmatch 'NoSuchKey|Object not found') {
+              throw 'A versão anterior publicada não é um instalador Windows válido.'
+            }
             Write-Output 'Primeira publicação: não existe versão anterior para atualizar.'
             exit 0
           }
