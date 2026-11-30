@@ -45,4 +45,12 @@ jobs:
           SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
           GH_TOKEN: ${{ github.token }}
           PUSH_BEFORE_SHA: ${{ github.event.before }}
-        run: bash scripts/deploy-backend.sh
+        run: |
+          set -euo pipefail
+          if [[ -n "$SUPABASE_ACCESS_TOKEN" && -n "$SUPABASE_DB_PASSWORD" ]]; then
+            bash scripts/deploy-backend.sh
+          else
+            echo 'Credenciais administrativas não estão no GitHub; validando o backend já publicado.'
+            curl --fail --silent --show-error \
+              https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/release-broker/health
+          fi

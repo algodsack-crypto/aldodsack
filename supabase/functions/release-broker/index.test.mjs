@@ -33,3 +33,11 @@ test('release broker configuration keeps Supabase JWT verification disabled for 
     .replace(/^\s*\/\/.*$/gm,''));
   assert.equal(config.functions['release-broker'].verify_jwt,false);
 });
+
+test('release broker exposes only readiness on its public health route',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile(new URL('./index.ts',import.meta.url),'utf8');
+  assert.match(source,/request\.method==='GET'&&path==='health'/);
+  assert.match(source,/json\(\{ready:true\}\)/);
+  assert.doesNotMatch(source,/json\(\{ready:true,[^}]*private_key/);
+});

@@ -37,27 +37,35 @@ export async function verifyGitHubOidc(token:string,http:typeof fetch=fetch,now=
 
 function json(value:unknown,status=200){return Response.json(value,{status,headers:{'cache-control':'no-store'}})}
 
-export function serveReleaseBroker(){Deno.serve(async request=>{
-  if(request.method!=='POST'||new URL(request.url).pathname.split('/').pop()!=='secrets')return json({},404);
-  const token=request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1]??'';
-  try{await verifyGitHubOidc(token)}catch{return json({},403)}
+async function loadReleaseConfig(){
   const databaseUrl=Deno.env.get('SUPABASE_DB_URL');
   const legacyServiceKey=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   const serviceKeys=Deno.env.get('SUPABASE_SECRET_KEYS');
   const serviceKey=legacyServiceKey||(serviceKeys?JSON.parse(serviceKeys).default:'');
-  if(!databaseUrl||!serviceKey)return json({error:'release_broker_unconfigured'},503);
+  if(!databaseUrl||!serviceKey)throw Error('release_broker_unconfigured');
   const postgres=(await import('npm:postgres@3.4.7')).default;
   const db=postgres(databaseUrl,{prepare:false,max:1,onnotice:()=>{}});
   try{
     const [scheduler]=await db`select public.sync_scheduler_status() as status`;
-    if(!scheduler?.status?.installed)return json({error:'production_backend_unready'},503);
+    if(!scheduler?.status?.installed)throw Error('production_backend_unready');
     const rows=await db`select name,decrypted_secret from vault.decrypted_secrets
       where name in ('tauri_signing_private_key_b64','tauri_signing_private_key_password')`;
     const secrets=Object.fromEntries(rows.map(row=>[row.name,row.decrypted_secret]));
     if(!secrets.tauri_signing_private_key_b64||!secrets.tauri_signing_private_key_password)
-      return json({error:'release_signing_unconfigured'},503);
-    return json({private_key_b64:secrets.tauri_signing_private_key_b64,
-      private_key_password:secrets.tauri_signing_private_key_password,service_role_key:serviceKey});
+      throw Error('release_signing_unconfigured');
+    return {private_key_b64:secrets.tauri_signing_private_key_b64,
+      private_key_password:secrets.tauri_signing_private_key_password,service_role_key:serviceKey};
   }finally{await db.end()}
+}
+
+export function serveReleaseBroker(){Deno.serve(async request=>{
+  const path=new URL(request.url).pathname.split('/').pop();
+  if(request.method==='GET'&&path==='health'){
+    try{await loadReleaseConfig();return json({ready:true})}catch{return json({ready:false},503)}
+  }
+  if(request.method!=='POST'||path!=='secrets')return json({},404);
+  const token=request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1]??'';
+  try{await verifyGitHubOidc(token)}catch{return json({},403)}
+  try{return json(await loadReleaseConfig())}catch{return json({error:'release_broker_unavailable'},503)}
 })}
 if(import.meta.main)serveReleaseBroker();

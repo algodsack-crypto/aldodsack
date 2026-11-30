@@ -220,7 +220,9 @@ describe('backend deployment', () => {
     expect(deploy, 'deployment must pass all verified names to failure-safe rotation').not.toBeNull();
     expect(inventory!.index!).toBeLessThan(migrations!.index!);
     expect(migrations!.index!).toBeLessThan(deploy!.index!);
-    expect(backend).toContain('run: bash scripts/deploy-backend.sh');
+    expect(backend).toContain('bash scripts/deploy-backend.sh');
+    expect(backend).toContain('/functions/v1/release-broker/health');
+    expect(backend).toContain('[[ -n "$SUPABASE_ACCESS_TOKEN" && -n "$SUPABASE_DB_PASSWORD" ]]');
   });
 
   it('gates Windows promotion on an OIDC-authenticated production readiness check', () => {
