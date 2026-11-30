@@ -64,7 +64,7 @@ export default function PasswordRecovery({ auth, mode, onBack }: Props) {
       {error && <p role="alert">{error}</p>}
       {message && <p role="status">{message}</p>}
       <button type="submit" disabled={pending}>{pending ? 'Processando…' : mode === 'request' ? 'Enviar link de recuperação' : 'Salvar nova senha'}</button>
-      <button type="button" onClick={onBack}>{mode === 'request' ? 'Voltar para entrar' : 'Voltar'}</button>
+      <button className="secondary" type="button" onClick={onBack}>{mode === 'request' ? 'Voltar para entrar' : 'Voltar'}</button>
     </form>
   </section>;
 }

@@ -96,18 +96,23 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
     <a className="skip-link" href="#conteudo-principal">Pular para o conteúdo</a>
     <header className="topbar">
       <button className="menu-toggle" type="button" aria-expanded={menuOpen} aria-controls="sidebar" onClick={() => setMenuOpen(value => !value)}>Menu</button>
-      <strong>Gerenciador E-commerce</strong>
-      {organizationControl}
-      <label className="theme-picker">Tema
-        <select value={theme} onChange={event => setTheme(event.target.value as ThemePreference)}>
-          <option value="system">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option>
-        </select>
-      </label>
-      <label className="channel-picker">Canal de atualização
-        <select value={channel} onChange={event => { const next = event.target.value as 'stable' | 'beta'; setChannel(next); localStorage.setItem('update-channel', next); window.dispatchEvent(new CustomEvent('update-channel-change', { detail: next })); }}>
-          <option value="stable">Estável</option><option value="beta">Beta</option>
-        </select>
-      </label>
+      <div className="brand-lockup" aria-label="Gerenciador E-commerce">
+        <span className="brand-mark" aria-hidden="true">EC</span>
+        <span><strong>Gerenciador E-commerce</strong><small>Central de operações</small></span>
+      </div>
+      <div className="topbar-organization">{organizationControl}</div>
+      <div className="topbar-controls">
+        <label className="theme-picker">Tema
+          <select value={theme} onChange={event => setTheme(event.target.value as ThemePreference)}>
+            <option value="system">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option>
+          </select>
+        </label>
+        <label className="channel-picker">Canal de atualização
+          <select value={channel} onChange={event => { const next = event.target.value as 'stable' | 'beta'; setChannel(next); localStorage.setItem('update-channel', next); window.dispatchEvent(new CustomEvent('update-channel-change', { detail: next })); }}>
+            <option value="stable">Estável</option><option value="beta">Beta</option>
+          </select>
+        </label>
+      </div>
     </header>
     <aside id="sidebar" className={`sidebar ${menuOpen ? 'sidebar-open' : ''}`}>
       <nav aria-label="Navegação principal">
@@ -119,7 +124,7 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
           })}
         </section>)}
       </nav>
-      <button className="sign-out" type="button" onClick={onSignOut}>Sair</button>
+      <button className="sign-out secondary" type="button" onClick={onSignOut}>Sair</button>
     </aside>
     <main id="conteudo-principal" ref={mainRef} tabIndex={-1} aria-hidden={blocked || undefined} inert={blocked || undefined}>
       {children}

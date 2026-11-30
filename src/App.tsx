@@ -21,7 +21,7 @@ import { OrganizationProvider, OrganizationSelector, useOrganization } from './f
 import { supabase } from './lib/supabase';
 
 function RouteContent({ route, userId }: { route: AppRoute; userId: string }) {
-  if (route === 'home') return <><h1>Início</h1><p>Use a navegação lateral para acessar estoque, pedidos, anúncios e relatórios.</p></>;
+  if (route === 'home') return <section className="welcome-page"><div className="page-intro"><p className="eyebrow">Visão geral</p><h1>Início</h1><p>Use a navegação lateral para acessar estoque, pedidos, anúncios e relatórios.</p></div></section>;
   if (route === 'integrations') return <IntegrationsPage key={userId} />;
   if (route === 'dashboard') return <DashboardPage key={userId} />;
   if (route === 'reports') return <ReportsPage key={userId} />;

@@ -211,7 +211,13 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
   </>;
   return mandatory ? <div className="update-blocker"><section ref={modalRef} tabIndex={-1} className="update-modal" role="dialog" aria-modal="true" aria-label="Atualização obrigatória" onKeyDown={event => {
     if (event.key !== 'Tab') return;
-    const controls = [...(modalRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [])];
-    if (controls.length <= 1) { event.preventDefault(); controls[0]?.focus(); }
+    const controls = [...(modalRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [])];
+    if (!controls.length) { event.preventDefault(); modalRef.current?.focus(); return; }
+    const first = controls[0], last = controls[controls.length - 1];
+    if (controls.length === 1 || (!event.shiftKey && document.activeElement === last)) {
+      event.preventDefault(); first.focus();
+    } else if (event.shiftKey && (document.activeElement === first || document.activeElement === modalRef.current)) {
+      event.preventDefault(); last.focus();
+    }
   }}>{content}</section></div> : <aside className="update-banner" role="status" aria-live="polite">{content}</aside>;
 }

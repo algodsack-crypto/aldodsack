@@ -60,7 +60,7 @@ export function SettingsPanel(props: PanelProps) {
       </select>
       <button type="submit" disabled={!managesAll && !managesOperators}>Convidar usuário</button>
     </form>
-    <table><thead><tr><th>Usuário</th><th>Papel</th><th>Ações</th></tr></thead><tbody>
+    <div className="table-scroll" tabIndex={0} aria-label="Equipe da organização"><table><caption>Usuários e permissões</caption><thead><tr><th scope="col">Usuário</th><th scope="col">Papel</th><th scope="col">Ações</th></tr></thead><tbody>
       {props.members.map(member => {
         const targetAllowed = managesAll || (managesOperators && (member.role === 'operator' || member.role === 'viewer'));
         const disabled = !targetAllowed || member.userId === props.currentUserId;
@@ -70,9 +70,9 @@ export function SettingsPanel(props: PanelProps) {
             onChange={event => void props.onChangeRole(member.userId, event.target.value as BusinessRole)}>
             {roles.filter(role => managesAll || role === 'operator' || role === 'viewer').map(role => <option key={role} value={role}>{roleLabels[role]}</option>)}
           </select>
-        </td><td><button type="button" disabled={disabled} onClick={() => void props.onRemove(member.userId)}>Remover {member.name}</button></td></tr>;
+        </td><td><button className="danger" type="button" disabled={disabled} onClick={() => void props.onRemove(member.userId)}>Remover {member.name}</button></td></tr>;
       })}
-    </tbody></table></section>
+    </tbody></table></div></section>
   </>;
 }
 

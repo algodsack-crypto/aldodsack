@@ -55,7 +55,7 @@ export default function Login({ auth }: { auth: SupabaseClient['auth'] }) {
         <input id="password" name="password" type="password" autoComplete="current-password" required />
         {error && <p role="alert">{error}</p>}
         <button type="submit" disabled={pending}>{pending ? 'Entrando…' : 'Entrar'}</button>
-        <button type="button" onClick={() => setRecovering(true)}>Esqueci minha senha</button>
+        <button className="secondary" type="button" onClick={() => setRecovering(true)}>Esqueci minha senha</button>
       </form>
     </>
   );

@@ -49,9 +49,9 @@ function Workspace({organizationId}:{organizationId:string}){
     <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('csv')}>Exportar CSV</button>
     <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('xlsx')}>Exportar XLSX</button></div>
     {message&&<p role="status">{message}</p>}
-    {!!rows.length&&<div className="table-scroll"><table><thead><tr>{definition.columns.map(c=><th key={c}>{labels[c]??c}</th>)}</tr></thead>
+    {!!rows.length&&<div className="table-scroll" tabIndex={0} aria-label={`Resultados de ${definition.title}`}><table><caption>{definition.title}</caption><thead><tr>{definition.columns.map(c=><th scope="col" key={c}>{labels[c]??c}</th>)}</tr></thead>
       <tbody>{rows.map((row,index)=><tr key={`${page}-${index}`}>{definition.columns.map(c=><td key={c}>{String(row[c]??'—')}</td>)}</tr>)}</tbody></table></div>}
-    <nav aria-label="Paginação do relatório"><button disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button>
+    <nav className="pagination" aria-label="Paginação do relatório"><button disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button>
       <span>Página {page+1} de {Math.max(1,Math.ceil(total/pageSize))}</span><button disabled={(page+1)*pageSize>=total} onClick={()=>setPage(p=>p+1)}>Próxima</button></nav></>;
 }
 

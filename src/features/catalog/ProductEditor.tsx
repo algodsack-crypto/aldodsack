@@ -73,6 +73,6 @@ export default function ProductEditor({ org, item, skus, onSave, onClose }: {
           position===index ? {...value,quantity:e.target.value} : value))} /></label>
       <button type="button" onClick={() => setComponents(current => current.filter((_,position) => position!==index))}>Remover componente {index+1}</button>
     </div>)}<button type="button" onClick={() => setComponents(current => [...current,{sku:'',quantity:'1'}])}>Adicionar componente</button></fieldset>
-    <button>Salvar produto</button><button type="button" onClick={onClose}>Cancelar</button>
+    <button>Salvar produto</button><button className="secondary" type="button" onClick={onClose}>Cancelar</button>
   </fieldset>{message && <p role="alert">{message}</p>}</form>;
 }

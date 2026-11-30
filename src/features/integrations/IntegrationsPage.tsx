@@ -28,7 +28,7 @@ export function ProviderCredentialsForm({ channel, configured, onSave }: {
   const secretLabel=channel==='Shopee'?'Partner Key':'Chave secreta';
   async function submit(event:React.FormEvent){event.preventDefault();await onSave({publicId:publicId.trim(),secret,approved:channel==='Shopee'?approved:true});
     setSecret('');}
-  return <form onSubmit={submit}>
+  return <form className="provider-credentials" onSubmit={submit}>
     <h2>Credenciais do {provider}</h2>
     <p>{configured?'Credenciais configuradas. Preencha novamente apenas para substituí-las.':'Configure as credenciais do aplicativo do provedor.'}</p>
     <label>{idLabel}<input value={publicId} onChange={event=>setPublicId(event.target.value)} autoComplete="off" required /></label>
@@ -82,8 +82,8 @@ export function AccountList({ accounts, onConnect, onDisconnect, onDelete, onCon
 }) {
   if (!accounts.length) return <p>Nenhuma conta vinculada.</p>;
   const targets = accounts.filter(account => account.channel === 'ML' || account.channel === 'Shopee');
-  return <ul>{accounts.map(account => <li key={account.channel + account.id}>
-    {account.name} ({account.channel}) — <span>{labels.get(account.status) ?? 'Estado desconhecido'}</span>
+  return <ul className="integration-list">{accounts.map(account => <li className="integration-card" key={account.channel + account.id}>
+    <div className="integration-card-heading"><strong>{account.name}</strong><span className="status-badge neutral">{account.channel}</span><span className={`status-badge ${account.status === 'connected' ? 'success' : account.status === 'error' || account.status === 'expired' ? 'critical' : 'warning'}`}>{labels.get(account.status) ?? 'Estado desconhecido'}</span></div>
     <IntegrationDetails account={account} />
     {account.channel === 'ML' && onConnect && <button disabled={account.configurationStatus !== 'configured'}
       title={account.configurationStatus === 'configured' ? undefined : 'Configure as credenciais do Mercado Livre'}
@@ -116,7 +116,7 @@ export function AccountList({ accounts, onConnect, onDisconnect, onDelete, onCon
       {account.status === 'connected' && onConfigureLink && targets.length > 0 &&
         <OrderLinkControl account={account} targets={targets} onConfigure={onConfigureLink} />}
     </div>}
-    {onDelete && <button disabled={account.status === 'connected'}
+    {onDelete && <button className="danger" disabled={account.status === 'connected'}
       title={account.status === 'connected' ? 'Desconecte a conta antes de excluir' : undefined}
       onClick={() => onDelete(account)}>Excluir {account.name}</button>}
   </li>)}</ul>;
@@ -256,7 +256,7 @@ function Accounts({ organizationId }: { organizationId: string }) {
   }
   const selectedConfiguration=providerConfigurations.find(item=>item.channel===channel);
   return <>
-    <ProviderCredentialsForm channel={channel} configured={selectedConfiguration?.configured===true}
+    <ProviderCredentialsForm key={channel} channel={channel} configured={selectedConfiguration?.configured===true}
       onSave={saveProviderCredentials} />
     {selectedConfiguration?.redirect_uri&&<p>URL de retorno: <code>{selectedConfiguration.redirect_uri}</code></p>}
     <form onSubmit={create}>

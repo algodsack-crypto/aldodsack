@@ -33,7 +33,7 @@ export default function Dialog({ open, title, children, onClose, closeLabel = 'F
   }
   return <div className="dialog-backdrop">
     <div ref={ref} className="dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} tabIndex={-1} onKeyDown={onKeyDown}>
-      <div className="dialog-heading"><h2 id={titleId}>{title}</h2><button type="button" aria-label={closeLabel} onClick={onClose}>×</button></div>
+      <div className="dialog-heading"><h2 id={titleId}>{title}</h2><button className="icon-button secondary" type="button" aria-label={closeLabel} onClick={onClose}>×</button></div>
       {children}
     </div>
   </div>;

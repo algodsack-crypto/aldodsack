@@ -13,7 +13,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     {children}
     <div className="toast-region" aria-label="Notificações">
       {toasts.map(toast => <div className={`toast toast-${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'} key={toast.id}>
-        <span>{toast.message}</span><button type="button" aria-label="Dispensar notificação" onClick={() => setToasts(current => current.filter(item => item.id !== toast.id))}>×</button>
+        <span>{toast.message}</span><button className="icon-button secondary" type="button" aria-label="Dispensar notificação" onClick={() => setToasts(current => current.filter(item => item.id !== toast.id))}>×</button>
       </div>)}
     </div>
   </ToastContext.Provider>;

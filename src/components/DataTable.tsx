@@ -43,11 +43,12 @@ export default function DataTable<Row>({ caption, rows, columns, rowKey, pageSiz
         </select>
       </label>)}
     </div>
-    <div className="table-scroll" tabIndex={0} aria-label={`${caption}, role horizontal`}>
+    <div className="table-scroll" tabIndex={0} aria-label={`${caption}, rolagem horizontal`}>
       <table><caption>{caption}</caption><thead><tr>{columns.map(column => <th key={column.key} scope="col" aria-sort={sort?.key === column.key ? (sort.direction === 'asc' ? 'ascending' : 'descending') : undefined}>{column.sortable ? <button type="button" onClick={() => toggleSort(column)} aria-label={`Ordenar por ${column.header}`}>{column.header}{sort?.key === column.key ? (sort.direction === 'asc' ? ' ↑' : ' ↓') : ''}</button> : column.header}</th>)}</tr></thead>
         <tbody>{visible.map(row => <tr key={rowKey(row)}>{columns.map(column => <td key={column.key}>{column.render ? column.render(row) : column.value(row)}</td>)}</tr>)}</tbody>
       </table>
     </div>
+    {!visible.length && <div className="empty-state"><strong>Nenhum resultado encontrado</strong><span>Ajuste a pesquisa ou os filtros para visualizar outros registros.</span></div>}
     {result.length > pageSize && <div className="pagination" aria-label="Paginação da tabela"><button type="button" disabled={currentPage === 0} onClick={() => setPage(value => Math.max(0, value - 1))}>Anterior</button><span>Página {currentPage + 1} de {maxPage + 1}</span><button type="button" disabled={currentPage === maxPage} onClick={() => setPage(value => Math.min(maxPage, value + 1))}>Próxima</button></div>}
   </section>;
 }

@@ -24,6 +24,8 @@ it('oferece navegação agrupada, preserva foco e informa permissões', async ()
   );
 
   expect(screen.getByRole('navigation', { name: 'Navegação principal' })).toBeTruthy();
+  expect(screen.getByLabelText('Gerenciador E-commerce').classList.contains('brand-lockup')).toBe(true);
+  expect(screen.getByText('Central de operações')).toBeTruthy();
   expect(screen.getByRole('button', { name: /Painel/ }).getAttribute('aria-current')).toBe('page');
   expect(screen.getByRole('button', { name: /Integrações/ }).hasAttribute('disabled')).toBe(true);
   await userEvent.click(screen.getByRole('button', { name: /Estoque/ }));
