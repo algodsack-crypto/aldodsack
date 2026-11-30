@@ -53,9 +53,9 @@ function AuthenticatedApp({ userId }: { userId: string }) {
   }
 
   return <ToastProvider>
-    <UpdateBanner onMandatoryChange={setMandatoryUpdate} />
     <AuthorizedRoute route={route} role={role} onRedirect={setRoute}>{safeRoute =>
-      <AppShell route={safeRoute} onNavigate={setRoute} role={role} onSignOut={() => void signOut()} blocked={mandatoryUpdate} organizationControl={<OrganizationSelector />}>
+      <AppShell route={safeRoute} onNavigate={setRoute} role={role} onSignOut={() => void signOut()} blocked={mandatoryUpdate}
+        organizationControl={<OrganizationSelector />} sidebarFooter={<UpdateBanner onMandatoryChange={setMandatoryUpdate} />}>
         {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
         <RouteContent route={safeRoute} userId={userId} />
       </AppShell>

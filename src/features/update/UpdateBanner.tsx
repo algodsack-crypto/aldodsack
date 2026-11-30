@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { check, type DownloadEvent, type Update } from '@tauri-apps/plugin-updater';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
@@ -209,7 +210,7 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
       {(state === 'error' || (state === 'mandatory' && !updateRef.current)) && <button type="button" onClick={() => window.location.reload()}>Tentar novamente</button>}
     </div>
   </>;
-  return mandatory ? <div className="update-blocker"><section ref={modalRef} tabIndex={-1} className="update-modal" role="dialog" aria-modal="true" aria-label="Atualização obrigatória" onKeyDown={event => {
+  return mandatory ? createPortal(<div className="update-blocker"><section ref={modalRef} tabIndex={-1} className="update-modal" role="dialog" aria-modal="true" aria-label="Atualização obrigatória" onKeyDown={event => {
     if (event.key !== 'Tab') return;
     const controls = [...(modalRef.current?.querySelectorAll<HTMLElement>('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])') ?? [])];
     if (!controls.length) { event.preventDefault(); modalRef.current?.focus(); return; }
@@ -219,5 +220,5 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
     } else if (event.shiftKey && (document.activeElement === first || document.activeElement === modalRef.current)) {
       event.preventDefault(); last.focus();
     }
-  }}>{content}</section></div> : <aside className="update-banner" role="status" aria-live="polite">{content}</aside>;
+  }}>{content}</section></div>, document.body) : <section className="update-banner update-sidebar-notice" role="status" aria-live="polite">{content}</section>;
 }

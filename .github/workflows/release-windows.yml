@@ -153,10 +153,8 @@ jobs:
           if ([version]$minimumVersion -gt [version]$version) { throw 'A versão mínima não pode superar a versão publicada.' }
           $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
           if (-not $installer) { throw 'Instalador NSIS não encontrado' }
-          $artifactPathOnDisk = "$($installer.FullName.Substring(0, $installer.FullName.Length - 4)).nsis.zip"
-          Compress-Archive -LiteralPath $installer.FullName -DestinationPath $artifactPathOnDisk -CompressionLevel Optimal
-          $artifact = Get-Item $artifactPathOnDisk
-          npm exec -- tauri signer sign --app-version $version $artifact.FullName
+          $artifact = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.nsis.zip' | Select-Object -First 1
+          if (-not $artifact) { throw 'Pacote oficial do atualizador Tauri não encontrado' }
           if (-not (Test-Path ($artifact.FullName + '.sig'))) { throw 'Assinatura do pacote NSIS não encontrada' }
           $signature = (Get-Content ($artifact.FullName + '.sig') -Raw).Trim()
           $artifactPath = "$channel/$version/$($artifact.Name)"

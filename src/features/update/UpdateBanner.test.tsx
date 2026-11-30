@@ -45,6 +45,25 @@ test('permite adiar uma atualização opcional', async () => {
   expect(deferred.remindAfter - Date.now()).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
 });
 
+test('usa o aviso compacto da barra lateral e mostra a porcentagem durante o download', async () => {
+  let finishDownload = () => {};
+  download.mockImplementationOnce(async listener => {
+    listener?.({ event: 'Started', data: { contentLength: 100 } });
+    listener?.({ event: 'Progress', data: { chunkLength: 50 } });
+    await new Promise<void>(resolve => { finishDownload = resolve; });
+    listener?.({ event: 'Finished' });
+  });
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  render(<UpdateBanner />);
+  const notice = await screen.findByRole('status');
+  expect(notice.classList.contains('update-sidebar-notice')).toBe(true);
+  await userEvent.click(screen.getByRole('button', { name: 'Baixar atualização' }));
+  expect(await screen.findByText('50%')).toBeTruthy();
+  expect(screen.getByRole('progressbar').getAttribute('value')).toBe('50');
+  finishDownload();
+  await screen.findByRole('button', { name: 'Instalar e reiniciar' });
+});
+
 test('reexibe a mesma versão opcional quando o adiamento expira', async () => {
   localStorage.setItem('deferred-update', JSON.stringify({ version: '0.2.0', remindAfter: Date.now() - 1 }));
   const { default: UpdateBanner } = await import('./UpdateBanner');
@@ -98,7 +117,8 @@ test('bloqueia uso quando a versão mínima obrigatória não é atendida', asyn
   const mandatory = vi.fn();
   const { default: UpdateBanner } = await import('./UpdateBanner');
   render(<UpdateBanner onMandatoryChange={mandatory} />);
-  expect(await screen.findByRole('dialog', { name: 'Atualização obrigatória' })).toBeTruthy();
+  const dialog = await screen.findByRole('dialog', { name: 'Atualização obrigatória' });
+  expect(dialog.parentElement?.parentElement).toBe(document.body);
   expect(screen.queryByRole('button', { name: 'Lembrar mais tarde' })).toBeNull();
   await waitFor(() => expect(screen.getByRole('dialog').contains(document.activeElement)).toBe(true));
   expect(mandatory).toHaveBeenCalledWith(true);

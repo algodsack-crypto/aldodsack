@@ -64,7 +64,7 @@ function resolveTheme(preference: ThemePreference) {
   return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
 }
 
-export default function AppShell({ children, route, onNavigate, onSignOut, role, blocked = false, organizationControl }: {
+export default function AppShell({ children, route, onNavigate, onSignOut, role, blocked = false, organizationControl, sidebarFooter }: {
   children: ReactNode;
   route: AppRoute;
   onNavigate: (route: AppRoute) => void;
@@ -72,6 +72,7 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
   role: BusinessRole;
   blocked?: boolean;
   organizationControl?: ReactNode;
+  sidebarFooter?: ReactNode;
 }) {
   const [theme, setTheme] = useState<ThemePreference>(() => {
     const saved = localStorage.getItem('app-theme');
@@ -125,6 +126,7 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
         </section>)}
       </nav>
       <button className="sign-out secondary" type="button" onClick={onSignOut}>Sair</button>
+      {sidebarFooter && <div className="sidebar-update-slot">{sidebarFooter}</div>}
     </aside>
     <main id="conteudo-principal" ref={mainRef} tabIndex={-1} aria-hidden={blocked || undefined} inert={blocked || undefined}>
       {children}

@@ -39,6 +39,20 @@ it('oferece navegação agrupada, preserva foco e informa permissões', async ()
   expect(document.activeElement).toBe(screen.getByRole('main'));
 });
 
+it('mostra o aviso de atualização imediatamente abaixo do botão de sair', () => {
+  render(
+    <AppShell route={route} onNavigate={vi.fn()} role="administrator" onSignOut={vi.fn()}
+      sidebarFooter={<div data-testid="aviso-atualização">Atualização disponível — versão 0.1.8</div>}>
+      <h1>Painel</h1>
+    </AppShell>,
+  );
+  const sidebar = screen.getByRole('complementary');
+  const signOut = within(sidebar).getByRole('button', { name: 'Sair' });
+  const notice = within(sidebar).getByTestId('aviso-atualização');
+  expect(signOut.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(notice.parentElement?.classList.contains('sidebar-update-slot')).toBe(true);
+});
+
 it('desmonta a rota proibida imediatamente quando o papel da organização muda', async () => {
   function Harness() {
     const [role, setRole] = React.useState<'administrator' | 'viewer'>('administrator');
