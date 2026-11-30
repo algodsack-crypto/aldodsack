@@ -35,6 +35,9 @@
     },
     "sync-scheduler": {
       "verify_jwt": false
+    },
+    "release-broker": {
+      "verify_jwt": false
     }
   }
 }

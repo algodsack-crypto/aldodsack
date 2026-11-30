@@ -33,7 +33,7 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IENDNDlBMDVEQTlDREY4REQKUldUZCtNMnBYYUJKektrRTRsVGhMZkZXc3I4S0ltRDI4ZVBBV1ZyN3U3NzNlanRrME10bWFMczQK",
       "endpoints": [
         "https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/windows-updates/{{target}}/{{arch}}/{{current_version}}"
       ],

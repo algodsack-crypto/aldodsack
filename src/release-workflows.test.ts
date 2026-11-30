@@ -223,16 +223,32 @@ describe('backend deployment', () => {
     expect(backend).toContain('run: bash scripts/deploy-backend.sh');
   });
 
-  it('gates Windows promotion on the reusable production backend job', () => {
+  it('gates Windows promotion on an OIDC-authenticated production readiness check', () => {
     const backendJob = release.match(/^  backend:\n((?:^    .*\n)+)/m)?.[1] ?? '';
     const releaseJob = release.match(/^  release:\n(.*)/ms)?.[1] ?? '';
-    expect(backendJob).toMatch(/^    uses: \.\/\.github\/workflows\/deploy-backend\.yml$/m);
-    expect(backendJob).toMatch(/^      environment: production$/m);
-    expect(backend).toMatch(/^  workflow_call:$/m);
+    expect(backendJob).toMatch(/^    runs-on: ubuntu-24\.04$/m);
+    expect(backendJob).toMatch(/^    environment: production$/m);
+    expect(backendJob).toMatch(/^      id-token: write$/m);
+    expect(backendJob).toContain('audience=aldodsack-release');
+    expect(backendJob).toContain('/functions/v1/release-broker/secrets');
     expect(releaseJob).toMatch(/^    needs: backend$/m);
     expect(releaseJob).toMatch(/^    environment: production$/m);
+    expect(releaseJob).toMatch(/^      id-token: write$/m);
     expect(releaseJob).toContain('/rpc/promote_desktop_release');
     expect(releaseJob).not.toMatch(/\balways\(\)|\bcontinue-on-error:/);
+  });
+
+  it('retrieves release credentials with GitHub OIDC instead of repository secrets', () => {
+    expect(release).toContain('audience=aldodsack-release');
+    expect(release).toContain('/functions/v1/release-broker/secrets');
+    expect(release).toContain('::add-mask::');
+    expect(release).toContain('TAURI_SIGNING_PRIVATE_KEY');
+    expect(release).toContain('SUPABASE_SERVICE_ROLE_KEY');
+    expect(release).not.toContain('secrets.TAURI_SIGNING_PRIVATE_KEY');
+    expect(release).not.toContain('secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD');
+    expect(release).not.toContain('secrets.SUPABASE_SERVICE_ROLE_KEY');
+    expect(release).not.toContain('secrets.VITE_SUPABASE_PUBLISHABLE_KEY');
+    expect(release).not.toContain('REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY');
   });
 
   it('keeps manual Windows releases off non-production branches', () => {

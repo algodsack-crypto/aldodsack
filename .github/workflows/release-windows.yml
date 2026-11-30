@@ -27,15 +27,30 @@ permissions:
 jobs:
   backend:
     if: ${{ github.ref == 'refs/heads/main' }}
-    uses: ./.github/workflows/deploy-backend.yml
-    with:
-      environment: production
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Validar backend de produção
+        shell: bash
+        run: |
+          set -euo pipefail
+          oidc_token="$(curl --fail --silent --show-error \
+            -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=aldodsack-release" | jq -r .value)"
+          test -n "$oidc_token"
+          curl --fail --silent --show-error --output /dev/null \
+            -H "Authorization: Bearer $oidc_token" \
+            -X POST https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/release-broker/secrets
 
   release:
     needs: backend
     environment: production
     permissions:
       contents: write
+      id-token: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,13 +58,25 @@ jobs:
         with: { node-version: 24, cache: npm }
       - uses: dtolnay/rust-toolchain@stable
       - run: npm ci
-      - name: Validar segredos e configurar o atualizador
+      - name: Obter credenciais efêmeras de publicação
+        shell: pwsh
+        run: |
+          $oidc = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=aldodsack-release"
+          $broker = Invoke-RestMethod -Method Post -Headers @{ Authorization = "Bearer $($oidc.value)" } -Uri 'https://hjtdappsrhbxgjzeexdd.supabase.co/functions/v1/release-broker/secrets'
+          $privateKey = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($broker.private_key_b64))
+          foreach ($secret in @($privateKey, $broker.private_key_password, $broker.service_role_key)) {
+            Write-Output "::add-mask::$secret"
+          }
+          $delimiter = "TAURI_KEY_$([Guid]::NewGuid().ToString('N'))"
+          Add-Content $env:GITHUB_ENV "TAURI_SIGNING_PRIVATE_KEY<<$delimiter"
+          Add-Content $env:GITHUB_ENV $privateKey
+          Add-Content $env:GITHUB_ENV $delimiter
+          Add-Content $env:GITHUB_ENV "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$($broker.private_key_password)"
+          Add-Content $env:GITHUB_ENV "SUPABASE_SERVICE_ROLE_KEY=$($broker.service_role_key)"
+      - name: Validar política da versão
         shell: pwsh
         env:
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
-          TAURI_UPDATER_PUBLIC_KEY: ${{ secrets.TAURI_UPDATER_PUBLIC_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_1YfzzRTflJZhPJOf51Dtsw_JRzA2Mb3
           RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
           RELEASE_MINIMUM_VERSION: ${{ inputs.minimum_version || '0.1.0' }}
           RELEASE_MANDATORY: ${{ inputs.mandatory || false }}
@@ -57,9 +84,9 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($env:VITE_SUPABASE_PUBLISHABLE_KEY) -or -not $env:VITE_SUPABASE_PUBLISHABLE_KEY.StartsWith('sb_publishable_')) {
             throw 'Configure VITE_SUPABASE_PUBLISHABLE_KEY nos segredos do ambiente.'
           }
-          foreach ($name in @('TAURI_UPDATER_PUBLIC_KEY', 'TAURI_SIGNING_PRIVATE_KEY', 'SUPABASE_SERVICE_ROLE_KEY')) {
+          foreach ($name in @('TAURI_SIGNING_PRIVATE_KEY', 'SUPABASE_SERVICE_ROLE_KEY')) {
             if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
-              throw "Configure $name nos segredos do ambiente."
+              throw "Credencial efêmera $name indisponível."
             }
           }
           if ($env:RELEASE_CHANNEL -notin @('stable', 'beta')) { throw 'Canal de publicação inválido.' }
@@ -68,14 +95,11 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $minimumVersion = $env:RELEASE_MINIMUM_VERSION.Trim()
           if ([version]$minimumVersion -gt [version]$version) { throw 'A versão mínima não pode superar a versão publicada.' }
-          (Get-Content src-tauri/tauri.conf.json -Raw).Replace('REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY', $env:TAURI_UPDATER_PUBLIC_KEY) | Set-Content src-tauri/tauri.conf.json
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           VITE_SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
-          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_1YfzzRTflJZhPJOf51Dtsw_JRzA2Mb3
         with:
           tagName: app-${{ inputs.channel || 'stable' }}-v__VERSION__
           releaseName: Gerenciador E-commerce (${{ inputs.channel || 'stable' }}) v__VERSION__
@@ -86,7 +110,6 @@ jobs:
         shell: pwsh
         env:
           SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
           RELEASE_MINIMUM_VERSION: ${{ inputs.minimum_version || '0.1.0' }}
           RELEASE_MANDATORY: ${{ inputs.mandatory || false }}
