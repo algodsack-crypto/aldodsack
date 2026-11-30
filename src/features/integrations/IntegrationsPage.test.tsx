@@ -1,7 +1,8 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
-import { AccountList, ProviderCredentialsForm } from './IntegrationsPage';
+import { AccountList, ProviderCredentialsForm, ShopeeApprovalControl, canAuthorizeProvider,
+  canCreateProviderAccount, providerCallbackUrl } from './IntegrationsPage';
 
 afterEach(cleanup);
 
@@ -34,7 +35,7 @@ test('Mercado Pago mostra capacidades e bloqueia conexão sem configuração', a
   }]} onConnect={vi.fn()} onDisconnect={vi.fn()} />);
   expect(screen.getByText('Pagamentos: desativado')).toBeTruthy();
   expect(screen.getByText('Reembolsos: desativado')).toBeTruthy();
-  expect(screen.getByText('Configure as credenciais do Mercado Pago no servidor.')).toBeTruthy();
+  expect(screen.getByText('Configure o Client ID e o Client Secret do Mercado Pago acima.')).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Conectar Mercado Pago' }) as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -104,9 +105,68 @@ test('permite excluir uma conta desconectada e protege uma conta conectada', asy
 test('configura credenciais do provedor sem exibir novamente o segredo', async () => {
   const save = vi.fn();
   render(<ProviderCredentialsForm channel="ML" configured={false} onSave={save} />);
-  await userEvent.type(screen.getByLabelText('ID do aplicativo'), '123456');
-  await userEvent.type(screen.getByLabelText('Chave secreta'), 'segredo-forte');
+  await userEvent.type(screen.getByLabelText('Client ID (ID do aplicativo)'), '123456');
+  await userEvent.type(screen.getByLabelText('Client Secret (chave secreta)'), 'segredo-forte');
   await userEvent.click(screen.getByRole('button', { name: 'Salvar credenciais do Mercado Livre' }));
-  expect(save).toHaveBeenCalledWith({ publicId:'123456',secret:'segredo-forte',approved:true });
+  expect(save).toHaveBeenCalledWith({ publicId:'123456',secret:'segredo-forte' });
   expect(screen.queryByDisplayValue('segredo-forte')).toBeNull();
+});
+
+test('usa os nomes oficiais das credenciais de cada provedor', () => {
+  const { rerender } = render(<ProviderCredentialsForm channel="MP" configured={false} onSave={vi.fn()} />);
+  expect(screen.getByLabelText('Client ID')).toBeTruthy();
+  expect(screen.getByLabelText('Client Secret')).toBeTruthy();
+  rerender(<ProviderCredentialsForm channel="Shopee" configured={false} onSave={vi.fn()} />);
+  expect(screen.getByLabelText('Partner ID')).toBeTruthy();
+  expect(screen.getByLabelText('Partner Key')).toBeTruthy();
+});
+
+test('avisa que Mercado Livre e Mercado Pago usam aplicações separadas', () => {
+  render(<ProviderCredentialsForm channel="MP" configured={false} onSave={vi.fn()} />);
+  expect(screen.getByText(/aplicação separada da aplicação do Mercado Livre/i)).toBeTruthy();
+});
+
+test('distingue credenciais Shopee salvas de aprovação oficial pendente', () => {
+  render(<AccountList accounts={[{
+    status: 'disconnected', id: 'shopee', channel: 'Shopee', name: 'Loja Shopee',
+    configurationStatus: 'configured', providerApproved: false,
+  }]} onConnect={vi.fn()} />);
+  expect(screen.getByText('Credenciais salvas. Aguarde a aprovação oficial da aplicação na Shopee.')).toBeTruthy();
+  expect((screen.getByRole('button', { name: 'Conectar Shopee' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('habilita a autorização dos três provedores somente quando cada configuração está pronta', () => {
+  render(<AccountList accounts={[
+    { status: 'disconnected', id: 'ml', channel: 'ML', name: 'Mercado Livre', configurationStatus: 'configured' },
+    { status: 'disconnected', id: 'mp', channel: 'MP', name: 'Mercado Pago', configurationStatus: 'configured' },
+    { status: 'disconnected', id: 'shopee', channel: 'Shopee', name: 'Shopee', configurationStatus: 'configured', providerApproved: true },
+  ]} onConnect={vi.fn()} />);
+  expect((screen.getByRole('button', { name: 'Conectar Mercado Livre' }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole('button', { name: 'Conectar Mercado Pago' }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole('button', { name: 'Conectar Shopee' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test('separa a aprovação Shopee das credenciais e não solicita o segredo novamente', async () => {
+  const save = vi.fn();
+  render(<ShopeeApprovalControl configured approved={false} onSave={save} />);
+  expect(screen.queryByLabelText('Partner Key')).toBeNull();
+  await userEvent.click(screen.getByLabelText('Minha aplicação foi aprovada oficialmente pela Shopee'));
+  await userEvent.click(screen.getByRole('button', { name: 'Salvar situação da aprovação' }));
+  expect(save).toHaveBeenCalledWith(true);
+});
+
+test('permite criar conta com credenciais salvas, mas exige aprovação Shopee apenas para autorizar', () => {
+  const pending = { channel: 'Shopee' as const, configured: true, approved: false };
+  expect(canCreateProviderAccount(pending)).toBe(true);
+  expect(canAuthorizeProvider(pending)).toBe(false);
+  expect(canAuthorizeProvider({ ...pending, approved: true })).toBe(true);
+});
+
+test('calcula e exibe a URL de retorno antes de salvar credenciais', () => {
+  expect(providerCallbackUrl('https://project.supabase.co/', 'ML'))
+    .toBe('https://project.supabase.co/functions/v1/mercado-livre-oauth');
+  expect(providerCallbackUrl('https://project.supabase.co', 'Shopee'))
+    .toBe('https://project.supabase.co/functions/v1/shopee-oauth');
+  expect(providerCallbackUrl('https://project.supabase.co', 'MP'))
+    .toBe('https://project.supabase.co/functions/v1/mercado-pago-oauth');
 });
