@@ -2,6 +2,8 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
 \ir fixtures/inventory.psql
+update organization_members set role='owner'
+where organization_id=md5('inv-org')::uuid and user_id=md5('inv-user')::uuid;
 select plan(5);
 select has_function('public','delete_marketplace_account',array['uuid','text','uuid'],'account deletion RPC exists');
 set local role authenticated;
