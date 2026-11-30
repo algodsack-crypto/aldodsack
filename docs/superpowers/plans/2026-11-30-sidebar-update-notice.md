@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Exibir atualizações opcionais abaixo de “Sair”, com versão e progresso, preservando o bloqueio obrigatório.
+**Goal:** Exibir atualizações opcionais imediatamente acima de “Sair”, com versão e progresso, preservando o bloqueio obrigatório.
 
 **Architecture:** `AppShell` recebe um `sidebarFooter` reutilizável e o posiciona após o botão de saída. `AuthenticatedApp` move a única instância de `UpdateBanner` para esse slot; o diálogo obrigatório continua `position: fixed` e independente da posição no DOM.
 
@@ -19,7 +19,7 @@
 
 ## Review Focus
 
-- Atualização opcional deve ficar depois de “Sair”, não acima do aplicativo.
+- Atualização opcional deve ficar imediatamente antes de “Sair”, não acima do aplicativo.
 - Progresso parcial deve mostrar porcentagem antes de concluir.
 - Atualização obrigatória deve continuar como diálogo modal.
 - Ausência de atualização não deve deixar espaço vazio.

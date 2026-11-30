@@ -8,6 +8,7 @@ on:
       - 'src-tauri/**'
       - 'package.json'
       - 'package-lock.json'
+      - '.github/workflows/release-windows.yml'
   workflow_dispatch:
     inputs:
       channel:
@@ -153,8 +154,7 @@ jobs:
           if ([version]$minimumVersion -gt [version]$version) { throw 'A versão mínima não pode superar a versão publicada.' }
           $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
           if (-not $installer) { throw 'Instalador NSIS não encontrado' }
-          $artifact = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.nsis.zip' | Select-Object -First 1
-          if (-not $artifact) { throw 'Pacote oficial do atualizador Tauri não encontrado' }
+          $artifact = $installer
           if (-not (Test-Path ($artifact.FullName + '.sig'))) { throw 'Assinatura do pacote NSIS não encontrada' }
           $signature = (Get-Content ($artifact.FullName + '.sig') -Raw).Trim()
           $artifactPath = "$channel/$version/$($artifact.Name)"

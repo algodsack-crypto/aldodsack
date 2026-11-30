@@ -125,8 +125,10 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
           })}
         </section>)}
       </nav>
-      <button className="sign-out secondary" type="button" onClick={onSignOut}>Sair</button>
-      {sidebarFooter && <div className="sidebar-update-slot">{sidebarFooter}</div>}
+      <div className="sidebar-footer">
+        {sidebarFooter && <div className="sidebar-update-slot">{sidebarFooter}</div>}
+        <button className="sign-out secondary" type="button" onClick={onSignOut}>Sair</button>
+      </div>
     </aside>
     <main id="conteudo-principal" ref={mainRef} tabIndex={-1} aria-hidden={blocked || undefined} inert={blocked || undefined}>
       {children}

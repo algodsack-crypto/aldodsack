@@ -277,7 +277,8 @@ describe('backend deployment', () => {
     expect(release).toContain('ACTIONS_ID_TOKEN_REQUEST_URL&audience=aldodsack-release');
     expect(release).toContain("[version]$minimumVersion -gt [version]$version");
     expect(release).toContain("Get-Content ($artifact.FullName + '.sig')");
-    expect(release).toContain("Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.nsis.zip'");
+    expect(release).toContain('$artifact = $installer');
+    expect(release).not.toContain("Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.nsis.zip'");
     expect(release).not.toContain('Compress-Archive -LiteralPath $installer.FullName');
     expect(release).not.toContain('tauri signer sign --app-version $version $artifact.FullName');
     expect(release).toContain('/storage/v1/object/desktop-installers/$installerPath');
@@ -289,6 +290,7 @@ describe('backend deployment', () => {
     expect(release).toContain("Start-Process -FilePath $previousInstaller -ArgumentList '/S' -Wait");
     expect(release).toContain("Start-Process -FilePath $currentInstaller.FullName -ArgumentList '/S' -Wait");
     expect(release).toContain("$installed.DisplayVersion -ne $version");
+    expect(release).toContain("- '.github/workflows/release-windows.yml'");
     expect(release).toContain("'User-Agent' = 'aldodsack-release-bot/1.0'");
     expect(release.match(/'x-upsert' = 'true'/g)?.length).toBeGreaterThanOrEqual(3);
     expect(release).not.toContain('tagName:');
