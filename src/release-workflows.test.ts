@@ -276,6 +276,10 @@ describe('backend deployment', () => {
     expect(release).toContain("Get-Content ($artifact.FullName + '.sig')");
     expect(release).toContain('/storage/v1/object/desktop-installers/$installerPath');
     expect(release).toContain('/storage/v1/object/desktop-installers/$channel/latest.exe');
+    expect(release).toContain('/storage/v1/object/public/desktop-installers/stable/latest.exe');
+    expect(release).toContain("Start-Process -FilePath $previousInstaller -ArgumentList '/S' -Wait");
+    expect(release).toContain("Start-Process -FilePath $currentInstaller.FullName -ArgumentList '/S' -Wait");
+    expect(release).toContain("$installed.DisplayVersion -ne $version");
     expect(release).not.toContain('tagName:');
     expect(release).not.toContain('releaseName:');
 
