@@ -4,7 +4,7 @@ Windows desktop ERP for centralized catalog, inventory, orders, pricing, listing
 
 ## Honest delivery status
 
-The repository contains the complete inventory, order, financial, mapping, pricing, reporting, synchronization, Mercado Livre, Mercado Pago, Shopee v2 adapter and signed-updater code with automated coverage. It is **not production-activated by source code alone**. All providers still require owner-provisioned applications, secrets and controlled acceptance; Shopee writes remain fail-closed until official Open Platform partner approval and account capabilities are present. A signed Windows release and an in-place previous-to-current upgrade also require real signing/release secrets.
+The repository contains the complete inventory, order, financial, mapping, pricing, reporting, synchronization, Mercado Livre, Mercado Pago, Shopee v2 adapter and signed-updater code with automated coverage. The Supabase backend and signed Windows updater are production-activated through version **0.1.6**, including an automated previous-to-current installation test. Marketplace providers still require owner-provisioned applications, credentials entered securely inside the app and controlled acceptance; Shopee writes remain fail-closed until official Open Platform partner approval and account capabilities are present.
 
 See the [completion matrix](docs/completion-matrix.md) for requirement-by-requirement evidence and external gates. No Sorax repository, database or account belongs to this project.
 
