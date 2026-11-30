@@ -1,8 +1,8 @@
-import {database,encryption,required} from '../_shared/integrations/ml-server.ts';
-import {json,preflight} from '../_shared/integrations/helpers.ts';
-import {authorization,tokenLifecycle,type ShopeeContract,type ShopeeGrant} from './index.ts';
-import {CAPABILITIES,type ProviderCapability} from '../_shared/integrations/provider-contract.ts';
-import {loadProviderConfiguration} from '../_shared/integrations/provider-config.ts';
+import { database, encryption, required } from '../_shared/integrations/ml-server.ts';
+import { json, preflight } from '../_shared/integrations/helpers.ts';
+import { authorization, tokenLifecycle, type ShopeeContract, type ShopeeGrant } from './index.ts';
+import { CAPABILITIES, type ProviderCapability } from '../_shared/integrations/provider-contract.ts';
+import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
 
 const hex=async(value:string)=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value))),
   byte=>byte.toString(16).padStart(2,'0')).join('');

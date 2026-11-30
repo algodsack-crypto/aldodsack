@@ -1,10 +1,10 @@
-import type postgres from'npm:postgres@3.4.7';
-import type{Database,Vault}from'../_shared/integrations/ml-server.ts';
-import type{ListingCommand,NormalizedCatalogListing}from'../_shared/integrations/provider-contract.ts';
-import{tokenLifecycle,type ShopeeContract,type ShopeeGrant}from'../shopee-oauth/index.ts';
-import{provider}from'./providers/shopee.ts';
-import{executeConvergentWrite}from'./sync-runtime.ts';
-import{finishReconciliationJob,guardSyncStockWrite,imports,type Scope}from'./persistence.ts';
+import type postgres from 'npm:postgres@3.4.7';
+import type { Database, Vault } from '../_shared/integrations/ml-server.ts';
+import type { ListingCommand, NormalizedCatalogListing } from '../_shared/integrations/provider-contract.ts';
+import { tokenLifecycle, type ShopeeContract, type ShopeeGrant } from '../shopee-oauth/index.ts';
+import { provider } from './providers/shopee.ts';
+import { executeConvergentWrite } from './sync-runtime.ts';
+import { finishReconciliationJob, guardSyncStockWrite, imports, type Scope } from './persistence.ts';
 
 export type ShopeeSettings={contract:ShopeeContract;partnerKey:string};
 type ShopeeApi=ReturnType<typeof provider>;
