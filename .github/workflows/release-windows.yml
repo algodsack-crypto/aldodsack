@@ -114,15 +114,12 @@ jobs:
         run: |
           $previousUrl = 'https://hjtdappsrhbxgjzeexdd.supabase.co/storage/v1/object/public/desktop-installers/stable/latest.exe'
           $previousInstaller = Join-Path $env:RUNNER_TEMP 'previous-setup.exe'
-          try {
-            Invoke-WebRequest -UseBasicParsing -Uri $previousUrl -OutFile $previousInstaller
-          } catch {
-            if ($_.Exception.Response.StatusCode.value__ -eq 404) {
-              Write-Output 'Primeira publicação: não existe versão anterior para atualizar.'
-              exit 0
-            }
-            throw
+          $download = Invoke-WebRequest -UseBasicParsing -SkipHttpErrorCheck -Uri $previousUrl -OutFile $previousInstaller
+          if ($download.StatusCode -eq 404) {
+            Write-Output 'Primeira publicação: não existe versão anterior para atualizar.'
+            exit 0
           }
+          if ($download.StatusCode -ge 400) { throw "Falha ao obter versão anterior: HTTP $($download.StatusCode)" }
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $currentInstaller = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
           if (-not $currentInstaller) { throw 'Instalador atual não encontrado' }
