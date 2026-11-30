@@ -15,6 +15,31 @@ const labels = new Map(Object.entries({
   disconnected: 'Desconectada', pending: 'Pendente', connected: 'Conectada', expired: 'Expirada', error: 'Erro',
 }));
 
+type ProviderChannel = 'ML'|'Shopee'|'MP';
+type ProviderConfiguration = { channel: ProviderChannel; configured: boolean; approved: boolean; redirect_uri?: string };
+
+export function ProviderCredentialsForm({ channel, configured, onSave }: {
+  channel: ProviderChannel; configured: boolean;
+  onSave: (value: { publicId:string;secret:string;approved:boolean }) => void|Promise<void>;
+}) {
+  const [publicId,setPublicId]=useState(''),[secret,setSecret]=useState(''),[approved,setApproved]=useState(channel!=='Shopee');
+  const provider=channel==='ML'?'Mercado Livre':channel==='MP'?'Mercado Pago':'Shopee';
+  const idLabel=channel==='Shopee'?'Partner ID':'ID do aplicativo';
+  const secretLabel=channel==='Shopee'?'Partner Key':'Chave secreta';
+  async function submit(event:React.FormEvent){event.preventDefault();await onSave({publicId:publicId.trim(),secret,approved:channel==='Shopee'?approved:true});
+    setSecret('');}
+  return <form onSubmit={submit}>
+    <h2>Credenciais do {provider}</h2>
+    <p>{configured?'Credenciais configuradas. Preencha novamente apenas para substituí-las.':'Configure as credenciais do aplicativo do provedor.'}</p>
+    <label>{idLabel}<input value={publicId} onChange={event=>setPublicId(event.target.value)} autoComplete="off" required /></label>
+    <label>{secretLabel}<input type="password" value={secret} onChange={event=>setSecret(event.target.value)}
+      autoComplete="new-password" minLength={8} required /></label>
+    {channel==='Shopee'&&<label><input type="checkbox" checked={approved} onChange={event=>setApproved(event.target.checked)} />
+      Minha aplicação foi aprovada oficialmente pela Shopee</label>}
+    <button>Salvar credenciais do {provider}</button>
+  </form>;
+}
+
 function OrderLinkControl({ account, targets, onConfigure }: {
   account: Account; targets: Account[]; onConfigure: (account: Account, target: Account) => void;
 }) {
@@ -50,8 +75,9 @@ function IntegrationDetails({ account }: { account: Account }) {
   </div>;
 }
 
-export function AccountList({ accounts, onConnect, onDisconnect, onConfigureLink }: {
+export function AccountList({ accounts, onConnect, onDisconnect, onDelete, onConfigureLink }: {
   accounts: Account[]; onConnect?: (account: Account) => void; onDisconnect?: (account: Account) => void;
+  onDelete?: (account: Account) => void;
   onConfigureLink?: (account: Account, target: Account) => void;
 }) {
   if (!accounts.length) return <p>Nenhuma conta vinculada.</p>;
@@ -59,7 +85,9 @@ export function AccountList({ accounts, onConnect, onDisconnect, onConfigureLink
   return <ul>{accounts.map(account => <li key={account.channel + account.id}>
     {account.name} ({account.channel}) — <span>{labels.get(account.status) ?? 'Estado desconhecido'}</span>
     <IntegrationDetails account={account} />
-    {account.channel === 'ML' && onConnect && <button onClick={() => onConnect(account)}>
+    {account.channel === 'ML' && onConnect && <button disabled={account.configurationStatus !== 'configured'}
+      title={account.configurationStatus === 'configured' ? undefined : 'Configure as credenciais do Mercado Livre'}
+      onClick={() => onConnect(account)}>
       {account.status === 'connected' ? 'Reconectar Mercado Livre' : 'Conectar Mercado Livre'}
     </button>}
     {account.channel === 'ML' && account.status === 'connected' && onDisconnect &&
@@ -88,6 +116,9 @@ export function AccountList({ accounts, onConnect, onDisconnect, onConfigureLink
       {account.status === 'connected' && onConfigureLink && targets.length > 0 &&
         <OrderLinkControl account={account} targets={targets} onConfigure={onConfigureLink} />}
     </div>}
+    {onDelete && <button disabled={account.status === 'connected'}
+      title={account.status === 'connected' ? 'Desconecte a conta antes de excluir' : undefined}
+      onClick={() => onDelete(account)}>Excluir {account.name}</button>}
   </li>)}</ul>;
 }
 
@@ -98,17 +129,21 @@ function Accounts({ organizationId }: { organizationId: string }) {
   const [channel, setChannel] = useState<'ML' | 'Shopee' | 'MP'>('ML');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [providerConfigurations,setProviderConfigurations]=useState<ProviderConfiguration[]>([]);
   async function load() {
     const client = supabase;
     if (!client) throw new Error();
-    const [accounts, syncJobs] = await Promise.all([
+    const [accounts, syncJobs, providerResult] = await Promise.all([
       fetchAllPages<Account>((from, to) => client.from('marketplace_accounts')
         .select('id,channel,name,status,capabilities,payment_read_enabled,refund_read_enabled')
         .eq('organization_id', organizationId).order('channel').order('id').range(from, to)),
       fetchAllPages<{channel:string;account_id:string;status:string;updated_at:string}>((from,to) => client
         .from('sync_jobs').select('channel,account_id,status,updated_at').eq('organization_id',organizationId)
         .order('updated_at',{ascending:false}).order('id').range(from,to)),
+      client.rpc('get_provider_configuration',{org:organizationId}),
     ]);
+    if(providerResult.error)throw providerResult.error;
+    setProviderConfigurations((providerResult.data??[]) as ProviderConfiguration[]);
     const lastSync = new Map<string,{status:string;updated_at:string}>();
     for (const job of syncJobs) if (!lastSync.has(`${job.channel}:${job.account_id}`))
       lastSync.set(`${job.channel}:${job.account_id}`,job);
@@ -120,11 +155,12 @@ function Accounts({ organizationId }: { organizationId: string }) {
         diagnostic:error?'Não foi possível verificar a configuração da Shopee':data?.approved
           ?(sync?.status==='dead_letter'?'Sincronização requer atenção':'Integração Shopee aprovada e configurada')
           :'Aguardando aprovação oficial e credenciais da Shopee'} as Account}
-      if (account.channel !== 'MP') return { ...account, country:'BR',
-        contractVersion:account.channel==='Shopee'?'v2':'v1', lastSyncedAt:sync?.updated_at,
-        configurationStatus:'configured',
-        diagnostic:account.status==='connected'?(sync?.status==='dead_letter'?'Sincronização requer atenção':'Sincronização saudável')
-            :'Reconecte para retomar a sincronização' } as Account;
+      if(account.channel==='ML'){const {data,error}=await client.functions.invoke('mercado-livre-oauth',{body:{org:organizationId,
+        account:account.id,action:'status'}});const configurationStatus=error?'unavailable':data?.status==='unconfigured'?'unconfigured':'configured';
+        return {...account,country:'BR',contractVersion:'v1',lastSyncedAt:sync?.updated_at,configurationStatus,
+          diagnostic:configurationStatus==='unconfigured'?'Configure as credenciais do Mercado Livre':configurationStatus==='unavailable'
+            ?'Não foi possível verificar a configuração do Mercado Livre':account.status==='connected'
+              ?(sync?.status==='dead_letter'?'Sincronização requer atenção':'Sincronização saudável'):'Reconecte para retomar a sincronização'} as Account}
       const [{ data, error }, link] = await Promise.all([
         client.functions.invoke('mercado-pago-oauth', {
           body: { org: organizationId, account: account.id, action: 'status' },
@@ -199,7 +235,30 @@ function Accounts({ organizationId }: { organizationId: string }) {
     else { setMessage('Conta de pedidos vinculada ao Mercado Pago.'); await load(); }
     setBusy(false);
   }
+  async function remove(account: Account) {
+    if (!supabase || account.status === 'connected' ||
+      !window.confirm(`Excluir a conta ${account.name}? Esta ação não pode ser desfeita.`)) return;
+    setBusy(true); setError('');
+    const { error: problem } = await supabase.rpc('delete_marketplace_account', {
+      org: organizationId, provider: account.channel, account: account.id,
+    });
+    if (problem) setError('Não foi possível excluir a conta. Desconecte-a e verifique se existe histórico operacional.');
+    else await load();
+    setBusy(false);
+  }
+  async function saveProviderCredentials(value:{publicId:string;secret:string;approved:boolean}){
+    if(!supabase)return;setBusy(true);setError('');
+    const {error:problem}=await supabase.rpc('configure_provider_credentials',{org:organizationId,provider:channel,
+      public_id:value.publicId,secret_value:value.secret,approved:value.approved});
+    if(problem)setError('Não foi possível salvar as credenciais. Verifique os dados e tente novamente.');
+    else{setMessage('Credenciais salvas no cofre seguro. Cadastre a URL de retorno exibida no provedor.');await load()}
+    setBusy(false);
+  }
+  const selectedConfiguration=providerConfigurations.find(item=>item.channel===channel);
   return <>
+    <ProviderCredentialsForm channel={channel} configured={selectedConfiguration?.configured===true}
+      onSave={saveProviderCredentials} />
+    {selectedConfiguration?.redirect_uri&&<p>URL de retorno: <code>{selectedConfiguration.redirect_uri}</code></p>}
     <form onSubmit={create}>
       <label>Canal<select value={channel} onChange={event => setChannel(event.target.value as 'ML' | 'Shopee' | 'MP')}><option value="ML">Mercado Livre</option><option value="Shopee">Shopee</option><option value="MP">Mercado Pago</option></select></label>
       <label>Nome da conta<input value={name} onChange={event => setName(event.target.value)} required /></label>
@@ -207,7 +266,8 @@ function Accounts({ organizationId }: { organizationId: string }) {
     </form>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
-    <AccountList accounts={rows} onConnect={connect} onDisconnect={disconnect} onConfigureLink={configureLink} />
+    <AccountList accounts={rows} onConnect={connect} onDisconnect={disconnect} onDelete={remove}
+      onConfigureLink={configureLink} />
   </>;
 }
 

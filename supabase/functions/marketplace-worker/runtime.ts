@@ -3,7 +3,6 @@ import {
   type Database,
   database,
   encryption,
-  required,
   type Vault,
 } from '../_shared/integrations/ml-server.ts';
 import { json, providerError } from '../_shared/integrations/helpers.ts';
@@ -17,24 +16,32 @@ import type{ListingCommand}from'../_shared/integrations/provider-contract.ts';
 import { processMercadoPago } from './mercado-pago-runtime.ts';
 import { classifySyncError,computeRetryDelay,executeConvergentWrite } from './sync-runtime.ts';
 import{processShopee,type ShopeeSettings}from'./shopee-runtime.ts';
+import{loadProviderConfiguration}from'../_shared/integrations/provider-config.ts';
 
-async function workReconciliation(db:Database,vault:Vault,settings:ReturnType<typeof config>,http:typeof fetch,worker:string){
+type MlRuntime={vault:Vault;settings:ReturnType<typeof config>};
+type ProviderResolvers={ml?:(org:string)=>Promise<MlRuntime>;shopee?:(org:string)=>Promise<{vault:Vault;settings:ShopeeSettings}>};
+async function mlRuntime(org:string,vault:Vault|null,settings:ReturnType<typeof config>|null,resolver?:ProviderResolvers['ml']){
+  if(resolver)return resolver(org);if(vault&&settings)return{vault,settings};throw Error('provider_unavailable')}
+
+async function workReconciliation(db:Database,vault:Vault|null,settings:ReturnType<typeof config>|null,http:typeof fetch,worker:string,
+ resolver?:ProviderResolvers['ml']){
   const job=await claimReconciliationJob(db as never,worker);
   if(!job)return 'idle';
   if(!await startReconciliationJob(db as never,job.id,job.attempt,worker))return 'superseded';
   try{
     if(job.channel!=='ML')throw Error('provider_unavailable');
+    const runtime=await mlRuntime(job.organization_id,vault,settings,resolver);
     const [initial]=await db`select seller,expires_at from ml_private.accounts where org=${job.organization_id}
       and account=${job.account_id}`;
     if(!initial)throw Error('reauthorization_required');
-    if(+initial.expires_at<=Date.now()+60000)await rotate(settings,
-      rotationStore(db,vault,job.organization_id,initial.seller),job.account_id,http);
+    if(+initial.expires_at<=Date.now()+60000)await rotate(runtime.settings,
+      rotationStore(db,runtime.vault,job.organization_id,initial.seller),job.account_id,http);
     const [account]=await db`select m.*,p.listing_write_enabled,p.capabilities from ml_private.accounts m
       join public.marketplace_accounts p on(p.organization_id,p.channel,p.id)=(m.org,'ML',m.account)
       where m.org=${job.organization_id} and m.account=${job.account_id} and not m.recovery
         and p.status='connected' and p.capabilities ? 'stock.write'`;
     if(!account)throw Error('reauthorization_required');
-    const token=(await vault.open(account.cipher,job.organization_id+'/'+job.account_id)).access_token;
+    const token=(await runtime.vault.open(account.cipher,job.organization_id+'/'+job.account_id)).access_token;
     const api=provider({token,seller:account.seller,stockEnabled:account.stock_enabled,
       listingEnabled:account.listing_write_enabled,capabilities:account.capabilities},http);
     if(job.job_kind==='reconcile'){
@@ -79,11 +86,12 @@ async function workReconciliation(db:Database,vault:Vault,settings:ReturnType<ty
 
 export async function work(
   db: Database,
-  vault: Vault,
-  settings: ReturnType<typeof config>,
+  vault: Vault|null,
+  settings: ReturnType<typeof config>|null,
   http: typeof fetch,
   mercadoPago?: { vault: Vault; config: { clientId: string; clientSecret: string } },
   shopee?:{vault:Vault;settings:ShopeeSettings},
+  resolvers?:ProviderResolvers,
 ) {
   const worker = crypto.randomUUID();
   await dispatchInventoryOutbox(db as never,worker);
@@ -91,9 +99,10 @@ export async function work(
   if(command){
     try{
       const {organization_id:org,account_id:account}=command;
+      const runtime=await mlRuntime(org,vault,settings,resolvers?.ml);
       const [initial]=await db`select seller,expires_at from ml_private.accounts where org=${org} and account=${account}`;
       if(!initial)throw Error('reauthorization_required');
-      if(+initial.expires_at<=Date.now()+60000)await rotate(settings,rotationStore(db,vault,org,initial.seller),account,http);
+      if(+initial.expires_at<=Date.now()+60000)await rotate(runtime.settings,rotationStore(db,runtime.vault,org,initial.seller),account,http);
       await db.begin(async sql=>{
         const [locked]=await sql`select c.* from listing_commands c where c.id=${command.id}
           and c.status='processing' and c.worker_id=${worker} and c.lease_expires_at>now() for update`;
@@ -105,7 +114,7 @@ export async function work(
             and p.capabilities ? ${locked.kind==='price'?'price.write':'listing.edit'}
             and (${locked.kind!=='edit'||locked.payload.price_minor==null} or p.capabilities ? 'price.write') for update`;
         if(!a)throw Error('reauthorization_required');
-        const token=(await vault.open(a.cipher,org+'/'+account)).access_token;
+        const token=(await runtime.vault.open(a.cipher,org+'/'+account)).access_token;
         const api=provider({token,seller:a.seller,stockEnabled:a.stock_enabled,listingEnabled:a.listing_write_enabled,
           capabilities:a.capabilities},http);
         const listingCommand:ListingCommand=locked.kind==='price'
@@ -133,8 +142,9 @@ export async function work(
       return retry?'retry':'failed';
     }
   }
-  if(shopee){const outcome=await processShopee(db,shopee.vault,shopee.settings,http,worker);if(outcome!=='idle')return outcome}
-  const reconciliation=await workReconciliation(db,vault,settings,http,worker);
+  if(shopee||resolvers?.shopee){const outcome=await processShopee(db,shopee?.vault??null,shopee?.settings??null,http,worker,resolvers?.shopee);
+    if(outcome!=='idle')return outcome}
+  const reconciliation=await workReconciliation(db,vault,settings,http,worker,resolvers?.ml);
   if(reconciliation!=='idle')return reconciliation;
   if (mercadoPago) {
     const outcome = await processMercadoPago(db, mercadoPago.vault, mercadoPago.config, http);
@@ -147,10 +157,11 @@ export async function work(
       await db`select organization_id org,account_id account,event_key from webhook_inbox where id=${job.event_id} and channel='ML'`;
     if (!event) throw Error('unknown_provider');
     const { org, account } = event;
+    const runtime=await mlRuntime(org,vault,settings,resolvers?.ml);
     const [initial] =
       await db`select seller,expires_at from ml_private.accounts where org=${org} and account=${account}`;
     if (+initial.expires_at <= Date.now() + 60000) {
-      await rotate(settings, rotationStore(db, vault, org, initial.seller), account, http);
+      await rotate(runtime.settings, rotationStore(db, runtime.vault, org, initial.seller), account, http);
     }
     await db.begin(async (sql) => {
       const [lease] =
@@ -161,7 +172,7 @@ export async function work(
         on(p.organization_id,p.channel,p.id)=(m.org,'ML',m.account)
         where m.org=${org} and m.account=${account} and not m.recovery for update of m`;
       if (!a) throw Error('reauthorization_required');
-      const token = (await vault.open(a.cipher, org + '/' + account)).access_token;
+      const token = (await runtime.vault.open(a.cipher, org + '/' + account)).access_token;
       const api = provider({ token, seller: a.seller, stockEnabled: a.stock_enabled, listingEnabled: false,
         capabilities:a.capabilities }, http);
       const writer=imports(sql,{...a,channel:'ML',providerLabel:'Mercado Livre'} as Scope);
@@ -230,7 +241,10 @@ export function serveWorker() {
       return json({}, 403);
     }
     try {
-      const db=database(),vault=encryption(required('ML_ENCRYPTION_KEY')),settings=config();
+      const db=database(),mlKey=Deno.env.get('ML_ENCRYPTION_KEY'),mlClient=Deno.env.get('ML_CLIENT_ID'),
+        mlSecret=Deno.env.get('ML_CLIENT_SECRET'),mlRedirect=Deno.env.get('ML_REDIRECT_URI');
+      const fallbackMl=mlKey&&mlClient&&mlSecret&&mlRedirect?{vault:encryption(mlKey),
+        settings:{clientId:mlClient,clientSecret:mlSecret,redirect:mlRedirect}}:null;
       const mpClientId=Deno.env.get('MP_CLIENT_ID'),mpClientSecret=Deno.env.get('MP_CLIENT_SECRET'),mpKey=Deno.env.get('MP_ENCRYPTION_KEY');
       const mercadoPago=mpClientId&&mpClientSecret&&mpKey?{
         vault:encryption(mpKey),config:{clientId:mpClientId,clientSecret:mpClientSecret},
@@ -239,7 +253,16 @@ export function serveWorker() {
         partnerId=Deno.env.get('SHOPEE_PARTNER_ID'),redirect=Deno.env.get('SHOPEE_REDIRECT_URI'),verifiedAt=Deno.env.get('SHOPEE_CONTRACT_VERIFIED_AT');
       const shopee=shopeeKey&&partnerKey&&host&&partnerId&&redirect&&verifiedAt?{vault:encryption(shopeeKey),settings:{partnerKey,
         contract:{verifiedAt,host,partnerId,redirect,scopes:(Deno.env.get('SHOPEE_SCOPES')??'shop').split(','),contractVersion:'v2',country:'BR'}}}:undefined;
-      return json({ status: await work(db, vault, settings, fetch, mercadoPago,shopee) });
+      const mlResolver=async(org:string)=>{const stored=await loadProviderConfiguration(db,org,'ML');
+        if(stored?.clientId&&stored.clientSecret)return{vault:encryption(stored.encryptionKey),
+          settings:{clientId:stored.clientId,clientSecret:stored.clientSecret,redirect:stored.redirect}};
+        if(fallbackMl)return fallbackMl;throw Error('provider_unavailable')};
+      const shopeeResolver=async(org:string)=>{const stored=await loadProviderConfiguration(db,org,'Shopee');
+        if(!stored?.partnerId||!stored.partnerKey||!stored.host||!stored.verifiedAt||!stored.approved)throw Error('provider_unavailable');
+        return{vault:encryption(stored.encryptionKey),settings:{partnerKey:stored.partnerKey,contract:{verifiedAt:stored.verifiedAt,
+          host:stored.host,partnerId:stored.partnerId,redirect:stored.redirect,scopes:stored.scopes??['shop'],contractVersion:'v2',country:'BR'}}}};
+      return json({ status: await work(db, fallbackMl?.vault??null, fallbackMl?.settings??null, fetch, mercadoPago,shopee,
+        {ml:mlResolver,shopee:shopeeResolver}) });
     } catch {
       return json({}, 503);
     }

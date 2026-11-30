@@ -139,3 +139,11 @@ test('disconnect revokes the Mercado Livre application and removes local credent
   assert.equal(method, 'DELETE');
   assert.equal(removed, 1);
 });
+
+test('OAuth preflight succeeds without loading provider credentials', async () => {
+  const { oauthHandler } = await import('./handler.ts');
+  const handle = oauthHandler(null, async () => { throw Error('must not authenticate'); }, null);
+  const response = await handle(new Request('https://example.test/oauth', { method: 'OPTIONS' }));
+  assert.equal(response.status, 204);
+  assert.equal(response.headers.get('access-control-allow-origin'), '*');
+});

@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
-import { AccountList } from './IntegrationsPage';
+import { AccountList, ProviderCredentialsForm } from './IntegrationsPage';
 
 afterEach(cleanup);
 
@@ -19,7 +19,7 @@ test('apresenta os cinco estados sem expor campos internos', () => {
 test('permite iniciar a conexão somente para uma conta Mercado Livre desconectada', async () => {
   const connect = vi.fn();
   render(<AccountList accounts={[
-    { status: 'disconnected', id: 'ml', channel: 'ML', name: 'Loja ML' },
+    { status: 'disconnected', id: 'ml', channel: 'ML', name: 'Loja ML', configurationStatus: 'configured' },
     { status: 'disconnected', id: 'shopee', channel: 'Shopee', name: 'Loja Shopee' },
   ]} onConnect={connect} />);
   await userEvent.click(screen.getByRole('button', { name: 'Conectar Mercado Livre' }));
@@ -88,4 +88,25 @@ test('Shopee remains visibly unavailable until approval and credentials are conf
   expect(screen.getByText('Aguardando aprovação oficial e credenciais da Shopee')).toBeTruthy();
   expect((screen.getByRole('button', { name: 'Conectar Shopee' }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByText(/Operações de escrita permanecem desativadas/)).toBeTruthy();
+});
+
+test('permite excluir uma conta desconectada e protege uma conta conectada', async () => {
+  const remove = vi.fn();
+  render(<AccountList accounts={[
+    { status: 'disconnected', id: 'old', channel: 'ML', name: 'Conta antiga' },
+    { status: 'connected', id: 'active', channel: 'Shopee', name: 'Conta ativa', configurationStatus: 'configured' },
+  ]} onDelete={remove} />);
+  await userEvent.click(screen.getByRole('button', { name: 'Excluir Conta antiga' }));
+  expect(remove).toHaveBeenCalledWith(expect.objectContaining({ id: 'old' }));
+  expect((screen.getByRole('button', { name: 'Excluir Conta ativa' }) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test('configura credenciais do provedor sem exibir novamente o segredo', async () => {
+  const save = vi.fn();
+  render(<ProviderCredentialsForm channel="ML" configured={false} onSave={save} />);
+  await userEvent.type(screen.getByLabelText('ID do aplicativo'), '123456');
+  await userEvent.type(screen.getByLabelText('Chave secreta'), 'segredo-forte');
+  await userEvent.click(screen.getByRole('button', { name: 'Salvar credenciais do Mercado Livre' }));
+  expect(save).toHaveBeenCalledWith({ publicId:'123456',secret:'segredo-forte',approved:true });
+  expect(screen.queryByDisplayValue('segredo-forte')).toBeNull();
 });

@@ -1,4 +1,5 @@
-import { json } from '../_shared/integrations/helpers.ts';
+import { json, preflight } from '../_shared/integrations/helpers.ts';
+import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
 
 type Config = { clientId: string; clientSecret: string; redirect: string };
 export type MercadoPagoTransaction = {
@@ -79,6 +80,8 @@ export function mercadoPagoHandler(
   service: ReturnType<typeof mercadoPagoOAuth> | null,
 ) {
   return async (request: Request) => {
+    const options = preflight(request);
+    if (options) return options;
     try {
       const url = new URL(request.url);
       if (request.method === 'GET') {
@@ -113,19 +116,26 @@ function optionalConfig(): Config | null {
 if (import.meta.main) {
   const { database, encryption, required } = await import('../_shared/integrations/ml-server.ts');
   const { mercadoPagoStore } = await import('./store.ts');
-  const db = database(), config = optionalConfig();
-  const service = config ? mercadoPagoOAuth(config, mercadoPagoStore(db, encryption(required('MP_ENCRYPTION_KEY'))), fetch) : null;
-  Deno.serve(mercadoPagoHandler(config, async (request, org, account) => {
-    const authorization = request.headers.get('authorization');
-    if (!authorization?.startsWith('Bearer ')) return null;
-    const response = await fetch(required('SUPABASE_URL') + '/auth/v1/user', { redirect: 'error',
-      headers: { Authorization: authorization, apikey: required('SUPABASE_ANON_KEY') } });
-    if (!response.ok) return null;
-    const { id: actor } = await response.json();
-    const claims = JSON.parse(atob(authorization.split('.')[1].replaceAll('-', '+').replaceAll('_', '/')));
-    if (!claims.session_id || claims.sub !== actor) return null;
-    const rows = await db`select 1 from public.marketplace_accounts a join public.organization_members m using(organization_id)
-      where a.organization_id=${org} and a.channel='MP' and a.id=${account} and m.user_id=${actor} and m.role in ('member','owner')`;
-    return rows.length ? { actor, session: [actor, claims.session_id, org, account].join('/') } : null;
-  }, service));
+  Deno.serve(async request => {
+    const options=preflight(request);if(options)return options;
+    const db=database();try{
+      let org='';if(request.method==='POST')try{org=String((await request.clone().json()).org??'')}catch{/* validated by handler */}
+      else{const state=new URL(request.url).searchParams.get('state');if(state){const hash=hex(await digest(state));
+        const[row]=await db`select organization_id from public.integration_oauth where state_hash=${hash}`;if(row)org=String(row.organization_id)}}
+      const stored=org?await loadProviderConfiguration(db,org,'MP'):null,environment=optionalConfig(),environmentKey=Deno.env.get('MP_ENCRYPTION_KEY');
+      const config=stored?.clientId&&stored.clientSecret?{clientId:stored.clientId,clientSecret:stored.clientSecret,redirect:stored.redirect}:environment;
+      const key=stored?.clientId&&stored.clientSecret?stored.encryptionKey:environmentKey;
+      const service=config&&key?mercadoPagoOAuth(config,mercadoPagoStore(db,encryption(key)),fetch):null;
+      return await mercadoPagoHandler(config&&service?config:null,async(incoming,organization,account)=>{
+        const authorization=incoming.headers.get('authorization');if(!authorization?.startsWith('Bearer '))return null;
+        const response=await fetch(required('SUPABASE_URL')+'/auth/v1/user',{redirect:'error',
+          headers:{Authorization:authorization,apikey:required('SUPABASE_ANON_KEY')}});if(!response.ok)return null;
+        const{id:actor}=await response.json();const claims=JSON.parse(atob(authorization.split('.')[1].replaceAll('-','+').replaceAll('_','/')));
+        if(!claims.session_id||claims.sub!==actor)return null;const rows=await db`select 1 from public.marketplace_accounts a
+          join public.organization_members m using(organization_id) where a.organization_id=${organization} and a.channel='MP'
+          and a.id=${account} and m.user_id=${actor} and m.role in('member','owner')`;
+        return rows.length?{actor,session:[actor,claims.session_id,organization,account].join('/')}:null;
+      },service)(request);
+    }finally{await db.end()}
+  });
 }

@@ -71,12 +71,16 @@ function eventPayload(raw:string){const parsed:unknown=JSON.parse(raw);if(!Array
  const data=parsed[3]&&typeof parsed[3]==='object'&&!Array.isArray(parsed[3])?parsed[3]as Record<string,unknown>:{};
  return{parts:parsed.map(String),data}}
 
-export async function processShopee(db:Database,vault:Vault,settings:ShopeeSettings,http:typeof fetch,worker:string){
- const[job]=await db<SyncJob[]>`select * from shopee_private.claim_reconciliation(${worker},1)`;if(job){try{const{api}=await loadAccount(db,vault,settings,job.organization_id,job.account_id,http);
+export async function processShopee(db:Database,vault:Vault|null,settings:ShopeeSettings|null,http:typeof fetch,worker:string,
+ resolve?:(org:string)=>Promise<{vault:Vault;settings:ShopeeSettings}>){
+ const configured=async(org:string)=>resolve?resolve(org):vault&&settings?{vault,settings}:Promise.reject(Error('provider_unavailable'));
+ const[job]=await db<SyncJob[]>`select * from shopee_private.claim_reconciliation(${worker},1)`;if(job){try{const runtime=await configured(job.organization_id);
+  const{api}=await loadAccount(db,runtime.vault,runtime.settings,job.organization_id,job.account_id,http);
   return await reconcileShopeeStock(job,api,(_job,phase,version)=>guardSyncStockWrite(db as never,job.id,job.attempt,worker,phase,version),
    result=>finishReconciliationJob(db as never,job.id,job.attempt,worker,result).then(()=>{}))}
   catch(error){await finishReconciliationJob(db as never,job.id,job.attempt,worker,{outcome:'retry',message:(error as Error).message});return'retry'}}
- const[command]=await db<postgres.Row[]>`select * from claim_listing_command(${worker},'Shopee')`;if(command){try{const{api}=await loadAccount(db,vault,settings,String(command.organization_id),String(command.account_id),http);
+ const[command]=await db<postgres.Row[]>`select * from claim_listing_command(${worker},'Shopee')`;if(command){try{const runtime=await configured(String(command.organization_id));
+  const{api}=await loadAccount(db,runtime.vault,runtime.settings,String(command.organization_id),String(command.account_id),http);
   const listingCommand:ListingCommand=command.kind==='create'?{kind:'create',listingId:'',payload:command.payload as Record<string,unknown>,
    idempotencyKey:String(command.idempotency_key)}:command.kind==='price'?{kind:'price',listingId:String(command.external_listing_id),variationId:String(command.external_variation_id??''),
    priceMinor:Number((command.payload as Record<string,unknown>).price_minor),idempotencyKey:String(command.idempotency_key)}:
@@ -94,7 +98,8 @@ export async function processShopee(db:Database,vault:Vault,settings:ShopeeSetti
    if(retry)await sql`update listing_commands set status='queued',available_at=now() where id=${command.id}`});return Number(command.attempt)<10?'retry':'failed'}}
  const[inbox]=await db<postgres.Row[]>`select * from ml_private.claim_jobs(${worker},1,'Shopee')`;if(!inbox)return'idle';try{
   const[event]=await db<postgres.Row[]>`select organization_id org,account_id account,event_key from webhook_inbox where id=${inbox.event_id}`;
-  if(!event)throw Error('invalid_event');const{row,api}=await loadAccount(db,vault,settings,String(event.org),String(event.account),http);
+  if(!event)throw Error('invalid_event');const runtime=await configured(String(event.org));
+  const{row,api}=await loadAccount(db,runtime.vault,runtime.settings,String(event.org),String(event.account),http);
   const parsed=eventPayload(String(event.event_key)),continuation=parsed.parts[0]==='continuation';const scanId=continuation?parsed.parts[2]:String(inbox.event_id);
   if(continuation){const[current]=await db<{scan_id:string;cursor:string|null}[]>`select scan_id,cursor from shopee_private.provider_cursors
     where org=${row.org}and account=${row.account}and kind=${parsed.parts[1]}`;

@@ -31,7 +31,7 @@ const verifier = join(repository, 'scripts/verify-edge-functions.mjs');
 const deployBackend = join(repository, 'scripts/deploy-backend.sh');
 const rotateScheduler = join(repository, 'scripts/rotate-sync-scheduler.sh');
 const deployScript = readFileSync(deployBackend, 'utf8');
-const releasePolicyMigration = readFileSync(join(repository, 'supabase', 'migrations', '20261129190333_desktop_release_policy.sql'), 'utf8');
+const releasePolicyMigration = readFileSync(join(repository, 'supabase', 'migrations', '20261129232215_desktop_release_policy.sql'), 'utf8');
 const temporaryProjects: string[] = [];
 
 function runInventory(project: string) {
