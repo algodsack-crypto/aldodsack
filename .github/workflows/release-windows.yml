@@ -162,9 +162,10 @@ jobs:
           $signature = (Get-Content ($artifact.FullName + '.sig') -Raw).Trim()
           $artifactPath = "$channel/$version/$($artifact.Name)"
           $installerPath = "$channel/$version/$($installer.Name)"
-          $headers = @{ Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"; apikey = $env:SUPABASE_SERVICE_ROLE_KEY }
-          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-releases/$artifactPath" -Headers ($headers + @{ 'x-upsert' = 'false' }) -ContentType 'application/octet-stream' -InFile $artifact.FullName
-          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-installers/$installerPath" -Headers ($headers + @{ 'x-upsert' = 'false' }) -ContentType 'application/octet-stream' -InFile $installer.FullName
+          $headers = @{ Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"; apikey = $env:SUPABASE_SERVICE_ROLE_KEY; 'User-Agent' = 'aldodsack-release-bot/1.0' }
+          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-releases/$artifactPath" -Headers ($headers + @{ 'x-upsert' = 'true' }) -ContentType 'application/octet-stream' -InFile $artifact.FullName
+          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-installers/$installerPath" -Headers ($headers + @{ 'x-upsert' = 'true' }) -ContentType 'application/octet-stream' -InFile $installer.FullName
           Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-installers/$channel/latest.exe" -Headers ($headers + @{ 'x-upsert' = 'true' }) -ContentType 'application/octet-stream' -InFile $installer.FullName
           $body = @{ p_version=$version; p_channel=$channel; p_arch='x86_64'; p_signature=$signature; p_artifact_path=$artifactPath; p_minimum_version=$minimumVersion; p_mandatory=$mandatory; p_notes='Atualização automática do Gerenciador E-commerce.' } | ConvertTo-Json
-          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/rest/v1/rpc/promote_desktop_release" -Headers ($headers + @{ Prefer = 'return=minimal' }) -ContentType 'application/json' -Body $body
+          $oidc = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=aldodsack-release"
+          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/functions/v1/release-broker/promote" -Headers @{ Authorization = "Bearer $($oidc.value)"; 'User-Agent' = 'aldodsack-release-bot/1.0' } -ContentType 'application/json' -Body $body

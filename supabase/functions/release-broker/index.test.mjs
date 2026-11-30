@@ -41,3 +41,12 @@ test('release broker exposes only readiness on its public health route',async()=
   assert.match(source,/json\(\{ready:true\}\)/);
   assert.doesNotMatch(source,/json\(\{ready:true,[^}]*private_key/);
 });
+
+test('release promotion is protected by the same GitHub OIDC verification',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile(new URL('./index.ts',import.meta.url),'utf8');
+  assert.match(source,/\['secrets','promote'\]\.includes/);
+  assert.match(source,/if\(path==='promote'\)/);
+  assert.match(source,/verifyGitHubOidc\(token\)[\s\S]*if\(path==='promote'\)/);
+  assert.match(source,/public\.promote_desktop_release/);
+});

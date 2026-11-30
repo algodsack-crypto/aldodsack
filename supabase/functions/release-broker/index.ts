@@ -58,14 +58,37 @@ async function loadReleaseConfig(){
   }finally{await db.end()}
 }
 
+async function promoteRelease(request:Request){
+  const databaseUrl=Deno.env.get('SUPABASE_DB_URL');
+  if(!databaseUrl)throw Error('release_broker_unconfigured');
+  const length=Number(request.headers.get('content-length')??'0');
+  if(!Number.isFinite(length)||length>20000)throw Error('invalid_release');
+  const value=await request.json() as Record<string,unknown>;
+  const version=String(value.p_version??''),channel=String(value.p_channel??''),arch=String(value.p_arch??'');
+  const signature=String(value.p_signature??''),artifactPath=String(value.p_artifact_path??'');
+  const minimum=String(value.p_minimum_version??''),notes=String(value.p_notes??'');
+  if(!/^\d+\.\d+\.\d+$/.test(version)||!/^\d+\.\d+\.\d+$/.test(minimum)||
+    !['stable','beta'].includes(channel)||!['x86_64','aarch64'].includes(arch)||
+    typeof value.p_mandatory!=='boolean'||!signature||signature.length>5000||!artifactPath||artifactPath.length>500||
+    notes.length>5000)throw Error('invalid_release');
+  const postgres=(await import('npm:postgres@3.4.7')).default;
+  const db=postgres(databaseUrl,{prepare:false,max:1,onnotice:()=>{}});
+  try{await db`select public.promote_desktop_release(${version},${channel},${arch},${signature},
+    ${artifactPath},${minimum},${value.p_mandatory},${notes})`}finally{await db.end()}
+}
+
 export function serveReleaseBroker(){Deno.serve(async request=>{
   const path=new URL(request.url).pathname.split('/').pop();
   if(request.method==='GET'&&path==='health'){
     try{await loadReleaseConfig();return json({ready:true})}catch{return json({ready:false},503)}
   }
-  if(request.method!=='POST'||path!=='secrets')return json({},404);
+  if(request.method!=='POST'||!['secrets','promote'].includes(path??''))return json({},404);
   const token=request.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1]??'';
   try{await verifyGitHubOidc(token)}catch{return json({},403)}
+  if(path==='promote'){
+    try{await promoteRelease(request);return new Response(null,{status:204})}
+    catch{return json({error:'release_promotion_failed'},400)}
+  }
   try{return json(await loadReleaseConfig())}catch{return json({error:'release_broker_unavailable'},503)}
 })}
 if(import.meta.main)serveReleaseBroker();

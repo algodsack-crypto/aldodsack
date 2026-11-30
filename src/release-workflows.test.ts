@@ -242,7 +242,7 @@ describe('backend deployment', () => {
     expect(releaseJob).toMatch(/^    needs: backend$/m);
     expect(releaseJob).toMatch(/^    environment: production$/m);
     expect(releaseJob).toMatch(/^      id-token: write$/m);
-    expect(releaseJob).toContain('/rpc/promote_desktop_release');
+    expect(releaseJob).toContain('/release-broker/promote');
     expect(releaseJob).not.toMatch(/\balways\(\)|\bcontinue-on-error:/);
   });
 
@@ -272,6 +272,7 @@ describe('backend deployment', () => {
     expect(release).toContain("p_channel=$channel");
     expect(release).toContain("p_minimum_version=$minimumVersion");
     expect(release).toContain("p_mandatory=$mandatory");
+    expect(release).toContain('ACTIONS_ID_TOKEN_REQUEST_URL&audience=aldodsack-release');
     expect(release).toContain("[version]$minimumVersion -gt [version]$version");
     expect(release).toContain("Get-Content ($artifact.FullName + '.sig')");
     expect(release).toContain('Compress-Archive -LiteralPath $installer.FullName');
@@ -285,6 +286,8 @@ describe('backend deployment', () => {
     expect(release).toContain("Start-Process -FilePath $previousInstaller -ArgumentList '/S' -Wait");
     expect(release).toContain("Start-Process -FilePath $currentInstaller.FullName -ArgumentList '/S' -Wait");
     expect(release).toContain("$installed.DisplayVersion -ne $version");
+    expect(release).toContain("'User-Agent' = 'aldodsack-release-bot/1.0'");
+    expect(release.match(/'x-upsert' = 'true'/g)?.length).toBeGreaterThanOrEqual(3);
     expect(release).not.toContain('tagName:');
     expect(release).not.toContain('releaseName:');
 
