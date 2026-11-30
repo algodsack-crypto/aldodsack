@@ -4,13 +4,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 psql_test=(psql -X -q -v ON_ERROR_STOP=1)
 if grep -Eq 'drop column physical|update public\.stock_balances set physical' \
-  supabase/migrations/20261129130649_catalog_inventory_complete.sql \
-  supabase/migrations/20261129162304_catalog_inventory_hardening.sql; then
+  supabase/migrations/20261129231001_catalog_inventory_complete.sql \
+  supabase/migrations/20261129231025_catalog_inventory_hardening.sql; then
   echo 'physical upgrade contains a table-wide rewrite' >&2
   exit 1
 fi
 for migration in supabase/migrations/*.sql; do
-  if [[ ${migration##*/} == 20261129162304_catalog_inventory_hardening.sql ]]; then
+  if [[ ${migration##*/} == 20261129231025_catalog_inventory_hardening.sql ]]; then
     "${psql_test[@]}" -c "insert into warehouses(organization_id,name) values(md5('inv-org')::uuid,' origem ')"
     set +e
     collision_output=$("${psql_test[@]}" -1 -f "$migration" 2>&1)
@@ -22,7 +22,7 @@ for migration in supabase/migrations/*.sql; do
     fi
     "${psql_test[@]}" -c "delete from warehouses where organization_id=md5('inv-org')::uuid and name=' origem '"
   fi
-  if [[ ${migration##*/} == 20261129181244_reporting_financial_periods.sql ]]; then
+  if [[ ${migration##*/} == 20261129231204_reporting_financial_periods.sql ]]; then
     "${psql_test[@]}" <<'SQL'
 insert into orders(id,organization_id,channel,external_order_id,status,currency,subtotal_minor,total_minor,inventory_state)
 values(md5('legacy-report-order')::uuid,md5('inv-org')::uuid,'ML','LEGACY-REPORT','paid','BRL',1000,1000,'captured');
@@ -42,7 +42,7 @@ values(md5('inv-org')::uuid,'payment','legacy-report-capture',md5('legacy-report
 SQL
   fi
   "${psql_test[@]}" -1 -f "$migration"
-  if [[ ${migration##*/} == 20261128234000_orders.sql ]]; then
+  if [[ ${migration##*/} == 20261129012349_orders.sql ]]; then
     "${psql_test[@]}" -f supabase/tests/fixtures/inventory.psql
     "${psql_test[@]}" <<'SQL'
 set role authenticated;
