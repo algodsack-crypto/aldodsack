@@ -36,7 +36,7 @@ begin
   secret_name:='provider_'||replace(org::text,'-','_')||'_'||lower(provider);
   execute 'select id,decrypted_secret::jsonb from vault.decrypted_secrets where name=$1'
     into secret_id,existing using secret_name;
-  encryption_key:=coalesce(existing->>'encryptionKey',encode(gen_random_bytes(32),'base64'));
+  encryption_key:=coalesce(existing->>'encryptionKey',encode(uuid_send(gen_random_uuid())||uuid_send(gen_random_uuid()),'base64'));
   payload:=case provider
     when 'Shopee' then jsonb_build_object('partnerId',btrim(public_id),'partnerKey',secret_value,'redirect',redirect,
       'host','https://partner.shopeemobile.com','verifiedAt',clock_timestamp(),'scopes',jsonb_build_array('shop'),
