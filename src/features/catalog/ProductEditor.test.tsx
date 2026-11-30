@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
 import CatalogPage from './CatalogPage';
@@ -95,9 +95,9 @@ it('limita a listagem e usa uma leitura separada para exportar tudo', async () =
   vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() });
   render(<CatalogPage />);
   await screen.findByRole('button', { name: 'Exportar CSV' });
-  expect(api.requests.filter(request => request.table === 'catalog_items')).toEqual([
+  await waitFor(() => expect(api.requests.filter(request => request.table === 'catalog_items')).toEqual([
     { table: 'catalog_items', from: 0, to: 49 },
-  ]);
+  ]));
   await userEvent.click(screen.getByRole('button', { name: 'Exportar CSV' }));
   expect(api.requests.filter(request => request.table === 'catalog_items').length).toBeGreaterThan(1);
   vi.unstubAllGlobals();
