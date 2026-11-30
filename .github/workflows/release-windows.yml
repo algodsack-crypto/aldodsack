@@ -103,18 +103,12 @@ jobs:
           $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           $minimumVersion = $env:RELEASE_MINIMUM_VERSION.Trim()
           if ([version]$minimumVersion -gt [version]$version) { throw 'A versão mínima não pode superar a versão publicada.' }
-      - uses: tauri-apps/tauri-action@v0
+      - name: Compilar e assinar aplicativo
+        uses: tauri-apps/tauri-action@v0
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VITE_SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
           VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_1YfzzRTflJZhPJOf51Dtsw_JRzA2Mb3
-        with:
-          tagName: app-${{ inputs.channel || 'stable' }}-v__VERSION__
-          releaseName: Gerenciador E-commerce (${{ inputs.channel || 'stable' }}) v__VERSION__
-          releaseBody: Atualização automática do Gerenciador E-commerce.
-          releaseDraft: false
-          prerelease: ${{ inputs.channel == 'beta' }}
-      - name: Enviar instalador privado e ativar versão
+      - name: Publicar instalador e ativar versão
         shell: pwsh
         env:
           SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
@@ -130,10 +124,15 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$' -or $minimumVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Versões devem usar SemVer.' }
           if ([version]$minimumVersion -gt [version]$version) { throw 'A versão mínima não pode superar a versão publicada.' }
           $artifact = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*.nsis.zip' | Select-Object -First 1
+          $installer = Get-ChildItem 'src-tauri/target/release/bundle/nsis/*-setup.exe' | Select-Object -First 1
           if (-not $artifact) { throw 'Pacote de atualização NSIS não encontrado' }
+          if (-not $installer) { throw 'Instalador NSIS não encontrado' }
           $signature = (Get-Content ($artifact.FullName + '.sig') -Raw).Trim()
           $artifactPath = "$channel/$version/$($artifact.Name)"
+          $installerPath = "$channel/$version/$($installer.Name)"
           $headers = @{ Authorization = "Bearer $env:SUPABASE_SERVICE_ROLE_KEY"; apikey = $env:SUPABASE_SERVICE_ROLE_KEY }
           Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-releases/$artifactPath" -Headers ($headers + @{ 'x-upsert' = 'false' }) -ContentType 'application/octet-stream' -InFile $artifact.FullName
+          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-installers/$installerPath" -Headers ($headers + @{ 'x-upsert' = 'false' }) -ContentType 'application/octet-stream' -InFile $installer.FullName
+          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/storage/v1/object/desktop-installers/$channel/latest.exe" -Headers ($headers + @{ 'x-upsert' = 'true' }) -ContentType 'application/octet-stream' -InFile $installer.FullName
           $body = @{ p_version=$version; p_channel=$channel; p_arch='x86_64'; p_signature=$signature; p_artifact_path=$artifactPath; p_minimum_version=$minimumVersion; p_mandatory=$mandatory; p_notes='Atualização automática do Gerenciador E-commerce.' } | ConvertTo-Json
           Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/rest/v1/rpc/promote_desktop_release" -Headers ($headers + @{ Prefer = 'return=minimal' }) -ContentType 'application/json' -Body $body

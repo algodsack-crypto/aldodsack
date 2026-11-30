@@ -274,6 +274,10 @@ describe('backend deployment', () => {
     expect(release).toContain("p_mandatory=$mandatory");
     expect(release).toContain("[version]$minimumVersion -gt [version]$version");
     expect(release).toContain("Get-Content ($artifact.FullName + '.sig')");
+    expect(release).toContain('/storage/v1/object/desktop-installers/$installerPath');
+    expect(release).toContain('/storage/v1/object/desktop-installers/$channel/latest.exe');
+    expect(release).not.toContain('tagName:');
+    expect(release).not.toContain('releaseName:');
 
     expect(releasePolicyMigration).toMatch(/p_channel text/);
     expect(releasePolicyMigration).toMatch(/p_minimum_version text/);
