@@ -252,10 +252,12 @@ describe('backend deployment', () => {
     expect(release).toContain('::add-mask::');
     expect(release).toContain('TAURI_SIGNING_PRIVATE_KEY');
     expect(release).toContain('SUPABASE_SERVICE_ROLE_KEY');
+    expect(release).toContain('VITE_SUPABASE_PUBLISHABLE_KEY=$($broker.publishable_key)');
     expect(release).not.toContain('secrets.TAURI_SIGNING_PRIVATE_KEY');
     expect(release).not.toContain('secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD');
     expect(release).not.toContain('secrets.SUPABASE_SERVICE_ROLE_KEY');
     expect(release).not.toContain('secrets.VITE_SUPABASE_PUBLISHABLE_KEY');
+    expect(release).not.toMatch(/sb_publishable_[A-Za-z0-9_-]{10,}/);
     expect(release).not.toContain('REPLACE_WITH_TAURI_UPDATER_PUBLIC_KEY');
   });
 

@@ -42,7 +42,10 @@ async function loadReleaseConfig(){
   const legacyServiceKey=Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   const serviceKeys=Deno.env.get('SUPABASE_SECRET_KEYS');
   const serviceKey=legacyServiceKey||(serviceKeys?JSON.parse(serviceKeys).default:'');
-  if(!databaseUrl||!serviceKey)throw Error('release_broker_unconfigured');
+  const legacyPublishableKey=Deno.env.get('SUPABASE_ANON_KEY');
+  const publishableKeys=Deno.env.get('SUPABASE_PUBLISHABLE_KEYS');
+  const publishableKey=legacyPublishableKey||(publishableKeys?JSON.parse(publishableKeys).default:'');
+  if(!databaseUrl||!serviceKey||!publishableKey)throw Error('release_broker_unconfigured');
   const postgres=(await import('npm:postgres@3.4.7')).default;
   const db=postgres(databaseUrl,{prepare:false,max:1,onnotice:()=>{}});
   try{
@@ -54,7 +57,8 @@ async function loadReleaseConfig(){
     if(!secrets.tauri_signing_private_key_b64||!secrets.tauri_signing_private_key_password)
       throw Error('release_signing_unconfigured');
     return {private_key_b64:secrets.tauri_signing_private_key_b64,
-      private_key_password:secrets.tauri_signing_private_key_password,service_role_key:serviceKey};
+      private_key_password:secrets.tauri_signing_private_key_password,service_role_key:serviceKey,
+      publishable_key:publishableKey};
   }finally{await db.end()}
 }
 

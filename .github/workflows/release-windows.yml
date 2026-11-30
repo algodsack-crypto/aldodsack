@@ -81,10 +81,10 @@ jobs:
           Add-Content $env:GITHUB_ENV $delimiter
           Add-Content $env:GITHUB_ENV "TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$($broker.private_key_password)"
           Add-Content $env:GITHUB_ENV "SUPABASE_SERVICE_ROLE_KEY=$($broker.service_role_key)"
+          Add-Content $env:GITHUB_ENV "VITE_SUPABASE_PUBLISHABLE_KEY=$($broker.publishable_key)"
       - name: Validar política da versão
         shell: pwsh
         env:
-          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_1YfzzRTflJZhPJOf51Dtsw_JRzA2Mb3
           RELEASE_CHANNEL: ${{ inputs.channel || 'stable' }}
           RELEASE_MINIMUM_VERSION: ${{ inputs.minimum_version || '0.1.0' }}
           RELEASE_MANDATORY: ${{ inputs.mandatory || false }}
@@ -107,7 +107,6 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           VITE_SUPABASE_URL: https://hjtdappsrhbxgjzeexdd.supabase.co
-          VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_1YfzzRTflJZhPJOf51Dtsw_JRzA2Mb3
       - name: Validar instalação sobre versão anterior
         if: ${{ (inputs.channel || 'stable') == 'stable' }}
         shell: pwsh

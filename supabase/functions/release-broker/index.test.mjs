@@ -50,3 +50,11 @@ test('release promotion is protected by the same GitHub OIDC verification',async
   assert.match(source,/verifyGitHubOidc\(token\)[\s\S]*if\(path==='promote'\)/);
   assert.match(source,/public\.promote_desktop_release/);
 });
+
+test('release broker supplies the public client key without committing it to GitHub',async()=>{
+  const {readFile}=await import('node:fs/promises');
+  const source=await readFile(new URL('./index.ts',import.meta.url),'utf8');
+  assert.match(source,/SUPABASE_PUBLISHABLE_KEYS/);
+  assert.match(source,/publishable_key:publishableKey/);
+  assert.doesNotMatch(source,/sb_publishable_[A-Za-z0-9_-]+/);
+});
