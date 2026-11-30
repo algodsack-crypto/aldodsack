@@ -142,7 +142,11 @@ select throws_ok($$select ingest_order_snapshot(jsonb_build_object('organization
 select throws_ok($$select get_order_details(md5('other-order-org')::uuid,(select id from orders where external_order_id='ORDER-1'))$$,
   '42501',null,'cross-tenant order detail is denied');
 select lives_ok($$select add_order_note(md5('inv-org')::uuid,(select id from orders where external_order_id='ORDER-1'),'Conferido com o cliente')$$,'authorized note');
-select is((select count(*) from search_orders(md5('inv-org')::uuid,'2026-11-29','2026-11-30','Cliente','INV','ML','shipped',200)),1::bigint,'server filters combine date customer SKU channel and status');
+select is((select count(*) from search_orders(
+  md5('inv-org')::uuid,
+  (select created_at-interval '1 second' from orders where external_order_id='ORDER-1'),
+  (select created_at+interval '1 second' from orders where external_order_id='ORDER-1'),
+  'Cliente','INV','ML','shipped',200)),1::bigint,'server filters combine date customer SKU channel and status');
 select is((get_order_details(md5('inv-org')::uuid,(select id from orders where external_order_id='ORDER-1'))->'notes'->0->>'body'),'Conferido com o cliente','details include notes');
 select throws_ok($$select search_orders(md5('inv-org')::uuid,null,null,null,null,null,null,501)$$,'22023',null,'server result limit is bounded');
 select * from finish();
