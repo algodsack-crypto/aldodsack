@@ -153,6 +153,12 @@ afterEach(() => {
 });
 
 describe('backend deployment', () => {
+  it('does not publish Windows installers for test-only changes and serializes releases', () => {
+    expect(release).toContain("- '!src/**/*.test.ts'");
+    expect(release).toContain('group: windows-release-${{ github.ref }}');
+    expect(release).toContain('cancel-in-progress: false');
+  });
+
   it('runs on every main push so GitHub cannot truncate backend path detection', () => {
     const pushTrigger = backend.match(/^  push:\n((?:^    .*\n)+)/m)?.[1] ?? '';
     expect(pushTrigger, 'missing backend push trigger').toMatch(/branches:\s*\[main\]/);

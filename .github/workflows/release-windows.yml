@@ -2,7 +2,12 @@ name: Publicar aplicativo Windows
 on:
   push:
     branches: [main]
-    paths: ['src/**', 'src-tauri/**', 'package.json', 'package-lock.json']
+    paths:
+      - 'src/**'
+      - '!src/**/*.test.ts'
+      - 'src-tauri/**'
+      - 'package.json'
+      - 'package-lock.json'
   workflow_dispatch:
     inputs:
       channel:
@@ -23,6 +28,9 @@ on:
         required: true
 permissions:
   contents: read
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   backend:
