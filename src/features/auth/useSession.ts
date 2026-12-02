@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { observeChatGptAppSession } from '../../lib/chatgpt';
 import { supabase } from '../../lib/supabase';
 
 type SessionState = { userId: string | null; loading: boolean; recoveryMode: boolean };
@@ -14,6 +15,7 @@ export function useSession(): SessionState {
     if (!supabase) return;
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+      observeChatGptAppSession(event, session);
       setSession(current => ({
         userId: session?.user.id ?? null,
         loading: false,

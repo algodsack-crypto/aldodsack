@@ -53,9 +53,13 @@ for suite in supabase/tests/*.sql; do
   if grep -Eq '^not ok|^# (Looks like|Failed)' "$root/results"; then cat "$root/results"; exit 1; fi
   echo "PASS $suite"
 done
+if [[ "${DATABASE_CORE_ONLY:-0}" == 1 ]]; then
+  TMPDIR=/dev/shm bash supabase/tests/ai-action-race.sh
+  exit 0
+fi
 "${sql[@]}" -c "create database scenario_test template postgres"
 PGDATABASE=scenario_test "${sql[@]}" -f tests/foundation/store.psql
-PGDATABASE=scenario_test FOUNDATION_SOCKET="$PGHOST" npx --no-install vitest run --environment jsdom tests/foundation/scenario.test.jsx
+PGDATABASE=scenario_test FOUNDATION_SOCKET="$PGHOST" npx --no-install vitest run --environment jsdom tests/foundation/scenario.test.jsx tests/foundation/ai-tool-reads.test.jsx
 if [[ -n "${DENO_BIN:-}" ]]; then
   "${sql[@]}" -c 'create database ml_scenario template postgres'
   PGDATABASE=ml_scenario "${sql[@]}" -f supabase/tests/fixtures/inventory.psql
@@ -63,6 +67,7 @@ if [[ -n "${DENO_BIN:-}" ]]; then
     --no-config --no-lock --allow-env --allow-net --allow-read --allow-write \
     supabase/functions/marketplace-worker/runtime.deno.ts
 fi
+bash supabase/tests/ai-action-race.sh
 bash supabase/tests/integration-race.sh
 bash supabase/tests/inventory-race.sh
 bash supabase/tests/catalog-transfer-race.sh

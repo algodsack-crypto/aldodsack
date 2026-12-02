@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
+import ChatGptAccountSettings from '../ai/ChatGptAccountSettings';
 import OrganizationScope from '../organizations/OrganizationScope';
 import { canPerform, roleLabels, type BusinessRole } from '../../lib/permissions';
 import { supabase } from '../../lib/supabase';
@@ -123,9 +124,10 @@ function OrganizationSettings({ organizationId, userId, client }: { organization
   />{message && <p role="status">{message}</p>}</>;
 }
 
-export default function SettingsPage({ userId, client = supabase }: { userId: string; client?: SupabaseClient | null }) {
+export default function SettingsPage({ userId, role, client = supabase }: { userId: string; role: BusinessRole; client?: SupabaseClient | null }) {
   if (!client) return <p role="alert">Supabase não configurado.</p>;
-  return <><h1>Configurações</h1><OrganizationScope>{organizationId =>
+  return <><h1>Configurações</h1><OrganizationScope>{organizationId => <>
+    <ChatGptAccountSettings key={`${userId}:${organizationId}:${role}`} organizationId={organizationId} userId={userId} role={role} client={client} />
     <OrganizationSettings organizationId={organizationId} userId={userId} client={client} />
-  }</OrganizationScope></>;
+  </>}</OrganizationScope></>;
 }

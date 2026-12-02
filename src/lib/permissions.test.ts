@@ -13,3 +13,11 @@ describe('matriz de permissões', () => {
     expect(canPerform('viewer', 'orders', 'write')).toBe(false);
   });
 });
+
+it.each(['administrator', 'manager', 'operator', 'viewer'] as const)(
+  'concede leitura de IA a %s e reserva operação aos papéis com escrita',
+  role => {
+    expect(canPerform(role, 'ai', 'read')).toBe(true);
+    expect(canPerform(role, 'ai', 'operate')).toBe(role !== 'viewer');
+  },
+);

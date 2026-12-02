@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import App from '../../App';
@@ -101,4 +101,67 @@ it('encerra a sessão neste dispositivo', async () => {
   await userEvent.click(await screen.findByRole('button', { name: 'Sair' }));
   await screen.findByLabelText('E-mail');
   expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+});
+
+it('mantém o logout pendente até o cofre confirmar a revogação local', async () => {
+  const invoke = vi.fn().mockResolvedValue(undefined);
+  vi.stubGlobal('isTauri', true);
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+  const proof = { ...session, access_token: 'synthetic-proof' };
+  storedSession = proof;
+  try {
+    render(<App />);
+    const exit = await screen.findByRole('button', { name: 'Sair' });
+    invoke.mockImplementation(async command => {
+      if (command === 'app_session_signed_out') throw new Error('vault unavailable');
+    });
+    await userEvent.click(exit);
+    expect(auth.signOut).not.toHaveBeenCalled();
+    expect(await screen.findByText('Não foi possível sair. Tente novamente.')).toBeTruthy();
+    invoke.mockResolvedValue(undefined);
+    auth.signOut.mockResolvedValue({ error: null });
+    await userEvent.click(exit);
+    const revocations = invoke.mock.calls.filter(([command]) => command === 'app_session_signed_out');
+    expect(revocations.map(([, args]) => args)).toEqual([
+      { accessToken: proof.access_token },
+      { accessToken: proof.access_token },
+    ]);
+    expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each([
+  ['SIGNED_IN', 'Sair'],
+  ['PASSWORD_RECOVERY', 'Voltar'],
+])('aguarda revogação nativa antes de sair mesmo com falha remota (%s)', async (event, button) => {
+  const proof = { ...session, access_token: 'synthetic-' + event };
+  let confirm!: () => void;
+  const acknowledgement = new Promise<void>(resolve => { confirm = resolve; });
+  const invoke = vi.fn((command: string) => command === 'app_session_signed_out' ? acknowledgement : undefined);
+  vi.stubGlobal('isTauri', true);
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke });
+  try {
+    render(<App />);
+    await screen.findByLabelText('E-mail');
+    const change: AuthListener = auth.onAuthStateChange.mock.calls[0][0];
+    act(() => { change('SIGNED_OUT', null); change(event, proof); });
+    auth.signOut.mockImplementation(async () => {
+      change('SIGNED_OUT', null);
+      return { error: new Error('remote logout unavailable') };
+    });
+    await userEvent.click(await screen.findByRole('button', { name: button }));
+    const calls = invoke.mock.calls.filter(([command]) => command === 'app_session_signed_out');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContainEqual({ accessToken: proof.access_token });
+    expect(auth.signOut).not.toHaveBeenCalled();
+    expect(document.body.innerHTML).not.toContain(proof.access_token);
+    confirm();
+    await waitFor(() => expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' }));
+    await screen.findByLabelText('E-mail');
+  } finally {
+    confirm();
+    vi.unstubAllGlobals();
+  }
 });

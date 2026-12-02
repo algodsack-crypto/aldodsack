@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { canPerform, type BusinessRole } from '../lib/permissions';
 
-export type AppRoute = 'home' | 'dashboard' | 'catalog' | 'inventory' | 'mappings' | 'orders' | 'pricing' | 'listings' | 'sync' | 'reports' | 'integrations' | 'setup' | 'settings';
+export type AppRoute = 'home' | 'dashboard' | 'catalog' | 'inventory' | 'mappings' | 'orders' | 'pricing' | 'listings' | 'sync' | 'reports' | 'integrations' | 'setup' | 'settings' | 'ai';
 type ThemePreference = 'system' | 'light' | 'dark';
 
 type NavigationItem = {
@@ -36,6 +36,7 @@ const groups: Array<{ label: string; items: NavigationItem[] }> = [
 ];
 
 export function isRouteAllowed(role: BusinessRole, route: AppRoute) {
+  if (route === 'ai') return canPerform(role, 'ai', 'read');
   const item = groups.flatMap(group => group.items).find(candidate => candidate.route === route);
   if (!item) return false;
   return canPerform(role, item.module, item.action ?? 'read') || (item.route === 'settings' && canPerform(role, 'settings', 'read'));
@@ -127,6 +128,13 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
       </nav>
       <div className="sidebar-footer">
         {sidebarFooter && <div className="sidebar-update-slot">{sidebarFooter}</div>}
+        {isRouteAllowed(role, 'ai') && <button className="sidebar-ai" type="button"
+          aria-current={route === 'ai' ? 'page' : undefined} onClick={() => {
+            if (route === 'ai') {
+              setMenuOpen(false);
+              mainRef.current?.focus();
+            } else onNavigate('ai');
+          }}>IA</button>}
         <button className="sign-out secondary" type="button" onClick={onSignOut}>Sair</button>
       </div>
     </aside>

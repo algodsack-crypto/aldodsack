@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import AppShell, { AuthorizedRoute, type AppRoute } from './AppShell';
+import AppShell, { AuthorizedRoute, isRouteAllowed, type AppRoute } from './AppShell';
 import Dialog from './Dialog';
 import { ToastProvider, useToast } from './ToastProvider';
 import DataTable from './DataTable';
@@ -39,19 +39,51 @@ it('oferece navegação agrupada, preserva foco e informa permissões', async ()
   expect(document.activeElement).toBe(screen.getByRole('main'));
 });
 
-it('mostra o aviso de atualização imediatamente acima do botão de sair', () => {
+it('coloca IA exatamente entre o aviso de atualização e Sair', () => {
   render(
     <AppShell route={route} onNavigate={vi.fn()} role="administrator" onSignOut={vi.fn()}
       sidebarFooter={<div data-testid="aviso-atualização">Atualização disponível — versão 0.1.8</div>}>
       <h1>Painel</h1>
     </AppShell>,
   );
-  const sidebar = screen.getByRole('complementary');
-  const signOut = within(sidebar).getByRole('button', { name: 'Sair' });
-  const notice = within(sidebar).getByTestId('aviso-atualização');
-  expect(notice.compareDocumentPosition(signOut) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(notice.parentElement?.classList.contains('sidebar-update-slot')).toBe(true);
-  expect(signOut.parentElement?.classList.contains('sidebar-footer')).toBe(true);
+  const sidebar = within(screen.getByRole('complementary'));
+  const ai = sidebar.getByRole('button', { name: 'IA' });
+  expect(ai.previousElementSibling).toBe(sidebar.getByTestId('aviso-atualização').parentElement);
+  expect(ai.nextElementSibling).toBe(sidebar.getByRole('button', { name: 'Sair' }));
+});
+
+it('abre IA pelo teclado no menu compacto e move o foco para o conteúdo', async () => {
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
+  const { rerender } = render(
+    <AppShell route={route} onNavigate={onNavigate} role="viewer" onSignOut={vi.fn()}><h1>Painel</h1></AppShell>,
+  );
+  const menu = screen.getByRole('button', { name: 'Menu' });
+  menu.focus();
+  await user.keyboard('{Enter}');
+  expect(menu.getAttribute('aria-expanded')).toBe('true');
+  expect(document.getElementById(menu.getAttribute('aria-controls')!)?.classList.contains('sidebar-open')).toBe(true);
+
+  const ai = screen.getByRole('button', { name: 'IA' });
+  ai.focus();
+  await user.keyboard('{Enter}');
+  expect(onNavigate).toHaveBeenCalledWith('ai');
+  expect(isRouteAllowed('viewer', 'ai')).toBe(true);
+
+  rerender(<AppShell route="ai" onNavigate={onNavigate} role="viewer" onSignOut={vi.fn()}><h1>Central de IA</h1></AppShell>);
+  expect(ai.getAttribute('aria-current')).toBe('page');
+  expect(menu.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(screen.getByRole('main'));
+});
+
+it('recolhe o menu compacto ao escolher a Central de IA que já está ativa', async () => {
+  const user = userEvent.setup();
+  render(<AppShell route="ai" onNavigate={vi.fn()} role="viewer" onSignOut={vi.fn()}><h1>Central de IA</h1></AppShell>);
+  const menu = screen.getByRole('button', { name: 'Menu' });
+  await user.click(menu);
+  await user.click(screen.getByRole('button', { name: 'IA' }));
+  expect(menu.getAttribute('aria-expanded')).toBe('false');
+  expect(document.activeElement).toBe(screen.getByRole('main'));
 });
 
 it('desmonta a rota proibida imediatamente quando o papel da organização muda', async () => {

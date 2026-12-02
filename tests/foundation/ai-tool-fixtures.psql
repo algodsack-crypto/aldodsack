@@ -1,0 +1,82 @@
+begin;
+create temporary table ai_tool_fixture as
+select org::uuid as organization_id, code, amount::bigint, units, placed_at::timestamptz,
+  md5(org || 'product')::uuid as product_id, md5(org || 'stock')::uuid as variation_id,
+  md5(org || 'kit')::uuid as kit_id, md5(org || 'warehouse')::uuid as warehouse_id,
+  md5(org || 'account')::uuid as account_id, md5(org || 'customer')::uuid as customer_id,
+  md5(org || 'movement')::uuid as movement_id, md5(org || 'inbox')::uuid as event_id,
+  md5(org || 'job')::uuid as job_id, ordered::uuid as order_id,
+  '20000000-0000-4000-8000-000000000001'::uuid as actor_id
+from (values
+  ('10000000-0000-4000-8000-000000000001','A',9007199254740993,2,'2026-11-15T12:00:00Z','30000000-0000-4000-8000-000000000001'),
+  ('10000000-0000-4000-8000-000000000002','B',9007199254740997,3,'2026-11-16T12:00:00Z','30000000-0000-4000-8000-000000000002')
+) as data(org,code,amount,units,placed_at,ordered);
+
+insert into auth.users values ('20000000-0000-4000-8000-000000000001');
+insert into organizations(id,name)
+select organization_id,'Loja IA ' || code from ai_tool_fixture;
+insert into organization_members(organization_id,user_id,business_role)
+select organization_id,actor_id,'manager' from ai_tool_fixture;
+insert into products(id,organization_id,name)
+select product_id,organization_id,'Produto ' || code from ai_tool_fixture;
+insert into variations(id,organization_id,product_id,sku,minimum_stock,reorder_point,maximum_stock)
+select variation_id,organization_id,product_id,'SKU-' || code,3,5,10 from ai_tool_fixture
+union all
+select kit_id,organization_id,product_id,'KIT-' || code,0,0,0 from ai_tool_fixture;
+insert into kit_components(organization_id,kit_id,component_id,quantity)
+select organization_id,kit_id,variation_id,units from ai_tool_fixture;
+insert into warehouses(id,organization_id,name)
+select warehouse_id,organization_id,'Depósito ' || code from ai_tool_fixture;
+insert into stock_balances(organization_id,variation_id,warehouse_id,sellable_physical,average_cost_minor)
+select organization_id,variation_id,warehouse_id,units,10*units from ai_tool_fixture;
+insert into stock_movements(id,organization_id,variation_id,warehouse_id,operation,quantity,idempotency_key,
+  actor_id,reason,new_available,created_at)
+select movement_id,organization_id,variation_id,warehouse_id,'adjust_in',units,'movement-' || code,
+  actor_id,'motivo privado',units,placed_at from ai_tool_fixture;
+
+insert into marketplace_accounts(organization_id,channel,id,name)
+select organization_id,'ML',account_id,'Conta ' || code from ai_tool_fixture;
+insert into listings(organization_id,channel,account_id,external_listing_id,title,price,status)
+select organization_id,'ML',account_id,'LIST-' || code,'Anúncio ' || code,units+0.75,'active' from ai_tool_fixture;
+insert into listing_variations(organization_id,channel,account_id,external_listing_id,external_variation_id)
+select organization_id,'ML',account_id,'LIST-' || code,'var-' || code from ai_tool_fixture;
+insert into listing_mappings(organization_id,channel,account_id,external_listing_id,external_variation_id,variation_id)
+select organization_id,'ML',account_id,'LIST-' || code,'var-' || code,variation_id from ai_tool_fixture;
+insert into mapping_conflicts(organization_id,channel,account_id,external_listing_id,external_variation_id,
+  conflict_kind,candidate_variation_ids)
+select organization_id,'ML',account_id,'LIST-' || code,'var-' || code,'duplicate_sku',
+  array[variation_id,kit_id] from ai_tool_fixture;
+insert into price_settings(organization_id,variation_id,channel,price_minor,minimum_price_minor,cost_minor,updated_by)
+select organization_id,variation_id,'central',amount,units,units,actor_id from ai_tool_fixture;
+
+insert into customers(id,organization_id,channel,external_customer_id,name,email,phone,created_at)
+select customer_id,organization_id,'ML','buyer-' || code,'Cliente privado ' || code,
+  code || '@example.test','11987654321',placed_at from ai_tool_fixture;
+insert into orders(id,organization_id,channel,external_order_id,status,created_at,subtotal_minor,total_minor,
+  inventory_state,customer_id)
+select order_id,organization_id,'ML','ORDER-' || code,'paid',placed_at,amount,amount,'captured',customer_id
+from ai_tool_fixture;
+insert into order_items(organization_id,order_id,variation_id,warehouse_id,quantity,sku_snapshot,title,
+  unit_price_minor,total_minor,cost_snapshot_minor)
+select organization_id,order_id,variation_id,warehouse_id,1,'SKU-' || code,'Item ' || code,amount,amount,units
+from ai_tool_fixture;
+insert into order_payments(organization_id,order_id,provider,external_payment_id,status,amount_minor,
+  currency,external_version,occurred_at)
+select organization_id,order_id,'test','payment-private-' || code,'captured',amount,'BRL',1,placed_at
+from ai_tool_fixture;
+insert into order_shipments(organization_id,order_id,external_shipment_id,status,tracking_code,external_version,occurred_at)
+select organization_id,order_id,'ship-' || code,'delivered','TRACK-PRIVATE',1,placed_at from ai_tool_fixture;
+insert into order_returns(organization_id,order_id,external_return_id,status,external_version,occurred_at)
+select organization_id,order_id,'return-' || code,'requested',1,placed_at from ai_tool_fixture;
+
+insert into webhook_inbox(id,organization_id,channel,account_id,event_key)
+select event_id,organization_id,'ML',account_id,'inbox-private-' || code from ai_tool_fixture;
+insert into sync_jobs(id,event_id,status,available_at,updated_at)
+select job_id,event_id,'failed',placed_at,placed_at from ai_tool_fixture;
+insert into sync_conflicts(organization_id,job_id,channel,account_id,external_listing_id,external_variation_id,
+  variation_id,source_version,central_quantity,external_quantity)
+select organization_id,job_id,'ML',account_id,'LIST-' || code,'var-' || code,variation_id,units,units,0
+from ai_tool_fixture;
+insert into organization_audit_log(organization_id,actor_id,action,details)
+select organization_id,actor_id,'fixture.' || code,'{"internal":"private"}'::jsonb from ai_tool_fixture;
+commit;

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import AppShell, { AuthorizedRoute, type AppRoute } from './components/AppShell';
 import { ToastProvider } from './components/ToastProvider';
+import AiPage from './features/ai/AiPage';
 import CatalogPage from './features/catalog/CatalogPage';
 import DashboardPage from './features/dashboard/DashboardPage';
 import Login from './features/auth/Login';
@@ -18,9 +19,16 @@ import SetupPage from './features/setup/SetupPage';
 import SyncPage from './features/sync/SyncPage';
 import UpdateBanner from './features/update/UpdateBanner';
 import { OrganizationProvider, OrganizationSelector, useOrganization } from './features/organizations/OrganizationScope';
+import { lockChatGptAppSession } from './lib/chatgpt';
+import type { BusinessRole } from './lib/permissions';
 import { supabase } from './lib/supabase';
 
-function RouteContent({ route, userId }: { route: AppRoute; userId: string }) {
+function RouteContent({ route, userId, role, onNavigate }: {
+  route: AppRoute; userId: string; role: BusinessRole; onNavigate: (route: AppRoute) => void;
+}) {
+  const { organizationId } = useOrganization();
+  if (route === 'ai' && supabase) return <AiPage client={supabase} organizationId={organizationId}
+    userId={userId} role={role} onSettings={() => onNavigate('settings')} />;
   if (route === 'home') return <section className="welcome-page"><div className="page-intro"><p className="eyebrow">Visão geral</p><h1>Início</h1><p>Use a navegação lateral para acessar estoque, pedidos, anúncios e relatórios.</p></div></section>;
   if (route === 'integrations') return <IntegrationsPage key={userId} />;
   if (route === 'dashboard') return <DashboardPage key={userId} />;
@@ -32,8 +40,15 @@ function RouteContent({ route, userId }: { route: AppRoute; userId: string }) {
   if (route === 'listings') return <ListingsPage key={userId} />;
   if (route === 'pricing') return <PricingPage key={userId} />;
   if (route === 'setup') return <SetupPage key={userId} />;
-  if (route === 'settings') return <SettingsPage key={userId} userId={userId} />;
+  if (route === 'settings') return <SettingsPage key={userId} userId={userId} role={role} />;
   return <SyncPage key={userId} />;
+}
+
+async function signOutLocal() {
+  if (!supabase) return;
+  await lockChatGptAppSession();
+  const { error } = await supabase.auth.signOut({ scope: 'local' });
+  if (error) throw error;
 }
 
 function AuthenticatedApp({ userId }: { userId: string }) {
@@ -46,8 +61,7 @@ function AuthenticatedApp({ userId }: { userId: string }) {
     if (!supabase) return;
     setSignOutError(false);
     try {
-      const { error } = await supabase.auth.signOut({ scope: 'local' });
-      if (error) throw error;
+      await signOutLocal();
       setRoute('home');
     } catch { setSignOutError(true); }
   }
@@ -57,7 +71,7 @@ function AuthenticatedApp({ userId }: { userId: string }) {
       <AppShell route={safeRoute} onNavigate={setRoute} role={role} onSignOut={() => void signOut()} blocked={mandatoryUpdate}
         organizationControl={<OrganizationSelector />} sidebarFooter={<UpdateBanner onMandatoryChange={setMandatoryUpdate} />}>
         {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
-        <RouteContent route={safeRoute} userId={userId} />
+        <RouteContent route={safeRoute} userId={userId} role={role} onNavigate={setRoute} />
       </AppShell>
     }</AuthorizedRoute>
   </ToastProvider>;
@@ -67,7 +81,7 @@ export default function App() {
   const { userId, loading, recoveryMode } = useSession();
   if (!supabase) return <main className="auth-panel"><p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p></main>;
   if (loading) return <main className="auth-panel"><p role="status">Carregando sessão…</p></main>;
-  if (recoveryMode) return <main className="auth-panel"><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void supabase!.auth.signOut({ scope: 'local' })} /></main>;
+  if (recoveryMode) return <main className="auth-panel"><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void signOutLocal().catch(() => {})} /></main>;
   if (!userId) return <main className="auth-panel"><Login auth={supabase.auth} /></main>;
   return <OrganizationProvider userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
 }
