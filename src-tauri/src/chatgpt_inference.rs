@@ -337,15 +337,13 @@ impl ToolOutput {
                 proposal_id,
                 proposal_hash,
                 preview,
-            } => {
-                if !matches!(trust, Trust::TrustedPreview)
-                    || Uuid::parse_str(proposal_id).is_err()
-                    || proposal_hash.len() != 64
-                    || !proposal_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    || !preview.is_object()
-                {
-                    return Err(AuthError::InvalidRequest);
-                }
+            } if !matches!(trust, Trust::TrustedPreview)
+                || Uuid::parse_str(proposal_id).is_err()
+                || proposal_hash.len() != 64
+                || !proposal_hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                || !preview.is_object() =>
+            {
+                return Err(AuthError::InvalidRequest);
             }
             _ => {}
         }
