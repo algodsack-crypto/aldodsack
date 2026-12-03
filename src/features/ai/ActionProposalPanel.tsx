@@ -35,8 +35,8 @@ export default function ActionProposalPanel({ proposals, execute, onChanged }: {
   execute: (id: string, hash: string, reinforced: boolean) => Promise<{ status: string; affected?: number }>;
   onChanged: () => void;
 }) {
-  if (!proposals.length) return <section aria-label="Propostas de ação"><h2>Propostas de ação</h2><p>Nenhuma ação pendente.</p></section>;
-  return <section aria-label="Propostas de ação"><h2>Propostas de ação</h2>
+  if (!proposals.length) return null;
+  return <section className="ai-action-proposals" aria-label="Propostas de ação"><h2>Propostas de ação</h2>
     {proposals.map(proposal => <Proposal key={`${proposal.id}:${proposal.status}`} proposal={proposal}
       execute={execute} onChanged={onChanged} />)}
   </section>;

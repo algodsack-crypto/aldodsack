@@ -1,11 +1,13 @@
 import { readSources, type ReadSource } from './toolCatalog';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chatGptListModels, chatGptSession, type ChatGptModel } from '../../lib/chatgpt';
 import { canPerform, type BusinessRole } from '../../lib/permissions';
 import { chatError, useAiConversation } from './useAiConversation';
 import ActionProposalPanel, { type ActionProposal } from './ActionProposalPanel';
 import { createActionExecutor } from './actionExecutor';
+import AiConversationSidebar from './AiConversationSidebar';
+import AiChatSettings from './AiChatSettings';
 
 type Props = {
   client: SupabaseClient;
@@ -28,8 +30,8 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
   const [model, setModel] = useState('');
   const [account, setAccount] = useState('');
   const [connection, setConnection] = useState('');
+  const [authenticated, setAuthenticated] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [query, setQuery] = useState('');
   const [proposalRevision, setProposalRevision] = useState(0);
 
   const chat = useAiConversation(
@@ -47,6 +49,7 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
           reason,
         )
       ) {
+        setAuthenticated(reason === 'limitReached' || reason === 'planUsageDenied');
         setProfileId(null);
         setModel('');
         setModels([]);
@@ -56,6 +59,7 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
     },
     () => {
       setQuotaProbe(false);
+      setAuthenticated(true);
       setConnection('Conectado');
     },
     () => setProposalRevision((value) => value + 1),
@@ -69,10 +73,14 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
       setProfileId(null);
       setQuotaProbe(false);
       setAccount('');
+      setAuthenticated(false);
       setConnection('Consultando a conta…');
       try {
         const session = await chatGptSession(organizationId);
         if (!live) return;
+        setAuthenticated(
+          !!session.activeProfileId && ['connected', 'limitReached', 'planUsageDenied'].includes(session.status),
+        );
         setAccount([session.email, session.workspace].filter(Boolean).join(' · '));
         const recoverLimit = session.status === 'limitReached' && attempt > 0 && operate;
         if (session.status !== 'connected' && !recoverLimit) throw session.status;
@@ -115,161 +123,98 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
 
   const enabled = chat.ready && !chat.busy;
   return (
-    <section className="welcome-page" aria-label="Central de IA">
-      <header className="page-intro">
-        <h1>Central de IA</h1>
-        <p role="status">{[connection, account].filter(Boolean).join(' · ')}</p>
-        <div className="chatgpt-account-actions">
-          <button type="button" onClick={onSettings}>
-            Abrir Configurações
-          </button>
-          <button
-            type="button"
-            disabled={chat.busy}
-            onClick={() => {
-              chat.clearError();
-              setAttempt((value) => value + 1);
-            }}
-          >
-            Atualizar modelos
-          </button>
-          <label>
-            Modelo
-            <select
-              value={model}
-              disabled={!models.length || chat.busy}
-              onChange={(event) => setModel(event.target.value)}
-            >
-              {!model && models.length > 0 && <option value="">Selecione um modelo</option>}
-              {models.map((item) => (
-                <option key={item.slug} value={item.slug}>
-                  {item.displayName}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-      </header>
-      <section aria-label="Conversas">
-        <h2>Conversas</h2>
-        <div className="chatgpt-account-actions">
-          <label>
-            Buscar conversas
-            <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} />
-          </label>
-          {operate && (
-            <button type="button" disabled={!enabled} onClick={() => void chat.manage('create')}>
-              Nova conversa
-            </button>
-          )}
-          <button type="button" disabled={chat.busy} onClick={() => void chat.refresh()}>
-            Atualizar histórico
-          </button>
-        </div>
-        <ul>
-          {chat.threads
-            .filter((item) => item.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
-            .map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  aria-pressed={chat.selected?.id === item.id}
-                  disabled={chat.busy}
-                  onClick={() => chat.select(item.id)}
-                >
-                  {item.title}
-                </button>
-              </li>
+    <section className="ai-page" aria-label="Central de IA">
+      <div className="ai-workspace">
+        <AiConversationSidebar
+          conversations={chat.threads}
+          selectedId={chat.selected?.id ?? null}
+          busy={chat.busy}
+          canCreate={operate && chat.ready}
+          canManage={!!chat.selected && chat.writable}
+          onCreate={() => void chat.manage('create')}
+          onSelect={chat.select}
+          onRename={(id, title) => chat.manage('rename', title, id)}
+          onArchive={() => void chat.manage('archive')}
+          onDelete={(id) => chat.manage('delete', '', id)}
+        />
+        <section className="ai-conversation-pane" aria-label="Conversa atual">
+          <header className="ai-conversation-header">
+            <div>
+              <h1>Central de IA</h1>
+              <h2>{chat.selected?.title ?? 'Nova conversa'}</h2>
+            </div>
+            <div className="ai-header-actions">
+              <button type="button" disabled={chat.busy} onClick={() => void chat.refresh()}>
+                Atualizar histórico
+              </button>
+              <AiChatSettings
+                authenticated={authenticated}
+                connection={connection}
+                account={account}
+                models={models}
+                model={model}
+                busy={chat.busy}
+                onModelChange={setModel}
+                onRefreshModels={() => {
+                  chat.clearError();
+                  setAttempt(value => value + 1);
+                }}
+                onAuthenticate={onSettings}
+              />
+            </div>
+          </header>
+          <div className="ai-messages" aria-label="Histórico">
+            {chat.rows.map((row) => (
+              <article key={row.id}>
+                <strong>
+                  {row.device_reply
+                    ? 'Resposta do dispositivo'
+                    : row.role === 'assistant'
+                      ? 'Assistente'
+                      : 'Usuário'}
+                </strong>
+                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{row.content}</p>
+              </article>
             ))}
-        </ul>
-      </section>
-      {chat.selected && chat.writable && (
-        <ThreadActions
-          key={JSON.stringify([chat.selected.id, chat.selected.title])}
-          initialTitle={chat.selected.title}
-          chat={chat}
-          enabled={enabled}
-        />
-      )}
-      <section aria-label="Histórico">
-        <h2>{chat.selected?.title ?? 'Mensagens'}</h2>
-        {chat.rows.map((row) => (
-          <article key={row.id}>
-            <strong>
-              {row.device_reply
-                ? 'Resposta do dispositivo'
-                : row.role === 'assistant'
-                  ? 'Assistente'
-                  : 'Usuário'}
-            </strong>
-            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{row.content}</p>
-          </article>
-        ))}
-        {chat.unsavedAnalysis && (
-          <article aria-label="Análise operacional pendente de salvamento">
-            <strong>Análise operacional</strong>
-            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{chat.unsavedAnalysis}</p>
-          </article>
-        )}
-        {chat.partial && (
-          <article aria-label="Resposta em andamento">
-            <strong>Análise em andamento</strong>
-            <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{chat.partial}</p>
-          </article>
-        )}
-        {chat.calls.length > 0 && <p>Solicitações de ferramenta · {chat.calls.join(', ')}</p>}
-      </section>
-      {chat.error && <p role="alert">{chat.error}</p>}
-      {operate && (
-        <ActionProposals
-          client={client}
-          organizationId={organizationId}
-          userId={userId}
-          revision={proposalRevision}
-        />
-      )}
-      {chat.writable && (
-        <Composer
-          key={chat.selected?.id ?? ''}
-          chat={chat}
-          profileId={profileId}
-          role={role}
-          quotaProbe={quotaProbe}
-          model={model}
-          enabled={enabled}
-        />
-      )}
+            {chat.unsavedAnalysis && (
+              <article aria-label="Análise operacional pendente de salvamento">
+                <strong>Análise operacional</strong>
+                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{chat.unsavedAnalysis}</p>
+              </article>
+            )}
+            {chat.partial && (
+              <article aria-label="Resposta em andamento">
+                <strong>Análise em andamento</strong>
+                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{chat.partial}</p>
+              </article>
+            )}
+            {chat.calls.length > 0 && <p>Solicitações de ferramenta · {chat.calls.join(', ')}</p>}
+            {chat.error && <p role="alert">{chat.error}</p>}
+            {operate && chat.selected && (
+              <ActionProposals
+                key={chat.selected.id}
+                client={client}
+                organizationId={organizationId}
+                userId={userId}
+                conversationId={chat.selected.id}
+                revision={proposalRevision}
+              />
+            )}
+          </div>
+          {chat.writable && (
+            <Composer
+              key={chat.selected?.id ?? ''}
+              chat={chat}
+              profileId={profileId}
+              role={role}
+              quotaProbe={quotaProbe}
+              model={model}
+              enabled={enabled}
+            />
+          )}
+        </section>
+      </div>
     </section>
-  );
-}
-
-function ThreadActions({
-  initialTitle,
-  chat,
-  enabled,
-}: {
-  initialTitle: string;
-  chat: ReturnType<typeof useAiConversation>;
-  enabled: boolean;
-}) {
-  const [title, setTitle] = useState(initialTitle);
-  return (
-    <div className="chatgpt-account-actions">
-      <label>
-        Título
-        <input value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} />
-      </label>
-      <button
-        type="button"
-        disabled={!enabled || !title.trim()}
-        onClick={() => void chat.manage('rename', title)}
-      >
-        Renomear
-      </button>
-      <button type="button" disabled={!enabled} onClick={() => void chat.manage('archive')}>
-        Arquivar
-      </button>
-    </div>
   );
 }
 
@@ -309,6 +254,7 @@ function Composer({
   }
   return (
     <form
+      className="ai-composer"
       onSubmit={(event) => {
         event.preventDefault();
         if (!saving) void submit(false);
@@ -402,16 +348,18 @@ function Composer({
   );
 }
 
-function ActionProposals({ client, organizationId, userId, revision }: {
+function ActionProposals({ client, organizationId, userId, conversationId, revision }: {
   client: SupabaseClient;
   organizationId: string;
   userId: string;
+  conversationId: string;
   revision: number;
 }) {
   const [proposals, setProposals] = useState<ActionProposal[]>([]);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState('');
   const [executor, setExecutor] = useState<Awaited<ReturnType<typeof createActionExecutor>> | null>(null);
+  const requestRevision = useRef(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -428,14 +376,16 @@ function ActionProposals({ client, organizationId, userId, revision }: {
   useEffect(() => {
     let live = true;
     async function load() {
+      const request = ++requestRevision.current;
       const { data, error: problem } = await client
         .from('ai_action_proposals')
         .select('id,proposal_hash,status,reinforced,expires_at,tool,preview')
         .eq('organization_id', organizationId)
         .eq('actor_id', userId)
+        .eq('conversation_id', conversationId)
         .order('created_at', { ascending: false })
         .range(0, 49);
-      if (!live) return;
+      if (!live || request !== requestRevision.current) return;
       if (problem) setError('Não foi possível carregar as propostas.');
       else {
         setError('');
@@ -447,9 +397,10 @@ function ActionProposals({ client, organizationId, userId, revision }: {
     window.addEventListener('focus', onFocus);
     return () => {
       live = false;
+      requestRevision.current++;
       window.removeEventListener('focus', onFocus);
     };
-  }, [client, organizationId, userId, revision, refresh]);
+  }, [client, organizationId, userId, conversationId, revision, refresh]);
 
   return <>
     {error && <p role="alert">{error}</p>}

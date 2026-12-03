@@ -217,28 +217,41 @@ export function useAiConversation(
     if (error || !data) throw error;
     return data as Thread;
   }
-  async function manage(action: 'create' | 'rename' | 'archive', title = '') {
-    if ((action !== 'create' && (!selected || !writable)) || !start()) return;
+  async function manage(action: 'create' | 'rename' | 'archive' | 'delete', title = '', expectedId?: string) {
+    const captured = action === 'rename' || action === 'delete';
+    const target = captured ? threads.find(thread => thread.id === expectedId) : selected;
+    const targetWritable = target && operate && !target.shared && target.created_by === user;
+    if ((action !== 'create' && !targetWritable) || !start()) return;
     let id = selection.current;
+    let deleted = false;
     try {
       if (action === 'create') id = (await create('Conversa sem título')).id;
-      else if (selected) {
+      else if (target) {
         if (action === 'rename') check(title.trim(), 200);
-        const { error } = await client
-          .from('ai_conversations')
-          .update(action === 'archive' ? { archived: true } : { title: title.trim() })
-          .eq('organization_id', org)
-          .eq('id', selected.id)
-          .select('id')
-          .single();
-        if (error) throw error;
-        if (action === 'archive') id = null;
+        if (action === 'delete') {
+          const { data, error } = await client.rpc('ai_delete_conversation', {
+            org,
+            conversation: target.id,
+          });
+          if (error || data !== true) throw error ?? 'permissionDenied';
+          deleted = true;
+        } else {
+          const { error } = await client
+            .from('ai_conversations')
+            .update(action === 'archive' ? { archived: true } : { title: title.trim() })
+            .eq('organization_id', org)
+            .eq('id', target.id)
+            .select('id')
+            .single();
+          if (error) throw error;
+          if (action === 'archive') id = null;
+        }
       }
     } catch (problem) {
       if (mounted.current) setError(chatError(problem));
     } finally {
       finish();
-      if (mounted.current) await refresh(id);
+      if (mounted.current && (action !== 'delete' || deleted)) await refresh(id);
     }
   }
 

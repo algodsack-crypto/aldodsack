@@ -35,6 +35,7 @@ create database upgrade_test template postgres;
 SQL
 for migration in supabase/migrations/*.sql; do "${sql[@]}" -1 -f "$migration"; done
 for suite in supabase/tests/*.sql; do
+  if [[ -n "${DATABASE_SUITE:-}" && "${suite##*/}" != "$DATABASE_SUITE" ]]; then continue; fi
   "${sql[@]}" -f "$suite" >"$root/results"
   case "${suite##*/}" in
     adjustment_reason.sql|listing_mapping.sql|order_lifecycle.sql)
@@ -53,6 +54,7 @@ for suite in supabase/tests/*.sql; do
   if grep -Eq '^not ok|^# (Looks like|Failed)' "$root/results"; then cat "$root/results"; exit 1; fi
   echo "PASS $suite"
 done
+if [[ -n "${DATABASE_SUITE:-}" ]]; then exit 0; fi
 if [[ "${DATABASE_CORE_ONLY:-0}" == 1 ]]; then
   TMPDIR=/dev/shm bash supabase/tests/ai-action-race.sh
   exit 0

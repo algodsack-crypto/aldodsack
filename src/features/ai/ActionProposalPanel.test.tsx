@@ -16,6 +16,11 @@ const proposal: ActionProposal = {
 
 afterEach(cleanup);
 
+it('não cria um bloco vazio quando a conversa não tem propostas', () => {
+  render(<ActionProposalPanel proposals={[]} execute={vi.fn()} onChanged={vi.fn()} />);
+  expect(screen.queryByRole('region', { name: 'Propostas de ação' })).toBeNull();
+});
+
 it('mostra diferença exata e exige confirmação explícita antes de executar', async () => {
   const execute = vi.fn().mockResolvedValue({ status: 'succeeded', affected: 1 });
   render(<ActionProposalPanel proposals={[proposal]} execute={execute} onChanged={vi.fn()} />);
