@@ -1,11 +1,8 @@
-import { readSources, type ReadSource } from './toolCatalog';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chatGptListModels, chatGptSession, type ChatGptModel } from '../../lib/chatgpt';
 import { canPerform, type BusinessRole } from '../../lib/permissions';
 import { chatError, useAiConversation } from './useAiConversation';
-import ActionProposalPanel, { type ActionProposal } from './ActionProposalPanel';
-import { createActionExecutor } from './actionExecutor';
 import AiConversationSidebar from './AiConversationSidebar';
 import AiChatSettings from './AiChatSettings';
 
@@ -32,7 +29,6 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
   const [connection, setConnection] = useState('');
   const [authenticated, setAuthenticated] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  const [proposalRevision, setProposalRevision] = useState(0);
 
   const chat = useAiConversation(
     client,
@@ -62,7 +58,6 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
       setAuthenticated(true);
       setConnection('Conectado');
     },
-    () => setProposalRevision((value) => value + 1),
   );
 
   useEffect(() => {
@@ -176,37 +171,19 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
                 <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{row.content}</p>
               </article>
             ))}
-            {chat.unsavedAnalysis && (
-              <article aria-label="Análise operacional pendente de salvamento">
-                <strong>Análise operacional</strong>
-                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{chat.unsavedAnalysis}</p>
-              </article>
-            )}
             {chat.partial && (
               <article aria-label="Resposta em andamento">
-                <strong>Análise em andamento</strong>
+                <strong>Resposta em andamento</strong>
                 <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{chat.partial}</p>
               </article>
             )}
-            {chat.calls.length > 0 && <p>Solicitações de ferramenta · {chat.calls.join(', ')}</p>}
             {chat.error && <p role="alert">{chat.error}</p>}
-            {operate && chat.selected && (
-              <ActionProposals
-                key={chat.selected.id}
-                client={client}
-                organizationId={organizationId}
-                userId={userId}
-                conversationId={chat.selected.id}
-                revision={proposalRevision}
-              />
-            )}
           </div>
           {chat.writable && (
             <Composer
               key={chat.selected?.id ?? ''}
               chat={chat}
               profileId={profileId}
-              role={role}
               quotaProbe={quotaProbe}
               model={model}
               enabled={enabled}
@@ -223,34 +200,21 @@ function Composer({
   profileId,
   chat,
   model,
-  role,
   enabled,
 }: {
   chat: ReturnType<typeof useAiConversation>;
-  role: BusinessRole;
   quotaProbe: boolean;
   profileId: string | null;
   model: string;
   enabled: boolean;
 }) {
   const [draft, setDraft] = useState('');
-  const [context, setContext] = useState('');
-  const [sources, setSources] = useState<ReadSource[]>([]);
-  const [actionsEnabled, setActionsEnabled] = useState(false);
   const saving = chat.retry?.completed !== undefined;
-  const available = (Object.keys(readSources) as ReadSource[]).filter(source => canPerform(role, source, 'read'));
   async function submit(repeat: boolean, recover = false) {
     if (!(repeat && saving) && recover !== quotaProbe) return;
-    if (await chat.send(profileId, model, draft, context, sources, actionsEnabled, repeat, recover)) {
+    if (await chat.send(profileId, model, draft, '', [], false, repeat, recover)) {
       setDraft('');
-      setContext('');
-      setSources([]);
-      setActionsEnabled(false);
     }
-  }
-  function quickAction(source: ReadSource, question: string) {
-    setSources([source]);
-    setDraft(question);
   }
   return (
     <form
@@ -269,57 +233,6 @@ function Composer({
           onChange={(e) => setDraft(e.target.value)}
         />
       </label>
-      <fieldset disabled={chat.busy}>
-        <legend>Fontes operacionais para esta mensagem</legend>
-        {available.map(source => (
-          <label key={source}>
-            <input type="checkbox" checked={sources.includes(source)}
-              onChange={event => {
-                const checked = event.target.checked;
-                setSources(current => checked ? [...current, source] : current.filter(item => item !== source));
-              }} />
-            {readSources[source]}
-          </label>
-        ))}
-        <div className="chatgpt-account-actions">
-          {available.includes('inventory') && (
-            <button type="button" onClick={() => quickAction('inventory', 'Analise o estoque e os alertas de reposição.')}>
-              Analisar estoque
-            </button>
-          )}
-          {available.includes('orders') && (
-            <button type="button" onClick={() => quickAction('orders', 'Resuma a situação dos pedidos recentes.')}>
-              Revisar pedidos
-            </button>
-          )}
-        </div>
-      </fieldset>
-      {canPerform(role, 'ai', 'operate') && (
-        <label>
-          <input
-            type="checkbox"
-            checked={actionsEnabled}
-            disabled={chat.busy}
-            onChange={(event) => setActionsEnabled(event.target.checked)}
-          />
-          Preparar ações controladas
-        </label>
-      )}
-      {chat.retry && !saving && chat.retry.context === undefined && (
-        <p>Reinsira o contexto operacional se a pergunta pendente depender dele.</p>
-      )}
-      <details>
-        <summary>Adicionar contexto</summary>
-        <label>
-          Contexto operacional
-          <textarea
-            value={context}
-            disabled={chat.busy}
-            maxLength={100000}
-            onChange={(e) => setContext(e.target.value)}
-          />
-        </label>
-      </details>
       <div className="chatgpt-account-actions">
         <button type="submit" disabled={saving || quotaProbe || !enabled || !model || !draft.trim()}>
           Enviar
@@ -346,71 +259,4 @@ function Composer({
       </div>
     </form>
   );
-}
-
-function ActionProposals({ client, organizationId, userId, conversationId, revision }: {
-  client: SupabaseClient;
-  organizationId: string;
-  userId: string;
-  conversationId: string;
-  revision: number;
-}) {
-  const [proposals, setProposals] = useState<ActionProposal[]>([]);
-  const [refresh, setRefresh] = useState(0);
-  const [error, setError] = useState('');
-  const [executor, setExecutor] = useState<Awaited<ReturnType<typeof createActionExecutor>> | null>(null);
-  const requestRevision = useRef(0);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    let live = true;
-    void createActionExecutor(client, organizationId, userId, controller.signal)
-      .then((value) => { if (live) setExecutor(value); })
-      .catch(() => { if (live) setError('Não foi possível validar as permissões das propostas.'); });
-    return () => {
-      live = false;
-      controller.abort();
-    };
-  }, [client, organizationId, userId]);
-
-  useEffect(() => {
-    let live = true;
-    async function load() {
-      const request = ++requestRevision.current;
-      const { data, error: problem } = await client
-        .from('ai_action_proposals')
-        .select('id,proposal_hash,status,reinforced,expires_at,tool,preview')
-        .eq('organization_id', organizationId)
-        .eq('actor_id', userId)
-        .eq('conversation_id', conversationId)
-        .order('created_at', { ascending: false })
-        .range(0, 49);
-      if (!live || request !== requestRevision.current) return;
-      if (problem) setError('Não foi possível carregar as propostas.');
-      else {
-        setError('');
-        setProposals((data ?? []) as ActionProposal[]);
-      }
-    }
-    void load();
-    const onFocus = () => void load();
-    window.addEventListener('focus', onFocus);
-    return () => {
-      live = false;
-      requestRevision.current++;
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [client, organizationId, userId, conversationId, revision, refresh]);
-
-  return <>
-    {error && <p role="alert">{error}</p>}
-    <ActionProposalPanel
-      proposals={proposals}
-      execute={async (id, hash, reinforced) => {
-        if (!executor) throw new Error('executor unavailable');
-        return executor.execute(id, hash, reinforced);
-      }}
-      onChanged={() => setRefresh((value) => value + 1)}
-    />
-  </>;
 }
