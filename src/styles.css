@@ -457,6 +457,10 @@ tbody tr:nth-child(even) { background: var(--color-surface-muted); }
 tbody tr:hover { background: var(--color-brand-50); }
 td button { min-height: var(--control-height-sm); padding: .35rem .6rem; font-size: var(--font-size-xs); }
 td .inline-actions { flex-wrap: nowrap; }
+.listings-table th { white-space: normal; }
+.listings-table th, .listings-table td { overflow-wrap: anywhere; }
+.listings-table .listing-actions input { flex: 1 1 6rem; width: auto; min-width: 0; }
+.listings-table .listing-actions button { flex: 0 0 auto; }
 td small { display: block; margin-top: .15rem; color: var(--color-text-muted); }
 th button {
   min-height: var(--control-height-sm);

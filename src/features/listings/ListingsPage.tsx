@@ -33,12 +33,15 @@ export function ListingTable({ listings, requestCommand, onEdit }: { listings: L
     catch { setNotice(`Não foi possível solicitar a alteração de ${item.title}.`); } finally { setPending(''); }
   }
   if(!listings.length)return <p>Nenhum anúncio encontrado.</p>;
-  return <>{notice&&<p role="status">{notice}</p>}<div className="table-scroll"><table><thead><tr>
+  return <>{notice&&<p role="status">{notice}</p>}<div className="table-scroll"><table className="listings-table"
+    style={{ width:'100%', minWidth:0, tableLayout:'fixed' }}><colgroup>
+    {['5%','36%','10%','8%','10%','8%','23%'].map((width,index)=><col key={index} style={{width}} />)}
+  </colgroup><thead><tr>
     <th>Canal</th><th>Anúncio</th><th>SKU</th><th>Disponível</th><th>Preço confirmado</th><th>Status</th><th>Alterações</th>
   </tr></thead><tbody>{listings.map(item=>{const key=keyOf(item);const value=prices[key]??item.price.toFixed(2);const busy=pending===key;
     return <tr key={key}><td>{item.channel}</td><td>{item.title}<small>{item.external_listing_id}</small></td>
       <td>{item.sku??'Sem vínculo'}</td><td>{item.available??'—'}</td><td>{money.format(item.price)}</td>
-      <td>{item.status==='active'?'Ativo':item.status==='paused'?'Pausado':item.status}</td><td><div className="inline-actions">
+      <td>{item.status==='active'?'Ativo':item.status==='paused'?'Pausado':item.status}</td><td><div className="inline-actions listing-actions" style={{flexWrap:'wrap'}}>
       <input aria-label={`Novo preço de ${item.title}`} type="number" min="0" step="0.01" value={value} disabled={busy}
         onChange={event=>setPrices(current=>({...current,[key]:event.target.value}))}/>
       <button disabled={busy||!isValidPrice(value)} aria-label={`Solicitar preço de ${item.title}`}

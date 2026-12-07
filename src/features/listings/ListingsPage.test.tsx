@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, it, vi } from 'vitest';
+import '../../styles.css';
 import { ListingTable, ListingWorkspace, filterListings, isValidPrice, type Listing } from './ListingsPage';
 
 const listings: Listing[] = [
@@ -37,6 +38,15 @@ it('solicita preço e pausa sem alterar o valor confirmado localmente', async ()
   expect(screen.getByText(/R\$\s*29,90/)).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Pausar Caneca azul' }));
   expect(request).toHaveBeenLastCalledWith(listings[0], 'status', { status: 'paused' });
+});
+
+it('mantém a tabela e os controles de alteração dentro da largura disponível', () => {
+  render(<ListingTable listings={listings} requestCommand={vi.fn(async()=>undefined)} />);
+  const table=screen.getByRole('table');
+  const actions=screen.getByLabelText('Novo preço de Caneca azul').closest('.inline-actions');
+  expect(getComputedStyle(table).tableLayout).toBe('fixed');
+  expect(getComputedStyle(table).width).toBe('100%');
+  expect(getComputedStyle(actions!).flexWrap).toBe('wrap');
 });
 
 it('abre o editor real pelo fluxo de anúncios com capacidades da conta', async () => {
