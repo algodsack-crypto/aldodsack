@@ -43,6 +43,19 @@ test('a unique seller warehouse auto-maps Principal while Full stays read-only',
   ]);
 });
 
+test('a unique selling address auto-maps Principal as an ordinary writable location',async()=>{
+  let saved;
+  const response=await request({action:'status'},{discover:async()=>[{
+    listing:'MLB1',variation:'',product:'MLBU1',locations:[
+      {type:'selling_address',store:'selling_address',node:'default',quantity:84},
+    ],
+  }],save:async value=>{saved=value}});
+  assert.equal(response.status,200);assert.equal((await response.json()).mode,'auto_mapped');
+  assert.deepEqual(saved,{org,account,warehouse:principal.id,store:'selling_address',node:'default',eligibleMappings:[
+    {listing:'MLB1',variation:'',product:'MLBU1'},
+  ]});
+});
+
 test('multiple seller warehouses require an explicit live selection and never sum duplicate quantities',async()=>{
   const discoveries=[ordinary('MLB1','1','a',84),ordinary('MLB2','1','a',84),ordinary('MLB3','2','b',7)];
   let saved;

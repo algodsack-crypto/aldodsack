@@ -20,12 +20,14 @@ function aggregate(discoveries:WarehouseDiscovery[]){
   const locations=new Map<string,WarehouseLocation&{writable:boolean}>();
   for(const discovery of discoveries)for(const location of discovery.locations){
     const key=[location.type,location.store,location.node].join('\0');
-    if(!locations.has(key))locations.set(key,{...location,writable:location.type==='seller_warehouse'});
+    if(!locations.has(key))locations.set(key,{...location,
+      writable:location.type==='seller_warehouse'||location.type==='selling_address'});
   }
   return [...locations.values()];
 }
 function eligible(discoveries:WarehouseDiscovery[],store:string,node:string){
-  return discoveries.filter(discovery=>discovery.locations.some(location=>location.type==='seller_warehouse'&&
+  return discoveries.filter(discovery=>discovery.locations.some(location=>
+    (location.type==='seller_warehouse'||location.type==='selling_address')&&
     location.store===store&&location.node===node)).map(({listing,variation,product})=>({listing,variation,product}));
 }
 function sameEligibility(left:EligibleMapping[]|undefined,right:EligibleMapping[]){

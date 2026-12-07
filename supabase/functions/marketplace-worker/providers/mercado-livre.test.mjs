@@ -183,6 +183,20 @@ test('user product stock discovers its only seller warehouse without treating it
   });
 });
 
+test('user product stock maps and writes the default selling address location', async () => {
+  const listing = { ...item, user_product_id: 'MLBU1', tags: ['user_product_listing'] };
+  const before = [{ locations: [{ type: 'selling_address', quantity: 84 }] }, { headers: { 'x-version': 'v1' } }];
+  const after = [{ locations: [{ type: 'selling_address', quantity: 208 }] }, { headers: { 'x-version': 'v2' } }];
+  const discovered = await fixture([[listing], before]);
+  assert.deepEqual(await discovered.api.warehouseLocations('MLB1'), { product: 'MLBU1', locations: [
+    { type: 'selling_address', store: 'selling_address', node: 'default', quantity: 84 },
+  ] });
+  const { api, calls } = await fixture([[listing], before, [{}], after]);
+  await api.stock('MLB1', { product: 'MLBU1', store: 'selling_address', node: 'default' }, async () => 208);
+  assert.equal(calls[2][0], '/user-products/MLBU1/stock/type/selling_address');
+  assert.deepEqual(JSON.parse(calls[2][1].body), { locations: [{ quantity: 208 }] });
+});
+
 test('normalizes order payments, refunds, shipment and return without crossing seller accounts', async () => {
   const order = JSON.parse(await readFile(new URL('./fixtures/mercado-livre-order.json', import.meta.url)));
   const shipment = { id: 7001, sender_id: 7, status: 'delivered', substatus: 'delivered',

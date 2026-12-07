@@ -5,7 +5,7 @@ import { capabilities, failureFromResponse, integerMinor, requireCapability,
 type Account = { seller: string; token: string; stockEnabled: boolean; listingEnabled?: boolean;
   capabilities?: ProviderCapability[]; country?: string; contractVersion?: string };
 type Target = { product?: string; store?: string; node?: string; variation?: string };
-type Location = { type: string; store_id: string | number; network_node_id: string; quantity: number };
+type Location = { type: string; store_id?: string | number; network_node_id?: string; quantity: number };
 type Variant = { id: number; available_quantity: number; user_product_id?: string };
 type EditPayload = { title:string; description:string; images:string[]; attributes:Record<string,unknown>;
   variations:unknown[]; price_minor?:number; status:'active'|'paused' };
@@ -117,7 +117,9 @@ export function provider(account: Account, http: typeof fetch) {
       const locations=data.locations.map((value:Record<string,unknown>)=>{
         const type=typeof value.type==='string'?value.type:'',store=String(value.store_id??''),
           node=typeof value.network_node_id==='string'?value.network_node_id:'',quantity=Number(value.quantity);
-        if(!type||!store||!node||!Number.isSafeInteger(quantity)||quantity<0)throw Error('invalid_location');
+        if(!type||!Number.isSafeInteger(quantity)||quantity<0)throw Error('invalid_location');
+        if(type==='selling_address'&&!store&&!node)return{type,store:'selling_address',node:'default',quantity};
+        if(!store||!node)throw Error('invalid_location');
         return{type,store,node,quantity};
       });
       return{product,locations};
@@ -223,7 +225,9 @@ export function provider(account: Account, http: typeof fetch) {
           product !== providerProduct || !/^MLBU\d+$/.test(product) || Boolean(target.store) !== Boolean(target.node)
         ) throw Error('invalid_location');
         const path = '/user-products/' + product + '/stock';
+        const sellingAddress=target.store==='selling_address'&&target.node==='default';
         const location = (data: { locations: Location[] }) => {
+          if(sellingAddress)return data.locations.find(value=>value.type==='selling_address');
           const seller = data.locations.filter((value) => value.type === 'seller_warehouse');
           return target.store && target.node
             ? seller.find((value) => String(value.store_id) === target.store && value.network_node_id === target.node)
@@ -234,8 +238,8 @@ export function provider(account: Account, http: typeof fetch) {
           if (!snapshot.version || !loc) throw Error('invalid_location');
           const q = await quantity(readQuantity);
           try {
-            const result = await request(path + '/type/seller_warehouse', {
-              locations: [{ store_id: loc.store_id, network_node_id: loc.network_node_id, quantity: q }],
+            const result = await request(path + '/type/' + (sellingAddress?'selling_address':'seller_warehouse'), {
+              locations: [sellingAddress?{quantity:q}:{store_id:loc.store_id,network_node_id:loc.network_node_id,quantity:q}],
             }, snapshot.version);
             verify(result.data, location((await request(path)).data)?.quantity ?? -1, q);
             return;
