@@ -45,6 +45,7 @@ const channels: Record<string, string> = { ML: 'Mercado Livre', Shopee: 'Shopee'
 const statuses: Record<string, string> = {
   active: 'Ativo', paused: 'Pausado', inactive: 'Inativo', closed: 'Encerrado', draft: 'Rascunho',
 };
+const normalizeSearch = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('pt-BR');
 
 function ListingLink({ listing, variations, onSaved }: {
   listing: Listing;
@@ -114,6 +115,7 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
   const [suggestions,setSuggestions]=useState<MappingSuggestion[]>([]);
   const [message, setMessage] = useState('Carregando anúncios…');
   const [revision, setRevision] = useState(0);
+  const [search, setSearch] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -149,10 +151,22 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
   }, [organizationId, revision]);
 
   if (message) return <p role="status">{message}</p>;
-  return <><MappingSuggestionPanel suggestions={suggestions} variations={variations} onResolve={async(resolutions)=>{if(!supabase)throw new Error();const result=await supabase.rpc('resolve_listing_mappings',{org_id:organizationId,resolutions,decision:'map'});if(result.error)throw result.error;setRevision(value=>value+1);return result.data as {affected:number};}}/><div className="table-scroll"><table>
+  const searchTerms=normalizeSearch(search).trim().split(/\s+/).filter(Boolean);
+  const filteredListings=listings.filter(listing=>{
+    const product=variations.find(variation=>variation.id===listing.variation_id)?.product??'';
+    const searchable=normalizeSearch([listing.sku,product,listing.title,listing.external_listing_id,
+      listing.external_variation_id].filter(Boolean).join(' '));
+    return searchTerms.every(term=>searchable.includes(term));
+  });
+  return <><div className="table-controls"><label>Pesquisar vínculos
+    <input type="search" value={search} onChange={event=>setSearch(event.target.value)}
+      placeholder="Digite SKU, nome, ID externo ou anúncio" />
+  </label></div><MappingSuggestionPanel suggestions={suggestions} variations={variations} onResolve={async(resolutions)=>{if(!supabase)throw new Error();const result=await supabase.rpc('resolve_listing_mappings',{org_id:organizationId,resolutions,decision:'map'});if(result.error)throw result.error;setRevision(value=>value+1);return result.data as {affected:number};}}/>
+    {!filteredListings.length&&<p role="status">Nenhum vínculo encontrado para esta busca.</p>}
+    <div className="table-scroll"><table>
       <thead><tr><th>Canal</th><th>Conta</th><th>Anúncio</th><th>ID externo</th><th>Variação externa</th>
         <th>Preço</th><th>Situação</th><th>SKU</th><th>Disponível</th></tr></thead>
-      <tbody>{listings.map(listing => <tr key={JSON.stringify([
+      <tbody>{filteredListings.map(listing => <tr key={JSON.stringify([
         listing.organization_id, listing.channel, listing.account_id, listing.external_listing_id,
         listing.external_variation_id,
       ])}>

@@ -130,6 +130,39 @@ it('mostra o mesmo estoque central e os dados próprios de cada anúncio', async
   expect(shopee.getByText('Pausado')).toBeTruthy();
 });
 
+it('filtra vínculos por anúncio, SKU, ID externo e variação externa', async () => {
+  render(<MappingPage />);
+  await screen.findByRole('row', { name: /ML-42/ });
+  const search = screen.getByLabelText<HTMLInputElement>('Pesquisar vínculos');
+  const user = userEvent.setup();
+
+  await user.type(search, 'caneca interna');
+  expect(screen.getByRole('row', { name: /ML-42/ })).toBeTruthy();
+  expect(screen.getByRole('row', { name: /SH-42/ })).toBeTruthy();
+  expect(screen.queryByRole('row', { name: /SH-43/ })).toBeNull();
+
+  await user.clear(search);
+  await user.type(search, 'caneca avulsa');
+  expect(screen.getByRole('row', { name: /SH-43/ })).toBeTruthy();
+  expect(screen.queryByRole('row', { name: /ML-42/ })).toBeNull();
+
+  await user.clear(search);
+  await user.type(search, 'SKU-42');
+  expect(screen.getByRole('row', { name: /ML-42/ })).toBeTruthy();
+  expect(screen.getByRole('row', { name: /SH-42/ })).toBeTruthy();
+  expect(screen.queryByRole('row', { name: /SH-43/ })).toBeNull();
+
+  await user.clear(search);
+  await user.type(search, 'SH-43');
+  expect(screen.getByRole('row', { name: /SH-43/ })).toBeTruthy();
+  expect(screen.queryByRole('row', { name: /ML-42/ })).toBeNull();
+
+  await user.clear(search);
+  await user.type(search, 'V2');
+  expect(screen.getByRole('row', { name: /SH-43/ })).toBeTruthy();
+  expect(screen.queryByRole('row', { name: /SH-42/ })).toBeNull();
+});
+
 it('mostra anúncio sem vínculo e informa conflito ao tentar vinculá-lo', async () => {
   rpc.mockResolvedValueOnce({ error: { code: '23505' } });
   render(<MappingPage />);
