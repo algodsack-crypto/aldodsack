@@ -177,6 +177,28 @@ test('read capabilities expose normalized listing stock and price snapshots', as
   assert.deepEqual(await api.priceSnapshot('MLB1'),[{variationId:'11',amountMinor:1150,currency:'BRL'}]);
 });
 
+test('order search scans the seller period and returns an offset cursor', async () => {
+  const { provider } = await import('./mercado-livre.ts');
+  const calls = [];
+  const api = provider({ seller: '7', token: 'token', stockEnabled: false, capabilities: ['orders.read'] },
+    async url => {
+      calls.push(String(url));
+      if (String(url).includes('/orders/search?')) return Response.json({
+        results: [{ id: 11 }, { id: 12 }], paging: { offset: 0, limit: 2, total: 3 },
+      });
+      const id = String(url).split('/').at(-1);
+      return Response.json({ id: Number(id), seller: { id: 7 }, status: 'paid', currency_id: 'BRL',
+        last_updated: '2026-12-07T12:00:00Z', payments: [], order_items: [] });
+    });
+  const page = await api.orders({ timeFrom: 1796612400000, timeTo: 1796698800000 });
+  assert.deepEqual(page.items.map(item => item.id), ['11', '12']);
+  assert.equal(page.cursor, '2');
+  const search = new URL(calls[0]);
+  assert.equal(search.searchParams.get('seller'), '7');
+  assert.equal(search.searchParams.get('order.date_created.from'), '2026-12-07T03:00:00.000Z');
+  assert.equal(search.searchParams.get('order.date_created.to'), '2026-12-08T03:00:00.000Z');
+});
+
 test('shipment and return statuses are bounded and rejected semantics are preserved',async()=>{
   const unknownShipment={id:7001,sender_id:7,status:'mystery',substatus:'carrier_review',date_last_updated:'2026-11-29T13:00:00Z'};
   const rejectedReturn={id:5001,seller_id:7,resource_id:9001,status:'cancelled',reason_id:'seller_rejected',

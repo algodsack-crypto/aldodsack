@@ -6,6 +6,34 @@ interface Writer {
   shipment(orderId:string,value:NormalizedShipment):Promise<void>;
   returnRecord(value:NormalizedReturn):Promise<void>;
 }
+export async function importOrderRange(
+  api: Pick<MarketplaceProviderContract, 'orders'>,
+  writer: Pick<Writer, 'order'>,
+  timeFrom: number,
+  timeTo: number,
+) {
+  if (!Number.isSafeInteger(timeFrom) || !Number.isSafeInteger(timeTo) || timeFrom >= timeTo) {
+    throw Error('invalid_order_period');
+  }
+  let cursor: string | undefined;
+  do {
+    const page = await api.orders({ timeFrom, timeTo, cursor });
+    for (const order of page.items) await writer.order(order);
+    cursor = page.cursor ?? undefined;
+  } while (cursor);
+}
+export function safeInboxError(error: { status?: unknown; message?: unknown }) {
+  if (typeof error.status === 'number' && Number.isInteger(error.status) && error.status >= 400 && error.status <= 599) {
+    return { code: `provider_${error.status}`, message: `O provedor recusou a sincronização (HTTP ${error.status}).` };
+  }
+  if (error.message === 'invalid_order') {
+    return { code: 'invalid_order', message: 'O provedor devolveu pedidos em formato inesperado.' };
+  }
+  if (typeof error.message === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(error.message)) {
+    return { code: error.message, message: `A sincronização foi interrompida (${error.message}).` };
+  }
+  return { code: 'provider_error', message: 'O provedor não concluiu a sincronização.' };
+}
 export async function dispatch([topic,path]:string[],api:MarketplaceProviderContract,writer:Writer) {
   if (topic === 'orders_v2' && /^\/orders\/\d+$/.test(path)) {
     const page=await api.orders({id:path.slice(8)});if(page.items.length!==1)throw Error('invalid_order');return writer.order(page.items[0]);

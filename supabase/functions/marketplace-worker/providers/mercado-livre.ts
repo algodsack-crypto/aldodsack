@@ -291,7 +291,22 @@ export function provider(account: Account, http: typeof fetch) {
     capabilities: () => capabilityState,
   };
   return Object.assign(api,{
-    async orders(query:{id?:string}){if(!query.id)throw Error('invalid_order');return{items:[await api.order(query.id)],cursor:null}},
+    async orders(query:{id?:string;timeFrom?:number;timeTo?:number;cursor?:string}){
+      if(query.id)return{items:[await api.order(query.id)],cursor:null};
+      const {timeFrom,timeTo}=query;
+      if(!Number.isSafeInteger(timeFrom)||!Number.isSafeInteger(timeTo)||timeFrom!>=timeTo!||timeTo!-timeFrom!>31*86400000)
+        throw Error('invalid_order');
+      const offset=query.cursor??'0';if(!/^\d+$/.test(offset))throw Error('invalid_order');
+      const params=new URLSearchParams({seller:account.seller,'order.date_created.from':new Date(timeFrom!).toISOString(),
+        'order.date_created.to':new Date(timeTo!).toISOString(),sort:'date_desc',offset,limit:'50'});
+      const {data}=await request('/orders/search?'+params);
+      if(!Array.isArray(data.results)||!data.paging||!Number.isSafeInteger(data.paging.total)||
+        !Number.isSafeInteger(data.paging.offset)||!Number.isSafeInteger(data.paging.limit))throw Error('invalid_order');
+      const items=[];for(const result of data.results){const id=String(result?.id??'');if(!/^[1-9]\d*$/.test(id))throw Error('invalid_order');
+        items.push(await api.order(id))}
+      const next=data.paging.offset+data.paging.limit;
+      return{items,cursor:next<data.paging.total&&items.length?String(next):null};
+    },
     async returns(query:{id?:string}){if(!query.id)throw Error('invalid_return');return{items:[await api.returnRecord(query.id)],cursor:null}},
     async execute(command:ListingCommand){if(command.kind==='create'){await api.create(command.payload,command.idempotencyKey);return}
       if(command.kind==='price'){await api.price(command.listingId,command.priceMinor/100);return}

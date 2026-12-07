@@ -23,3 +23,31 @@ test('worker routes listing edit commands to the provider edit operation',async(
   await api.execute({kind:'status',listingId:'MLB1',status:'paused',idempotencyKey:'status-1'});
   assert.equal(JSON.parse(calls[1][1].body).status,'paused');
 });
+
+test('initial order backfill imports every page in the requested period', async () => {
+  const { importOrderRange } = await import('./index.ts');
+  const queries = [], imported = [];
+  const pages = [
+    { items: [{ id: '1' }, { id: '2' }], cursor: '2' },
+    { items: [{ id: '3' }], cursor: null },
+  ];
+  await importOrderRange({ orders: async query => { queries.push(query); return pages.shift(); } },
+    { order: async order => imported.push(order.id) }, 1796612400000, 1796698800000);
+  assert.deepEqual(imported, ['1', '2', '3']);
+  assert.deepEqual(queries, [
+    { timeFrom: 1796612400000, timeTo: 1796698800000, cursor: undefined },
+    { timeFrom: 1796612400000, timeTo: 1796698800000, cursor: '2' },
+  ]);
+});
+
+test('inbox diagnostics retain only a safe provider status', async () => {
+  const { safeInboxError } = await import('./index.ts');
+  assert.deepEqual(safeInboxError({ status: 400, message: 'token=secret' }),
+    { code: 'provider_400', message: 'O provedor recusou a sincronização (HTTP 400).' });
+  assert.deepEqual(safeInboxError({ message: 'token=secret' }),
+    { code: 'provider_error', message: 'O provedor não concluiu a sincronização.' });
+  assert.deepEqual(safeInboxError({ message: 'invalid_order' }),
+    { code: 'invalid_order', message: 'O provedor devolveu pedidos em formato inesperado.' });
+  assert.deepEqual(safeInboxError({ message: 'missing_listing_mapping' }),
+    { code: 'missing_listing_mapping', message: 'A sincronização foi interrompida (missing_listing_mapping).' });
+});

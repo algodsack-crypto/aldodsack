@@ -11,7 +11,7 @@ import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { provider } from './providers/mercado-livre.ts';
 import { claimReconciliationJob, dispatchInventoryOutbox, finishReconciliationJob, guardSyncStockWrite, imports,
   startReconciliationJob, type Scope } from './persistence.ts';
-import { dispatch } from './index.ts';
+import { dispatch, importOrderRange, safeInboxError } from './index.ts';
 import type { ListingCommand } from '../_shared/integrations/provider-contract.ts';
 import { processMercadoPago } from './mercado-pago-runtime.ts';
 import { classifySyncError, computeRetryDelay, executeConvergentWrite } from './sync-runtime.ts';
@@ -183,6 +183,8 @@ export async function work(
         let cursor:string|null='';do{const page=await api.catalog(cursor);for(const item of page.items)await writer.item(item);cursor=page.cursor}while(cursor);
       } else if (topic === 'identity') {
         await api.identity();
+      } else if (topic === 'orders_scan') {
+        await importOrderRange(api, writer, Number(id), Number(target));
       } else if (topic === 'stock') {
         await api.stock(id, target, async () => {
           if (target.product) {
@@ -222,8 +224,11 @@ export async function work(
           message ?? '',
         ));
     const outcome = retry ? 'retry' : 'failed';
+    const diagnostic = safeInboxError(error as { status?: unknown });
     await db.begin(async (sql) => {
       const [finished] = await sql`select finish_sync_job(${job.id},${job.attempt},${worker},${outcome}) ok`;
+      if (finished.ok) await sql`update sync_jobs set last_error_code=${diagnostic.code},
+        last_error_message=${diagnostic.message} where id=${job.id}`;
       if (finished.ok && retry) {
         await sql`update sync_jobs set available_at=greatest(available_at,now()+${
           retryAfter ?? 0
