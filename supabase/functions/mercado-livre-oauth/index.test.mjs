@@ -143,12 +143,14 @@ test('callback accepts the internal host supplied by the edge proxy', async () =
   assert.equal(response.status, 200);
 });
 
-test('successful callback shows a completion page instead of raw JSON', async () => {
+test('successful callback shows a clean completion message without markup', async () => {
   const { oauthHandler } = await import('./handler.ts');
   const handle = oauthHandler(config, async () => null, { callback: async () => 'connected' });
   const response = await handle(new Request(config.redirect + '?code=abc&state=xyz'));
-  assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
-  assert.match(await response.text(), /Conta conectada com sucesso/);
+  assert.match(response.headers.get('content-type') ?? '', /^text\/plain/);
+  const body = await response.text();
+  assert.match(body, /Conta conectada com sucesso/);
+  assert.doesNotMatch(body, /<[^>]+>/);
 });
 
 test('disconnect revokes the Mercado Livre application and removes local credentials', async () => {

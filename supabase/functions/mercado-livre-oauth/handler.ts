@@ -3,16 +3,12 @@ import type { oauth } from './index.ts';
 type Identity = { session: string; actor: string };
 
 function connectedPage() {
-  return new Response(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8">
-    <meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Mercado Livre conectado</title></head><body>
-    <main><h1>Conta conectada com sucesso</h1>
-    <p>Você já pode fechar esta janela e voltar ao Gerenciador E-commerce.</p></main></body></html>`, {
+  return new Response('Conta conectada com sucesso.\n\nVocê já pode fechar esta janela e voltar ao Gerenciador E-commerce.', {
     status: 200,
     headers: {
-      'Content-Type': 'text/html; charset=utf-8',
+      'Content-Type': 'text/plain; charset=utf-8',
       'Cache-Control': 'no-store',
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'",
+      'Content-Security-Policy': "default-src 'none'",
     },
   });
 }
