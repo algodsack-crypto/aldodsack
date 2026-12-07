@@ -192,20 +192,21 @@ export function provider(account: Account, http: typeof fetch) {
       const listing = await item(id);
       if (listing.shipping?.logistic_type === 'fulfillment') throw Error('unsupported_stock');
       const variants: Variant[] = listing.variations ?? [];
-      if (target.product) {
-        const product = target.variation
-          ? variants.find((v) => String(v.id) === target.variation)?.user_product_id
-          : listing.user_product_id;
+      const providerProduct = target.variation
+        ? variants.find((v) => String(v.id) === target.variation)?.user_product_id
+        : listing.user_product_id;
+      const product = target.product ?? providerProduct;
+      if (product) {
         if (
-          product !== target.product || !/^MLBU\d+$/.test(target.product) || !target.store ||
-          !target.node
+          product !== providerProduct || !/^MLBU\d+$/.test(product) || Boolean(target.store) !== Boolean(target.node)
         ) throw Error('invalid_location');
-        const path = '/user-products/' + target.product + '/stock';
-        const location = (data: { locations: Location[] }) =>
-          data.locations.find((l) =>
-            l.type === 'seller_warehouse' &&
-            String(l.store_id) === target.store && l.network_node_id === target.node
-          );
+        const path = '/user-products/' + product + '/stock';
+        const location = (data: { locations: Location[] }) => {
+          const seller = data.locations.filter((value) => value.type === 'seller_warehouse');
+          return target.store && target.node
+            ? seller.find((value) => String(value.store_id) === target.store && value.network_node_id === target.node)
+            : seller.length === 1 ? seller[0] : undefined;
+        };
         for (let attempt = 0; attempt < 2; attempt++) {
           const snapshot = await request(path), loc = location(snapshot.data);
           if (!snapshot.version || !loc) throw Error('invalid_location');

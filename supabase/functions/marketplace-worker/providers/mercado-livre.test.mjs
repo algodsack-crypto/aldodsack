@@ -128,6 +128,29 @@ test('warehouse stock binds a migrated variant to its own User Product', async (
   assert.equal(wrong.calls.length, 1);
 });
 
+test('user product stock discovers its only seller warehouse without treating it as Full', async () => {
+  const listing = { ...item, user_product_id: 'MLBU1', tags: ['user_product_listing'] };
+  const before = [{
+    locations: [
+      { type: 'seller_warehouse', store_id: 1, network_node_id: 'seller-node', quantity: 84 },
+      { type: 'fulfillment', store_id: 9, network_node_id: 'full-node', quantity: 12 },
+    ],
+  }, { headers: { 'x-version': 'v1' } }];
+  const after = [{
+    locations: [
+      { type: 'seller_warehouse', store_id: 1, network_node_id: 'seller-node', quantity: 208 },
+      { type: 'fulfillment', store_id: 9, network_node_id: 'full-node', quantity: 12 },
+    ],
+  }, { headers: { 'x-version': 'v2' } }];
+  const { api, calls } = await fixture([[listing], before, [{}], after]);
+  await api.stock('MLB1', {}, async () => 208);
+  assert.equal(calls[1][0], '/user-products/MLBU1/stock');
+  assert.equal(calls[2][0], '/user-products/MLBU1/stock/type/seller_warehouse');
+  assert.deepEqual(JSON.parse(calls[2][1].body), {
+    locations: [{ store_id: 1, network_node_id: 'seller-node', quantity: 208 }],
+  });
+});
+
 test('normalizes order payments, refunds, shipment and return without crossing seller accounts', async () => {
   const order = JSON.parse(await readFile(new URL('./fixtures/mercado-livre-order.json', import.meta.url)));
   const shipment = { id: 7001, sender_id: 7, status: 'delivered', substatus: 'delivered',
