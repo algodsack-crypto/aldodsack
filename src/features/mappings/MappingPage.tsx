@@ -81,7 +81,7 @@ function ListingLink({ listing, variations, onSaved }: {
     }
   }
 
-  return <>
+  return <div className="mapping-link">
     <span>{listing.sku ?? 'Sem vínculo'}</span>{' '}
     {linkedVariation ? (
       <button disabled={saving} onClick={() => void save()}>Desvincular</button>
@@ -97,7 +97,7 @@ function ListingLink({ listing, variations, onSaved }: {
       <button disabled={!variationId || saving} onClick={() => void save()}>Vincular</button>
     </>}
     {error && <p role="alert">{error}</p>}
-  </>;
+  </div>;
 }
 
 export default function MappingPage() {
@@ -163,7 +163,8 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
       placeholder="Digite SKU, nome, ID externo ou anúncio" />
   </label></div><MappingSuggestionPanel suggestions={suggestions} variations={variations} onResolve={async(resolutions)=>{if(!supabase)throw new Error();const result=await supabase.rpc('resolve_listing_mappings',{org_id:organizationId,resolutions,decision:'map'});if(result.error)throw result.error;setRevision(value=>value+1);return result.data as {affected:number};}}/>
     {!filteredListings.length&&<p role="status">Nenhum vínculo encontrado para esta busca.</p>}
-    <div className="table-scroll"><table>
+    <div className="table-scroll"><table className="mapping-table" style={{width:'100%',minWidth:0,tableLayout:'fixed'}}>
+      <colgroup>{['7%','6%','34%','11%','8%','7%','7%','15%','5%'].map((width,index)=><col key={index} style={{width}} />)}</colgroup>
       <thead><tr><th>Canal</th><th>Conta</th><th>Anúncio</th><th>ID externo</th><th>Variação externa</th>
         <th>Preço</th><th>Situação</th><th>SKU</th><th>Disponível</th></tr></thead>
       <tbody>{filteredListings.map(listing => <tr key={JSON.stringify([

@@ -461,6 +461,10 @@ td .inline-actions { flex-wrap: nowrap; }
 .listings-table th, .listings-table td { overflow-wrap: anywhere; }
 .listings-table .listing-actions input { flex: 1 1 6rem; width: auto; min-width: 0; }
 .listings-table .listing-actions button { flex: 0 0 auto; }
+.mapping-table th { white-space: normal; }
+.mapping-table th, .mapping-table td { overflow-wrap: anywhere; }
+.mapping-link { display: grid; min-width: 0; gap: var(--space-1); justify-items: start; }
+.mapping-link input { width: 100%; min-width: 0; }
 td small { display: block; margin-top: .15rem; color: var(--color-text-muted); }
 th button {
   min-height: var(--control-height-sm);

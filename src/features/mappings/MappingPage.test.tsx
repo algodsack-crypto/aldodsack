@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import '../../styles.css';
 import InventoryPage from '../inventory/InventoryPage';
 import MappingPage, { MappingSuggestionPanel, type MappingSuggestion } from './MappingPage';
 
@@ -128,6 +129,14 @@ it('mostra o mesmo estoque central e os dados próprios de cada anúncio', async
   expect(ml.getByText('Ativo')).toBeTruthy();
   expect(shopee.getByText(/39,90/)).toBeTruthy();
   expect(shopee.getByText('Pausado')).toBeTruthy();
+});
+
+it('mantém a tabela de vínculos dentro da largura disponível', async () => {
+  render(<MappingPage />);
+  await screen.findByRole('row', { name: /ML-42/ });
+  const table=screen.getByRole('table');
+  expect(getComputedStyle(table).tableLayout).toBe('fixed');
+  expect(getComputedStyle(table).width).toBe('100%');
 });
 
 it('filtra vínculos por anúncio, SKU, ID externo e variação externa', async () => {
