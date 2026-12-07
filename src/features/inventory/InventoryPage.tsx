@@ -76,6 +76,7 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
   const completed = attempt?.status === 'completed';
   const draft = attempt?.command;
   const [variationId, setVariationId] = useState(draft?.variation_id ?? '');
+  const [skuSearch,setSkuSearch] = useState('');
   const [warehouseId, setWarehouseId] = useState(draft?.warehouse_id ?? '');
   const [operation, setOperation] = useState(draft?.operation ?? 'adjust_in');
   const [quantity, setQuantity] = useState(completed ? '' : draft?.quantity.toString() ?? '');
@@ -105,6 +106,12 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
   const allowedOperations=Object.entries(operationLabels).filter(([key]) => key!=='sale' &&
     canPerform(role,'inventory',operationPermissions[key]));
   const writable=allowedOperations.length>0;
+
+  useEffect(()=>{
+    if(!variationId)return;
+    const selected=variations.find(item=>item.id===variationId);
+    if(selected&&selected.sku!==skuSearch)setSkuSearch(selected.sku);
+  },[variationId,variations]);
 
   useEffect(() => {
     if(allowedOperations.length && !allowedOperations.some(([key]) => key===operation))setOperation(allowedOperations[0][0]);
@@ -261,16 +268,21 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
       <label>Ler código de barras<input value={scan} disabled={saving} onChange={e => setScan(e.target.value)}
         onKeyDown={e => { if (e.key !== 'Enter') return; e.preventDefault();
           const match = variations.find(v => v.ean && v.ean === scan.trim());
-          setVariationId(match?.id ?? ''); setError(match ? '' : 'EAN não encontrado.');
+          setVariationId(match?.id ?? ''); setSkuSearch(match?.sku??''); setError(match ? '' : 'EAN não encontrado.');
         }} /></label>
       {scan && variationId && <p>SKU localizado: {itemNames.get(variationId)}</p>}
       {writable && <><h2>Movimentar estoque</h2>
       <form onSubmit={adjust}>
         <fieldset disabled={saving} aria-label="Dados do ajuste">
-          <label>SKU<select value={variationId} onChange={event => setVariationId(event.target.value)}>
-            <option value="">Selecione um SKU</option>
-            {variations.map(item => <option key={item.id} value={item.id}>{item.sku}</option>)}
-          </select></label>
+          <label>SKU<input type="search" list="inventory-sku-options" value={skuSearch}
+            placeholder="Digite para buscar um SKU" autoComplete="off"
+            onChange={event=>{const value=event.target.value;setSkuSearch(value);
+              const normalized=value.trim().toLocaleLowerCase('pt-BR');
+              setVariationId(variations.find(item=>item.sku.toLocaleLowerCase('pt-BR')===normalized)?.id??'');
+            }} /></label>
+          <datalist id="inventory-sku-options">
+            {variations.map(item=><option key={item.id} value={item.sku} />)}
+          </datalist>
           <label>Depósito<select value={warehouseId} onChange={event => setWarehouseId(event.target.value)}>
             <option value="">Selecione um depósito</option>
             {warehouses.map(location => <option key={location.id} value={location.id}>{location.name}</option>)}

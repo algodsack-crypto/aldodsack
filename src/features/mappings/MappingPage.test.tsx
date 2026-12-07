@@ -143,7 +143,7 @@ it('mostra anúncio sem vínculo e informa conflito ao tentar vinculá-lo', asyn
 it('exige motivo no ajuste e envia o motivo ao comando auditável', async () => {
   render(<InventoryPage userId="actor" />);
   expect(await screen.findByRole('row', { name: /SKU-42.*Principal.*9.*2.*7/ })).toBeTruthy();
-  await userEvent.selectOptions(screen.getByLabelText('SKU'), 'sku-id');
+  await userEvent.type(screen.getByLabelText('SKU'), 'SKU-42');
   await userEvent.selectOptions(screen.getByLabelText('Depósito'), 'w1');
   await userEvent.type(screen.getByLabelText('Quantidade'), '2');
   const reason = screen.getByLabelText('Motivo');
@@ -243,7 +243,7 @@ it('mantém a organização e o ajuste enquanto o RPC está pendente', async () 
   const user = userEvent.setup();
   const organization = screen.getByLabelText<HTMLSelectElement>('Organização');
   const reason = screen.getByLabelText<HTMLInputElement>('Motivo');
-  await user.selectOptions(screen.getByLabelText('SKU'), 'sku-id');
+  await user.type(screen.getByLabelText('SKU'), 'SKU-42');
   await user.selectOptions(screen.getByLabelText('Depósito'), 'w1');
   await user.type(screen.getByLabelText('Quantidade'), '2');
   await user.type(reason, 'Contagem');
@@ -277,7 +277,7 @@ it.each(['before', 'after'])('acknowledges a successful adjustment when returnin
   const userId = `navigation-${timing}`;
   const inventory = render(<InventoryPage userId={userId} />);
   await screen.findByRole('row', { name: /SKU-42.*Principal/ });
-  await user.selectOptions(screen.getByLabelText('SKU'), 'sku-id');
+  await user.type(screen.getByLabelText('SKU'), 'SKU-42');
   await user.selectOptions(screen.getByLabelText('Depósito'), 'w1');
   await user.type(screen.getByLabelText('Quantidade'), '2');
   await user.type(screen.getByLabelText('Motivo'), 'Contagem');

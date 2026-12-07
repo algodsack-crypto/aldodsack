@@ -25,15 +25,31 @@ vi.mock('../../lib/supabase', () => ({ supabase: { rpc: state.rpc, from(table: s
 const rpc = state.rpc;
 afterEach(() => { cleanup(); vi.clearAllMocks(); state.role = 'operator'; state.requests.length = 0; });
 
+async function chooseSku(sku='AZ') {
+  const input=screen.getByLabelText<HTMLInputElement>('SKU');
+  await userEvent.clear(input);
+  await userEvent.type(input,sku);
+}
+
+it('permite pesquisar e selecionar o SKU por digitação',async()=>{
+  render(<InventoryPage userId="user" />);
+  const input=await screen.findByLabelText<HTMLInputElement>('SKU');
+  expect(input.type).toBe('search');
+  expect(input.getAttribute('list')).toBeTruthy();
+  await chooseSku();
+  expect(input.value).toBe('AZ');
+  expect(document.querySelector(`datalist#${input.getAttribute('list')} option[value="AZ"]`)).toBeTruthy();
+});
+
 it.each([['transfer','stock_transfer'],['damage','stock_reclassify']])('localiza EAN exato e confirma %s', async (op, name) => {
   if (op === 'damage') state.role = 'manager';
   render(<InventoryPage userId="user" />);
   const scan = await screen.findByLabelText('Ler código de barras');
   await userEvent.type(scan, '00123{Enter}');
-  expect(screen.getByLabelText<HTMLSelectElement>('SKU').value).toBe('');
+  expect(screen.getByLabelText<HTMLInputElement>('SKU').value).toBe('');
   await userEvent.clear(scan);
   await userEvent.type(scan, '000123{Enter}');
-  expect(screen.getByLabelText<HTMLSelectElement>('SKU').value).toBe('v');
+  expect(screen.getByLabelText<HTMLInputElement>('SKU').value).toBe('AZ');
   await userEvent.selectOptions(screen.getByLabelText('Depósito'), 'a');
   await userEvent.selectOptions(screen.getByLabelText('Operação'), op);
   if (op === 'transfer') await userEvent.selectOptions(screen.getByLabelText('Depósito de destino'), 'b');
@@ -47,7 +63,7 @@ it.each([['transfer','stock_transfer'],['damage','stock_reclassify']])('localiza
 it('envia recebimento ao RPC de recebimento com custo e origem', async () => {
   render(<InventoryPage userId="user" />);
   await screen.findByLabelText('Operação');
-  await userEvent.selectOptions(screen.getByLabelText('SKU'),'v');
+  await chooseSku();
   await userEvent.selectOptions(screen.getByLabelText('Depósito'),'a');
   await userEvent.selectOptions(screen.getByLabelText('Operação'),'receipt');
   await userEvent.type(screen.getByLabelText('Quantidade'),'3');
