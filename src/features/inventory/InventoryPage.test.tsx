@@ -88,7 +88,10 @@ it('pagina histórico e aplica filtros de SKU, depósito e data no servidor', as
   render(<InventoryPage userId="user" />);
   await screen.findByText('Nota fiscal 33');
   expect(state.requests.find(request => request.table === 'stock_movements')).toMatchObject({ from: 0, to: 49 });
-  await userEvent.selectOptions(screen.getByLabelText('Filtrar histórico por SKU'), 'v');
+  const skuFilter=screen.getByLabelText<HTMLInputElement>('Filtrar histórico por SKU');
+  expect(skuFilter.type).toBe('search');
+  expect(skuFilter.getAttribute('list')).toBeTruthy();
+  await userEvent.type(skuFilter, 'AZ');
   await userEvent.selectOptions(screen.getByLabelText('Filtrar histórico por depósito'), 'a');
   await userEvent.type(screen.getByLabelText('Histórico desde'), '2026-11-01');
   expect(state.requests.some(request => request.table === 'stock_movements' &&

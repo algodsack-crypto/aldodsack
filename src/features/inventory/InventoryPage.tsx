@@ -95,6 +95,7 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
   const [saved, setSaved] = useState(false);
   const [revision, setRevision] = useState(0);
   const [historySku,setHistorySku]=useState('');
+  const [historySkuSearch,setHistorySkuSearch]=useState('');
   const [historyWarehouse,setHistoryWarehouse]=useState('');
   const [historyFrom,setHistoryFrom]=useState('');
   const [historyTo,setHistoryTo]=useState('');
@@ -112,6 +113,12 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
     const selected=variations.find(item=>item.id===variationId);
     if(selected&&selected.sku!==skuSearch)setSkuSearch(selected.sku);
   },[variationId,variations]);
+
+  useEffect(()=>{
+    if(!historySku)return;
+    const selected=variations.find(item=>item.id===historySku);
+    if(selected&&selected.sku!==historySkuSearch)setHistorySkuSearch(selected.sku);
+  },[historySku,variations]);
 
   useEffect(() => {
     if(allowedOperations.length && !allowedOperations.some(([key]) => key===operation))setOperation(allowedOperations[0][0]);
@@ -316,8 +323,16 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
       {adjustmentError && <p role="alert">{adjustmentError}</p>}
       <ReplenishmentPage rows={suggestions} locations={locationNames} />
       <fieldset><legend>Filtros do histórico</legend>
-        <label>Filtrar histórico por SKU<select value={historySku} onChange={e => {setHistorySku(e.target.value);setHistoryPage(0);}}>
-          <option value="">Todos os SKUs</option>{variations.map(item=><option key={item.id} value={item.id}>{item.sku}</option>)}</select></label>
+        <label>Filtrar histórico por SKU<input type="search" list="inventory-history-sku-options"
+          value={historySkuSearch} placeholder="Digite para buscar; vazio mostra todos" autoComplete="off"
+          onChange={event=>{const value=event.target.value;setHistorySkuSearch(value);
+            const normalized=value.trim().toLocaleLowerCase('pt-BR');
+            setHistorySku(variations.find(item=>item.sku.toLocaleLowerCase('pt-BR')===normalized)?.id??'');
+            setHistoryPage(0);
+          }} /></label>
+        <datalist id="inventory-history-sku-options">
+          {variations.map(item=><option key={item.id} value={item.sku} />)}
+        </datalist>
         <label>Filtrar histórico por depósito<select value={historyWarehouse} onChange={e => {setHistoryWarehouse(e.target.value);setHistoryPage(0);}}>
           <option value="">Todos os depósitos</option>{warehouses.map(item=><option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
         <label>Histórico desde<input type="date" value={historyFrom} onChange={e => {setHistoryFrom(e.target.value);setHistoryPage(0);}} /></label>
