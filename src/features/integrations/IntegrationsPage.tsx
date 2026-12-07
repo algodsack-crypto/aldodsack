@@ -3,6 +3,7 @@ import { fetchAllPages } from '../../lib/fetchAllPages';
 import { supabase } from '../../lib/supabase';
 import OrganizationScope from '../organizations/OrganizationScope';
 import { openUrl } from '@tauri-apps/plugin-opener';
+import MercadoLivreWarehouseControl from './MercadoLivreWarehouseControl';
 
 type Account = {
   id: string; channel: string; name: string; status: string;
@@ -106,7 +107,8 @@ function IntegrationDetails({ account }: { account: Account }) {
   </div>;
 }
 
-export function AccountList({ accounts, onConnect, onDisconnect, onDelete, onConfigureLink }: {
+export function AccountList({ organizationId,accounts, onConnect, onDisconnect, onDelete, onConfigureLink }: {
+  organizationId?:string;
   accounts: Account[]; onConnect?: (account: Account) => void; onDisconnect?: (account: Account) => void;
   onDelete?: (account: Account) => void;
   onConfigureLink?: (account: Account, target: Account) => void;
@@ -124,6 +126,8 @@ export function AccountList({ accounts, onConnect, onDisconnect, onDelete, onCon
     return <li className="integration-card" key={account.channel + account.id}>
     <div className="integration-card-heading"><strong>{account.name}</strong><span className="status-badge neutral">{account.channel}</span><span className={`status-badge ${account.status === 'connected' ? 'success' : account.status === 'error' || account.status === 'expired' ? 'critical' : 'warning'}`}>{labels.get(account.status) ?? 'Estado desconhecido'}</span></div>
     <IntegrationDetails account={account} />
+    {organizationId&&account.channel==='ML'&&account.status==='connected'&&
+      <MercadoLivreWarehouseControl organizationId={organizationId} accountId={account.id} />}
     {account.channel === 'ML' && onConnect && <button disabled={!connectionReady}
       title={connectionTitle}
       onClick={() => onConnect(account)}>
@@ -343,7 +347,7 @@ function Accounts({ organizationId }: { organizationId: string }) {
     </form>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
-    <AccountList accounts={rows} onConnect={connect} onDisconnect={disconnect} onDelete={remove}
+    <AccountList organizationId={organizationId} accounts={rows} onConnect={connect} onDisconnect={disconnect} onDelete={remove}
       onConfigureLink={configureLink} />
   </>;
 }

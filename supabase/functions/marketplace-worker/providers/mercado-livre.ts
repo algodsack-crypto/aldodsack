@@ -100,6 +100,28 @@ export function provider(account: Account, http: typeof fetch) {
         amountMinor:integerMinor(variant.price ?? listing.price),currency:String(listing.currency_id)}))
         : [{variationId:'',amountMinor:integerMinor(listing.price),currency:String(listing.currency_id)}];
     },
+    async warehouseLocations(id:string,variationId?:string){
+      requireCapability(capabilityState,'stock.read');
+      const listing=await item(id),variants:Variant[]=listing.variations??[];
+      const selected=variationId?variants.find(variant=>String(variant.id)===variationId):undefined;
+      if(variationId&&!selected)throw Error('invalid_location');
+      const product=variationId?selected?.user_product_id:listing.user_product_id;
+      if(product==null){
+        if(listing.tags?.some((tag:string)=>['warehouse_management','multiwarehouse','user_product_listing'].includes(tag)))
+          throw Error('invalid_location');
+        throw Error('unsupported_stock');
+      }
+      if(typeof product!=='string'||!/^MLBU\d+$/.test(product))throw Error('invalid_location');
+      const{data}=await request('/user-products/'+product+'/stock');
+      if(!Array.isArray(data.locations))throw Error('invalid_location');
+      const locations=data.locations.map((value:Record<string,unknown>)=>{
+        const type=typeof value.type==='string'?value.type:'',store=String(value.store_id??''),
+          node=typeof value.network_node_id==='string'?value.network_node_id:'',quantity=Number(value.quantity);
+        if(!type||!store||!node||!Number.isSafeInteger(quantity)||quantity<0)throw Error('invalid_location');
+        return{type,store,node,quantity};
+      });
+      return{product,locations};
+    },
     async identity() {
       const { data } = await request('/users/me');
       if (String(data.id) !== account.seller) throw Error('ownership');

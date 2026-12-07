@@ -557,6 +557,12 @@ th button:hover:not(:disabled) { background: var(--color-brand-100); color: var(
   background: var(--color-surface-muted);
 }
 .integration-card > div:not(.integration-card-heading) { margin-top: var(--space-3); }
+.ml-warehouse-control { margin-top: var(--space-4); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-muted); }
+.ml-warehouse-control h3 { margin-bottom: var(--space-2); }
+.ml-warehouse-actions { display: flex; align-items: end; gap: var(--space-3); flex-wrap: wrap; }
+.ml-warehouse-actions label { flex: 1 1 18rem; }
+.ml-full-locations { margin-top: var(--space-3); color: var(--color-text-muted); }
+.ml-full-locations ul { margin: var(--space-2) 0 0; padding-left: var(--space-5); }
 .provider-credentials { padding: var(--space-5); border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface-muted); }
 ul:not(.alert-list), ol { padding-left: 1.35rem; }
 li + li { margin-top: var(--space-1); }

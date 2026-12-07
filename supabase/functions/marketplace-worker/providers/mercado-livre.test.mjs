@@ -128,6 +128,38 @@ test('warehouse stock binds a migrated variant to its own User Product', async (
   assert.equal(wrong.calls.length, 1);
 });
 
+test('warehouse discovery resolves the selected User Product and normalizes every location', async () => {
+  const listing = { ...item, user_product_id: 'MLBU1', variations: [{ id: 11, user_product_id: 'MLBU2' }] };
+  const { api, calls } = await fixture([[listing], [{ locations: [
+    { type: 'seller_warehouse', store_id: 1, network_node_id: 'seller-node', quantity: 84 },
+    { type: 'fulfillment', store_id: '9', network_node_id: 'full-node', quantity: 12 },
+  ] }]]);
+  assert.deepEqual(await api.warehouseLocations('MLB1', '11'), {
+    product: 'MLBU2',
+    locations: [
+      { type: 'seller_warehouse', store: '1', node: 'seller-node', quantity: 84 },
+      { type: 'fulfillment', store: '9', node: 'full-node', quantity: 12 },
+    ],
+  });
+  assert.equal(calls[1][0], '/user-products/MLBU2/stock');
+});
+
+test('warehouse discovery rejects missing products and malformed provider locations', async () => {
+  const listing = { ...item, user_product_id: 'MLBU1', variations: [{ id: 11, user_product_id: 'MLBU2' }] };
+  const missing = await fixture([[listing]]);
+  await assert.rejects(missing.api.warehouseLocations('MLB1', '12'), /invalid_location/);
+  assert.equal(missing.calls.length, 1);
+  const malformed = await fixture([[listing], [{ locations: [
+    { type: 'seller_warehouse', store_id: 1, network_node_id: '', quantity: -1 },
+  ] }]]);
+  await assert.rejects(malformed.api.warehouseLocations('MLB1'), /invalid_location/);
+});
+
+test('warehouse discovery identifies a legacy listing as unsupported without hiding malformed User Products',async()=>{
+  const legacy=await fixture([[item]]);
+  await assert.rejects(legacy.api.warehouseLocations('MLB1'),/unsupported_stock/);
+});
+
 test('user product stock discovers its only seller warehouse without treating it as Full', async () => {
   const listing = { ...item, user_product_id: 'MLBU1', tags: ['user_product_listing'] };
   const before = [{

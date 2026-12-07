@@ -18,6 +18,7 @@ import { classifySyncError, computeRetryDelay, executeConvergentWrite } from './
 import { processShopee, type ShopeeSettings } from './shopee-runtime.ts';
 import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
 import { authorizeWorker } from './worker-auth.ts';
+import { resolveMercadoLivreStockTarget } from './ml-stock-target.ts';
 
 type MlRuntime={vault:Vault;settings:ReturnType<typeof config>};
 type ProviderResolvers={ml?:(org:string)=>Promise<MlRuntime>;shopee?:(org:string)=>Promise<{vault:Vault;settings:ShopeeSettings}>};
@@ -45,12 +46,21 @@ async function workReconciliation(db:Database,vault:Vault|null,settings:ReturnTy
     const token=(await runtime.vault.open(account.cipher,job.organization_id+'/'+job.account_id)).access_token;
     const api=provider({token,seller:account.seller,stockEnabled:account.stock_enabled,
       listingEnabled:account.listing_write_enabled,capabilities:account.capabilities},http);
+    const snapshot=await api.item(job.external_listing_id),variants=snapshot.variations??[],
+      providerProduct=job.external_variation_id
+        ?variants.find((item:{id:number})=>String(item.id)===job.external_variation_id)?.user_product_id
+        :snapshot.user_product_id;
+    const target=providerProduct
+      ?await resolveMercadoLivreStockTarget(db as never,job)
+      :{variation:job.external_variation_id};
+    if(providerProduct&&target.product!==providerProduct)throw Error('invalid_location');
     if(job.job_kind==='reconcile'){
-      const snapshot=await api.item(job.external_listing_id);
-      const variants=snapshot.variations??[];
-      const observed=job.external_variation_id
-        ? Number(variants.find((item:{id:number})=>String(item.id)===job.external_variation_id)?.available_quantity)
-        : Number(snapshot.available_quantity);
+      const observed=providerProduct
+        ?Number((await api.warehouseLocations(job.external_listing_id,job.external_variation_id||undefined)).locations
+          .find(location=>location.type==='seller_warehouse'&&location.store===target.store&&location.node===target.node)?.quantity)
+        :job.external_variation_id
+          ?Number(variants.find((item:{id:number})=>String(item.id)===job.external_variation_id)?.available_quantity)
+          :Number(snapshot.available_quantity);
       if(!Number.isSafeInteger(observed)||observed<0)throw Error('invalid_quantity');
       const sourceTime=Date.parse(job.payload?.source_created_at??'');
       const externalTime=Date.parse(snapshot.last_updated??'');
@@ -69,7 +79,7 @@ async function workReconciliation(db:Database,vault:Vault|null,settings:ReturnTy
     const outcome=await executeConvergentWrite(job,
       (_job,phase,writtenVersion)=>guardSyncStockWrite(db as never,job.id,job.attempt,worker,phase,writtenVersion),
       async(_job,prepared)=>{
-        await api.stock(job.external_listing_id,{variation:job.external_variation_id},async()=>prepared.desiredQuantity);
+        await api.stock(job.external_listing_id,target,async()=>prepared.desiredQuantity);
         return {providerVersion:String(prepared.sourceVersion),observedQuantity:prepared.desiredQuantity};
       },
       async(_job,result)=>{await finishReconciliationJob(db as never,job.id,job.attempt,worker,result)});

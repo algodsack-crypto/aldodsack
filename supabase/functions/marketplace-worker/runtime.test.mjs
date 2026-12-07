@@ -1,6 +1,22 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+test('Mercado Livre reconciliation resolves only a persisted ordinary User Product location',async()=>{
+  const{resolveMercadoLivreStockTarget}=await import('./ml-stock-target.ts');let values;
+  const db=async(_parts,...args)=>{values=args;return[{product:'MLBU1',store:'1',node:'seller-node'}]};
+  assert.deepEqual(await resolveMercadoLivreStockTarget(db,{
+    organization_id:'org',account_id:'account',external_listing_id:'MLB1',external_variation_id:'11',
+  }),{product:'MLBU1',store:'1',node:'seller-node',variation:'11'});
+  assert.deepEqual(values,['org','account','MLB1','11']);
+});
+
+test('Mercado Livre reconciliation fails closed for Full or an unmapped seller location',async()=>{
+  const{resolveMercadoLivreStockTarget}=await import('./ml-stock-target.ts');
+  await assert.rejects(resolveMercadoLivreStockTarget(async()=>[],{
+    organization_id:'org',account_id:'account',external_listing_id:'MLB5139675593',external_variation_id:'',
+  }),/unmapped_location/);
+});
+
 test('worker accepts the Vault-backed scheduler key when a duplicate Edge secret is absent', async () => {
   const { authorizeWorker } = await import('./worker-auth.ts');
   const calls = [];

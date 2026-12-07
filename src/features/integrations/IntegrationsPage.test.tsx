@@ -80,6 +80,14 @@ test('mostra diagnóstico, escopos, última sincronização e permite reconectar
   expect(disconnect).toHaveBeenCalledTimes(1);
 });
 
+test('mostra o controle de depósito somente na conta Mercado Livre conectada', () => {
+  render(<AccountList organizationId="org" accounts={[
+    { status:'connected',id:'ml',channel:'ML',name:'Loja ML',configurationStatus:'configured' },
+    { status:'disconnected',id:'ml-off',channel:'ML',name:'Loja parada',configurationStatus:'configured' },
+  ]} />);
+  expect(screen.getAllByRole('heading',{name:'Depósito de estoque'})).toHaveLength(1);
+});
+
 test('Shopee remains visibly unavailable until approval and credentials are configured', () => {
   render(<AccountList accounts={[{
     status: 'disconnected', id: 'shopee', channel: 'Shopee', name: 'Loja Shopee',
