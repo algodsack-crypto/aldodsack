@@ -8,7 +8,7 @@ vi.mock('../../lib/supabase', () => ({
   supabase: { rpc: api.rpc, from(table: string) {
     const data: Record<string, unknown[]> = {
       organizations: [{ id: 'org', name: 'Loja' }],
-      products: [{ id: 'p', name: 'Caneca' }],
+      products: [{ id: 'p', name: 'Caneca' }, { id: 'p2', name: 'Manta Casal' }],
       organization_members: [{ business_role: api.role }],
       catalog_items: [{ product_id: 'p', variation_id: 'v', sku: 'AZ', produto: 'Caneca', ean: '00123',
         marca: 'Antiga', descricao: 'Azul', atributos: { cor: 'azul' }, imagens: [], componentes: [] },
@@ -25,6 +25,22 @@ vi.mock('../../lib/supabase', () => ({
   } },
 }));
 afterEach(() => { cleanup(); api.rpc.mockReset(); api.role = 'manager'; api.requests.length = 0; });
+
+it('permite pesquisar o produto pelo nome ao adicionar uma variação', async () => {
+  api.rpc.mockResolvedValue({ data: 'nova-variacao', error: null });
+  render(<CatalogPage />);
+  const product = await screen.findByRole<HTMLInputElement>('combobox', { name: 'Produto' });
+  const options = document.getElementById(product.getAttribute('list')!);
+  expect(options?.querySelector('option[value="Manta Casal"]')).toBeTruthy();
+
+  await userEvent.type(product, 'Manta Casal');
+  await userEvent.type(screen.getByLabelText('SKU'), 'MANTA-CASAL');
+  await userEvent.click(screen.getByRole('button', { name: 'Cadastrar SKU' }));
+
+  expect(api.rpc).toHaveBeenCalledWith('save_catalog_item', {
+    org_id: 'org', item: { product_id: 'p2', sku: 'MANTA-CASAL' },
+  });
+});
 
 it('edita produto e variação mantendo os identificadores', async () => {
   api.rpc.mockResolvedValue({ data: 'v', error: null });

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { supabase } from '../../lib/supabase';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { downloadSpreadsheet } from '../../lib/spreadsheet';
@@ -20,6 +20,7 @@ function Catalog({ org }: { org: string }) {
   const [products,setProducts] = useState<{id:string;name:string}[]>([]);
   const [items,setItems] = useState<CatalogItem[]>([]);
   const [product,setProduct] = useState('');
+  const [productSearch,setProductSearch] = useState('');
   const [sku,setSku] = useState('');
   const [editor,setEditor] = useState<Partial<CatalogItem>>();
   const [revision,setRevision] = useState(0);
@@ -27,6 +28,7 @@ function Catalog({ org }: { org: string }) {
   const [message,setMessage] = useState('');
   const [search,setSearch] = useState('');
   const [page,setPage] = useState(0);
+  const productOptionsId = useId();
   const refresh = () => setRevision(n => n+1);
   useEffect(() => {
     let active = true;
@@ -67,9 +69,13 @@ function Catalog({ org }: { org: string }) {
   }
   return <>{message && <p role="status">{message}</p>}
     {writable && <><form onSubmit={addSku}><fieldset disabled={busy}><legend>Adicionar variação</legend>
-      <label>Produto<select value={product} onChange={e => setProduct(e.target.value)}>
-        <option value="">Selecione um produto</option>{products.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
-      </select></label>
+      <label>Produto<input type="search" role="combobox" list={productOptionsId} value={productSearch}
+        placeholder="Digite o nome do produto" autoComplete="off" onChange={e=>{
+          const value=e.target.value; setProductSearch(value);
+          const normalized=value.trim().toLocaleLowerCase('pt-BR');
+          setProduct(products.find(item=>item.name.toLocaleLowerCase('pt-BR')===normalized)?.id??'');
+        }} /></label>
+      <datalist id={productOptionsId}>{products.map(item=><option key={item.id} value={item.name} />)}</datalist>
       <label>SKU<input value={sku} onChange={e => setSku(e.target.value)} /></label>
       <button disabled={!product || !sku.trim()}>Cadastrar SKU</button></fieldset></form>
       <button onClick={() => setEditor({})}>Novo produto</button></>}
