@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { supabase } from '../../lib/supabase';
 import OrganizationScope from '../organizations/OrganizationScope';
@@ -19,7 +19,8 @@ type Listing = ListingKey & {
   sku: string | null;
   available: number | null;
 };
-type Variation = { organization_id: string; id: string; sku: string };
+type Variation = { organization_id: string; id: string; sku: string; product?:string };
+type CatalogVariation={organization_id:string;variation_id:string;sku:string;produto:string};
 export type MappingSuggestion = { id: string; external_listing_id: string; external_title: string; suggested_variation_id: string | null;
   suggested_sku: string | null; candidate_variation_ids?: string[]; match_kind: string; confidence_bps: number; reason: string; status: string };
 type MappingResolution={suggestion_id:string;chosen_variation_id:string|null};
@@ -51,8 +52,11 @@ function ListingLink({ listing, variations, onSaved }: {
   onSaved: () => void;
 }) {
   const [variationId, setVariationId] = useState('');
+  const [variationSearch,setVariationSearch]=useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const optionsId=useId();
+  const optionLabel=(variation:Variation)=>`${variation.product??'Produto'} · ${variation.sku}`;
 
   const linkedVariation = listing.variation_id;
   async function save() {
@@ -81,11 +85,14 @@ function ListingLink({ listing, variations, onSaved }: {
     {linkedVariation ? (
       <button disabled={saving} onClick={() => void save()}>Desvincular</button>
     ) : listing.external_variation_id !== null && variations.length > 0 && <>
-      <select aria-label="SKU para vínculo" value={variationId} disabled={saving}
-        onChange={event => setVariationId(event.target.value)}>
-        <option value="">Selecione um SKU</option>
-        {variations.map(variation => <option key={variation.id} value={variation.id}>{variation.sku}</option>)}
-      </select>{' '}
+      <input type="search" role="combobox" aria-label="Produto ou SKU para vínculo" list={optionsId}
+        value={variationSearch} disabled={saving} placeholder="Digite produto ou SKU" autoComplete="off"
+        onChange={event=>{const value=event.target.value;setVariationSearch(value);
+          const normalized=value.trim().toLocaleLowerCase('pt-BR');
+          setVariationId(variations.find(variation=>optionLabel(variation).toLocaleLowerCase('pt-BR')===normalized||
+            variation.sku.toLocaleLowerCase('pt-BR')===normalized)?.id??'');
+        }} />
+      <datalist id={optionsId}>{variations.map(variation=><option key={variation.id} value={optionLabel(variation)} />)}</datalist>{' '}
       <button disabled={!variationId || saving} onClick={() => void save()}>Vincular</button>
     </>}
     {error && <p role="alert">{error}</p>}
@@ -118,16 +125,19 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
           fetchAllPages<Listing>((from, to) => client.from('listing_stock').select('*')
             .eq('organization_id', organizationId).order('channel').order('account_id')
             .order('external_listing_id').order('external_variation_id').range(from, to)),
-          fetchAllPages<Variation>((from, to) => client.from('variations')
-            .select('organization_id,id,sku').eq('organization_id', organizationId).order('sku').range(from, to)),
+          fetchAllPages<CatalogVariation>((from, to) => client.from('catalog_items')
+            .select('organization_id,variation_id,sku,produto').eq('organization_id', organizationId)
+            .order('produto').order('sku').range(from, to)),
           fetchAllPages<Record<string,unknown>>((from,to)=>client.from('listing_mapping_suggestions').select('*').eq('organization_id',organizationId).order('created_at').range(from,to)),
           fetchAllPages<Record<string,unknown>>((from,to)=>client.from('mapping_conflicts').select('*').eq('organization_id',organizationId).eq('status','open').order('external_listing_id').range(from,to)),
         ]);
         if (active) {
           setListings(rows);
-          setVariations(catalog);
+          const catalogVariations=catalog.map(item=>({organization_id:item.organization_id,id:item.variation_id,
+            sku:item.sku,product:item.produto}));
+          setVariations(catalogVariations);
           setSuggestions(suggestionRows.filter(row=>['suggested','conflict'].includes(String(row.status))).map(row=>{const conflict=conflicts.find(item=>item.external_listing_id===row.external_listing_id&&item.external_variation_id===row.external_variation_id);
-            return {...row,external_title:rows.find(item=>item.external_listing_id===row.external_listing_id)?.title??String(row.external_listing_id),suggested_sku:catalog.find(item=>item.id===row.suggested_variation_id)?.sku??null,candidate_variation_ids:conflict?.candidate_variation_ids??[]} as MappingSuggestion;}));
+            return {...row,external_title:rows.find(item=>item.external_listing_id===row.external_listing_id)?.title??String(row.external_listing_id),suggested_sku:catalogVariations.find(item=>item.id===row.suggested_variation_id)?.sku??null,candidate_variation_ids:conflict?.candidate_variation_ids??[]} as MappingSuggestion;}));
           setMessage(rows.length ? '' : 'Nenhum anúncio encontrado.');
         }
       } catch {

@@ -9,7 +9,7 @@ const { rpc, insert, remove } = vi.hoisted(() => ({
   insert: vi.fn(async (_key: Record<string, string>): Promise<{ error: { code: string } | null }> => ({ error: { code: '23505' } })),
   remove: vi.fn(async (_key: Record<string, string>) => ({ data: [{ account_id: 'acct' }], error: null })),
 }));
-const variation = { organization_id: 'org', id: 'sku-id', sku: 'SKU-42' };
+const variation = { organization_id: 'org', id: 'sku-id', sku: 'SKU-42', product: 'Caneca interna' };
 const listing = {
   account_name: "Conta de teste",
   organization_id: 'org', account_id: 'acct', variation_id: 'sku-id',
@@ -26,6 +26,7 @@ const fixtures = {
   organization_members: ['org','second'].map(organization_id => ({organization_id,business_role:'manager'})),
   listing_stock: listings,
   variations: [variation],
+  catalog_items: [{ organization_id:'org', variation_id:'sku-id', sku:'SKU-42', produto:'Caneca interna' }],
   warehouses: [{ organization_id: 'org', id: 'w1', name: 'Principal' }],
   organizations: [{ id: 'org', name: 'Loja' }],
   stock_balances: [{ organization_id: 'org', variation_id: 'sku-id', warehouse_id: 'w1',
@@ -134,7 +135,7 @@ it('mostra anúncio sem vínculo e informa conflito ao tentar vinculá-lo', asyn
   render(<MappingPage />);
   const row = within(await screen.findByRole('row', { name: /SH-43/ }));
   expect(row.getByText('Sem vínculo')).toBeTruthy();
-  await userEvent.selectOptions(row.getByRole('combobox'), 'sku-id');
+  await userEvent.type(row.getByRole('combobox'), 'Caneca interna · SKU-42');
   await userEvent.click(row.getByRole('button', { name: 'Vincular' }));
   await screen.findByRole('alert');
   expect(screen.getByRole('alert').textContent).toContain('já está vinculada');
@@ -171,7 +172,7 @@ it('recarrega a disponibilidade central depois de vincular um anúncio', async (
 
   render(<MappingPage />);
   const row = within(await screen.findByRole('row', { name: /SH-43/ }));
-  await userEvent.selectOptions(row.getByRole('combobox'), 'sku-id');
+  await userEvent.type(row.getByRole('combobox'), 'Caneca interna · SKU-42');
   await userEvent.click(row.getByRole('button', { name: 'Vincular' }));
   const refreshed = within(await screen.findByRole('row', { name: /SH-43.*SKU-42.*7/ }));
   expect(refreshed.queryByText('Sem vínculo')).toBeNull();
@@ -205,6 +206,7 @@ function seedBeyondPage() {
     const sku = { organization_id: 'second', id: `sku-${suffix}`, sku: `SKU-${suffix}` };
     records.warehouses.push(warehouse);
     records.variations.push(sku);
+    records.catalog_items.push({ organization_id:'second', variation_id:sku.id, sku:sku.sku, produto:`Produto ${suffix}` });
     records.stock_balances.push({
       ...fixtures.stock_balances[0], organization_id: 'second', variation_id: sku.id, warehouse_id: warehouse.id,
     });
@@ -219,8 +221,10 @@ it('acessa anúncios e SKUs além da primeira página em outra organização', a
   render(<MappingPage />);
   await userEvent.selectOptions(await screen.findByLabelText('Organização'), 'second');
   const row = within(await screen.findByRole('row', { name: /SH-extra-100/ }));
-  expect(within(row.getByRole('combobox')).getByRole('option', { name: 'SKU-100' })).toBeTruthy();
-  expect(within(row.getByRole('combobox')).queryByRole('option', { name: 'SKU-42' })).toBeNull();
+  const input=row.getByRole<HTMLInputElement>('combobox');
+  const options=document.getElementById(input.getAttribute('list')!);
+  expect(options?.querySelector('option[value="Produto 100 · SKU-100"]')).toBeTruthy();
+  expect(options?.querySelector('option[value="Caneca interna · SKU-42"]')).toBeNull();
   expect(screen.queryByRole('row', { name: /ML-42/ })).toBeNull();
 });
 
