@@ -191,10 +191,19 @@ test('user product stock maps and writes the default selling address location', 
   assert.deepEqual(await discovered.api.warehouseLocations('MLB1'), { product: 'MLBU1', locations: [
     { type: 'selling_address', store: 'selling_address', node: 'default', quantity: 84 },
   ] });
-  const { api, calls } = await fixture([[listing], before, [{}], after]);
+  const { api, calls } = await fixture([[listing], [{}], after]);
   await api.stock('MLB1', { product: 'MLBU1', store: 'selling_address', node: 'default' }, async () => 208);
-  assert.equal(calls[2][0], '/user-products/MLBU1/stock/type/selling_address');
-  assert.deepEqual(JSON.parse(calls[2][1].body), { locations: [{ quantity: 208 }] });
+  assert.equal(calls[1][0], '/items/MLB1');
+  assert.deepEqual(JSON.parse(calls[1][1].body), { available_quantity: 208 });
+});
+
+test('selling address stock tolerates delayed User Product propagation', async () => {
+  const listing = { ...item, user_product_id: 'MLBU1', tags: ['user_product_listing'] };
+  const stale = [{ locations: [{ type: 'selling_address', quantity: 84 }] }];
+  const current = [{ locations: [{ type: 'selling_address', quantity: 208 }] }];
+  const { api, calls } = await fixture([[listing], [{}], stale, current]);
+  await api.stock('MLB1', { product: 'MLBU1', store: 'selling_address', node: 'default' }, async () => 208);
+  assert.equal(calls.filter(([path]) => path === '/user-products/MLBU1/stock').length, 2);
 });
 
 test('normalizes order payments, refunds, shipment and return without crossing seller accounts', async () => {

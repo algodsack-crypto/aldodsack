@@ -233,6 +233,19 @@ export function provider(account: Account, http: typeof fetch) {
             ? seller.find((value) => String(value.store_id) === target.store && value.network_node_id === target.node)
             : seller.length === 1 ? seller[0] : undefined;
         };
+        if(sellingAddress){
+          const q=await quantity(readQuantity),body=variants.length?{variations:variants.map(variant=>
+            String(variant.id)===target.variation?{id:variant.id,available_quantity:q}:{id:variant.id})}:{available_quantity:q};
+          const result=await request('/items/'+id,body);
+          if(result.data.warnings?.length||result.data.cause?.some((cause:{type:string})=>cause.type==='warning'))
+            throw Error('stock_unverified');
+          for(let attempt=0;attempt<5;attempt++){
+            const current=location((await request(path)).data);
+            if(current?.quantity===q)return;
+            if(attempt<4)await new Promise(resolve=>setTimeout(resolve,250*(2**attempt)));
+          }
+          throw Error('stock_unverified');
+        }
         for (let attempt = 0; attempt < 2; attempt++) {
           const snapshot = await request(path), loc = location(snapshot.data);
           if (!snapshot.version || !loc) throw Error('invalid_location');
