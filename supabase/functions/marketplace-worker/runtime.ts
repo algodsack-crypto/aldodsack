@@ -18,7 +18,7 @@ import { classifySyncError, computeRetryDelay, executeConvergentWrite } from './
 import { processShopee, type ShopeeSettings } from './shopee-runtime.ts';
 import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
 import { authorizeWorker } from './worker-auth.ts';
-import { resolveMercadoLivreStockTarget } from './ml-stock-target.ts';
+import { mappedMercadoLivreQuantity,resolveMercadoLivreStockTarget } from './ml-stock-target.ts';
 
 type MlRuntime={vault:Vault;settings:ReturnType<typeof config>};
 type ProviderResolvers={ml?:(org:string)=>Promise<MlRuntime>;shopee?:(org:string)=>Promise<{vault:Vault;settings:ShopeeSettings}>};
@@ -56,8 +56,8 @@ async function workReconciliation(db:Database,vault:Vault|null,settings:ReturnTy
     if(providerProduct&&target.product!==providerProduct)throw Error('invalid_location');
     if(job.job_kind==='reconcile'){
       const observed=providerProduct
-        ?Number((await api.warehouseLocations(job.external_listing_id,job.external_variation_id||undefined)).locations
-          .find(location=>location.type==='seller_warehouse'&&location.store===target.store&&location.node===target.node)?.quantity)
+        ?mappedMercadoLivreQuantity(
+          (await api.warehouseLocations(job.external_listing_id,job.external_variation_id||undefined)).locations,target)
         :job.external_variation_id
           ?Number(variants.find((item:{id:number})=>String(item.id)===job.external_variation_id)?.available_quantity)
           :Number(snapshot.available_quantity);

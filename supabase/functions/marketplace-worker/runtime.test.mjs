@@ -17,6 +17,15 @@ test('Mercado Livre reconciliation fails closed for Full or an unmapped seller l
   }),/unmapped_location/);
 });
 
+test('Mercado Livre reconciliation reads the exact mapped selling address quantity',async()=>{
+  const{mappedMercadoLivreQuantity}=await import('./ml-stock-target.ts');
+  assert.equal(mappedMercadoLivreQuantity([
+    {type:'selling_address',store:'selling_address',node:'default',quantity:84},
+    {type:'fulfillment',store:'full',node:'full',quantity:12},
+  ],{store:'selling_address',node:'default'}),84);
+  assert.throws(()=>mappedMercadoLivreQuantity([],{store:'selling_address',node:'default'}),/invalid_quantity/);
+});
+
 test('worker accepts the Vault-backed scheduler key when a duplicate Edge secret is absent', async () => {
   const { authorizeWorker } = await import('./worker-auth.ts');
   const calls = [];
