@@ -17,6 +17,7 @@ import { processMercadoPago } from './mercado-pago-runtime.ts';
 import { classifySyncError, computeRetryDelay, executeConvergentWrite } from './sync-runtime.ts';
 import { processShopee, type ShopeeSettings } from './shopee-runtime.ts';
 import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
+import { authorizeWorker } from './worker-auth.ts';
 
 type MlRuntime={vault:Vault;settings:ReturnType<typeof config>};
 type ProviderResolvers={ml?:(org:string)=>Promise<MlRuntime>;shopee?:(org:string)=>Promise<{vault:Vault;settings:ShopeeSettings}>};
@@ -236,12 +237,14 @@ export async function work(
 export function serveWorker() {
   Deno.serve(async (request) => {
     const key=Deno.env.get('ML_WORKER_KEY');
-    if(!key)return json({},503);
-    if (request.method !== 'POST' || request.headers.get('authorization') !== 'Bearer ' + key) {
+    const candidate=request.headers.get('authorization')?.match(/^Bearer ([a-f0-9]{64})$/)?.[1]??'';
+    if (request.method !== 'POST') {
       return json({}, 403);
     }
+    const db=database();
     try {
-      const db=database(),mlKey=Deno.env.get('ML_ENCRYPTION_KEY'),mlClient=Deno.env.get('ML_CLIENT_ID'),
+      if(!await authorizeWorker(db as unknown as Parameters<typeof authorizeWorker>[0],key,candidate))return json({},403);
+      const mlKey=Deno.env.get('ML_ENCRYPTION_KEY'),mlClient=Deno.env.get('ML_CLIENT_ID'),
         mlSecret=Deno.env.get('ML_CLIENT_SECRET'),mlRedirect=Deno.env.get('ML_REDIRECT_URI');
       const fallbackMl=mlKey&&mlClient&&mlSecret&&mlRedirect?{vault:encryption(mlKey),
         settings:{clientId:mlClient,clientSecret:mlSecret,redirect:mlRedirect}}:null;
@@ -265,6 +268,8 @@ export function serveWorker() {
         {ml:mlResolver,shopee:shopeeResolver}) });
     } catch {
       return json({}, 503);
+    } finally {
+      await db.end();
     }
   });
 }

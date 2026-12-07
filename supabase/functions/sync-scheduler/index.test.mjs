@@ -72,6 +72,7 @@ test('scheduler performs database maintenance while provider worker credentials 
 test('request handler does not require a duplicate scheduler secret outside Vault',()=>{
   const source=readFileSync('supabase/functions/sync-scheduler/index.ts','utf8');
   assert.doesNotMatch(source,/if\(!schedulerKey\)return json\(\{error:'scheduler_unconfigured'\},503\)/);
+  assert.match(source,/workerKey:workerKey\?\?candidate/);
 });
 
 test('rotation health requires the new key in Vault and an installed cron',async()=>{

@@ -69,7 +69,7 @@ export function serveScheduler(){Deno.serve(async request=>{
     if(action==='health')return json(await healthSchedule({url,serviceKey},candidate));
     if(action==='finalize')return json(await finishRotation({url,serviceKey},candidate,false));
     if(action==='rollback')return json(await finishRotation({url,serviceKey},candidate,true));
-    return json(await runSchedule({url,serviceKey,workerKey}));
+    return json(await runSchedule({url,serviceKey,workerKey:workerKey??candidate}));
   }catch(error){return json({error:'scheduler_failed',
     ...(control&&error instanceof Error?{detail:error.message}:{})},503)}
 })}

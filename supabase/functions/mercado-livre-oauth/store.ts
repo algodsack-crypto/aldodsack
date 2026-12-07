@@ -1,6 +1,22 @@
 import type { Database, Vault } from '../_shared/integrations/ml-server.ts';
 import type { Transaction } from './index.ts';
-type Grant = { access_token: string; refresh_token: string; expires_in: number; user_id: number };
+type Grant = { access_token: string; refresh_token: string; expires_in: number; user_id: number; scope?: string };
+
+const READ_CAPABILITIES = [
+  'catalog.read', 'orders.read', 'stock.read', 'price.read', 'shipping.read', 'returns.read', 'payments.read',
+] as const;
+const WRITE_CAPABILITIES = [
+  'stock.write', 'price.write', 'listing.create', 'listing.edit', 'payments.refund',
+] as const;
+
+export function capabilitiesFromScope(scope: unknown): string[] {
+  if (typeof scope !== 'string') return [];
+  const granted = new Set(scope.toLowerCase().split(/[\s,]+/).filter(Boolean));
+  return [
+    ...(granted.has('read') ? READ_CAPABILITIES : []),
+    ...(granted.has('write') ? WRITE_CAPABILITIES : []),
+  ];
+}
 export function oauthStore(db: Database, vault: Vault) {
   return {
     async start(t: Transaction) {
@@ -30,6 +46,8 @@ export function oauthStore(db: Database, vault: Vault) {
     },
     async connect(t: Transaction, seller: string, g: Grant) {
       const cipher = await vault.seal(g, t.org + '/' + t.account);
+      const capabilities = capabilitiesFromScope(g.scope);
+      const listingWriteEnabled = capabilities.includes('listing.edit');
       await db.begin(async (sql) => {
         const [saved] = await sql`insert into ml_private.accounts(org,account,seller,actor,cipher,expires_at)
           select ${t.org},${t.account},${seller},m.user_id,${cipher},now()+${g.expires_in}*interval '1 second'
@@ -39,7 +57,15 @@ export function oauthStore(db: Database, vault: Vault) {
           recovery=false,rotation=null where ml_private.accounts.seller=excluded.seller returning token_ref`;
         if (!saved) throw Error('ownership');
         await sql`insert into integration_token_refs values(${t.org},'ML',${t.account},${saved.token_ref}) on conflict do nothing`;
-        await sql`update marketplace_accounts set status='connected' where organization_id=${t.org} and channel='ML' and id=${t.account}`;
+        await sql`update marketplace_accounts set status='connected',capabilities=${JSON.stringify(capabilities)}::jsonb,
+          listing_write_enabled=${listingWriteEnabled}
+          where organization_id=${t.org} and channel='ML' and id=${t.account}`;
+        await sql`select public.record_integration_event(${t.org},'ML',${t.account},${
+          JSON.stringify(['identity', seller, t.hash])
+        })`;
+        await sql`select public.record_integration_event(${t.org},'ML',${t.account},${
+          JSON.stringify(['catalog', seller, t.hash])
+        })`;
         await sql`update ml_private.transactions set handoff_until=now()+interval '2 minutes' where hash=${t.hash}`;
       });
     },
