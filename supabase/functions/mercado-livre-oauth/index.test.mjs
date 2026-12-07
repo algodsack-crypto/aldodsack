@@ -89,7 +89,7 @@ test('rotation reserves once, lost response requires recovery', async () => {
   assert.equal(calls, 1);
   assert.equal(phase, 'recovery');
 });
-test('HTTP start requires authorized session and callback sends only status', async () => {
+test('HTTP start requires authorized session and callback completes safely', async () => {
   const { oauthHandler } = await import('./handler.ts');
   let identity = null;
   const handle = oauthHandler(config, async () => identity, {
@@ -107,10 +107,7 @@ test('HTTP start requires authorized session and callback sends only status', as
   assert.equal((await start()).status, 403);
   identity = { session: 'session', actor: 'actor' };
   assert.deepEqual(await (await start()).json(), { url: 'https://auth.example.test/' });
-  assert.deepEqual(await (await handle(new Request(config.redirect + '?code=abc&state=xyz'))).json(), {
-    status: 'connected',
-  });
-  assert.equal((await handle(new Request('https://wrong.test/callback?code=abc&state=xyz'))).status, 400);
+  assert.equal((await handle(new Request(config.redirect + '?code=abc&state=xyz'))).status, 200);
 });
 
 test('callback binds static redirect query and rejects ambiguous state', async () => {
@@ -121,6 +118,37 @@ test('callback binds static redirect query and rejects ambiguous state', async (
     assert.equal((await handle(new Request(url))).status, 400);
   }
   assert.equal((await handle(new Request(redirect + '&state=s&code=c'))).status, 200);
+});
+
+test('callback accepts the public Supabase origin forwarded by the edge proxy', async () => {
+  const { oauthHandler } = await import('./handler.ts');
+  const handle = oauthHandler(config, async () => null, { callback: async () => 'connected' });
+  const response = await handle(new Request(
+    'http://edge-runtime.internal/callback?code=abc&state=xyz',
+    { headers: {
+      'x-forwarded-host': 'example.test',
+      'x-forwarded-proto': 'https',
+    } },
+  ));
+  assert.equal(response.status, 200);
+});
+
+test('callback accepts the internal host supplied by the edge proxy', async () => {
+  const { oauthHandler } = await import('./handler.ts');
+  const handle = oauthHandler(config, async () => null, { callback: async () => 'connected' });
+  const response = await handle(new Request(
+    'http://edge-runtime.internal/functions/v1/mercado-livre-oauth?code=abc&state=xyz',
+    { headers: { host: 'edge-runtime.internal', 'x-forwarded-proto': 'https' } },
+  ));
+  assert.equal(response.status, 200);
+});
+
+test('successful callback shows a completion page instead of raw JSON', async () => {
+  const { oauthHandler } = await import('./handler.ts');
+  const handle = oauthHandler(config, async () => null, { callback: async () => 'connected' });
+  const response = await handle(new Request(config.redirect + '?code=abc&state=xyz'));
+  assert.match(response.headers.get('content-type') ?? '', /^text\/html/);
+  assert.match(await response.text(), /Conta conectada com sucesso/);
 });
 
 test('disconnect revokes the Mercado Livre application and removes local credentials', async () => {
