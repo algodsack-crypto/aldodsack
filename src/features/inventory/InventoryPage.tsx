@@ -5,6 +5,7 @@ import { useOrganizationRole } from '../../lib/useOrganizationRole';
 import StockHistory, { operationLabels, type Movement } from './StockHistory';
 import ReplenishmentPage, { type Suggestion } from './ReplenishmentPage';
 import OrganizationScope from '../organizations/OrganizationScope';
+import { fetchAllPages } from '../../lib/fetchAllPages';
 
 type Variation = { organization_id: string; id: string; sku: string; ean: string | null };
 type Warehouse = { organization_id: string; id: string; name: string };
@@ -160,8 +161,10 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
         if(historyWarehouse){stockQuery=stockQuery.eq('warehouse_id',historyWarehouse);movesQuery=movesQuery.eq('warehouse_id',historyWarehouse);reorderQuery=reorderQuery.eq('warehouse_id',historyWarehouse);}
         if(historyFrom)movesQuery=movesQuery.gte('created_at',`${historyFrom}T00:00:00Z`);
         if(historyTo)movesQuery=movesQuery.lt('created_at',`${historyTo}T00:00:00Z`);
-        const [catalogResult,locationsResult,stockResult,movesResult,addressesResult,kitsResult,heldResult,reorderResult] = await Promise.all([
-          read<Variation>('variations','organization_id,id,sku,ean',100,'sku'),
+        const [catalogRows,locationsResult,stockResult,movesResult,addressesResult,kitsResult,heldResult,reorderResult] = await Promise.all([
+          fetchAllPages<Variation>((from,to) => client.from('variations')
+            .select('organization_id,id,sku,ean').eq('organization_id',organizationId)
+            .order('sku').order('id').range(from,to)),
           read<Warehouse>('warehouses','organization_id,id,name',100,'name','id'),
           stockQuery.range(0,49),
           movesQuery.range(historyPage*50,historyPage*50+49),
@@ -170,10 +173,10 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
           read<Reservation>('stock_reservations','id,remaining',100,'id'),
           reorderQuery.range(0,49),
         ]);
-        const results=[catalogResult,locationsResult,stockResult,movesResult,addressesResult,kitsResult,heldResult,reorderResult];
+        const results=[locationsResult,stockResult,movesResult,addressesResult,kitsResult,heldResult,reorderResult];
         if(results.some(result=>result.error))throw results.find(result=>result.error)?.error;
         if (active) {
-          setVariations(catalogResult.data??[]); setWarehouses(locationsResult.data??[]);
+          setVariations(catalogRows); setWarehouses(locationsResult.data??[]);
           setBalances((stockResult.data??[]) as Balance[]); setHistory((movesResult.data??[]) as Movement[]);
           setBins(addressesResult.data??[]); setKits(kitsResult.data??[]);
           setReservations(heldResult.data??[]); setSuggestions((reorderResult.data??[]) as Suggestion[]);

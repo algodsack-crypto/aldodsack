@@ -4,11 +4,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import InventoryPage from './InventoryPage';
 
 const state = vi.hoisted(() => ({ rpc: vi.fn().mockResolvedValue({ error: null }), role: 'operator',
+  variations: [{ id: 'v', sku: 'AZ', ean: '000123' }] as { id: string; sku: string; ean: string | null }[],
   requests: [] as { table: string; from: number; to: number; filters: string[] }[] }));
 vi.mock('../../lib/supabase', () => ({ supabase: { rpc: state.rpc, from(table: string) {
   const data: Record<string, unknown[]> = {
     organizations: [{ id: 'org', name: 'Loja' }], organization_members: [{ business_role: state.role }],
-    variations: [{ id: 'v', sku: 'AZ', ean: '000123' }], warehouses: [{ id: 'a', name: 'Origem' }, { id: 'b', name: 'Destino' }],
+    variations: state.variations, warehouses: [{ id: 'a', name: 'Origem' }, { id: 'b', name: 'Destino' }],
     stock_movements: [{ id: 'm', variation_id: 'v', warehouse_id: 'a', operation: 'receipt', quantity: 5, reason: 'Nota fiscal 33' }],
     replenishment: [{ variation_id: 'v', sku: 'AZ', warehouse_id: 'a', suggested: 9 }],
   };
@@ -18,12 +19,13 @@ vi.mock('../../lib/supabase', () => ({ supabase: { rpc: state.rpc, from(table: s
     lt: (column: string, value: string) => { filters.push(`${column}<${value}`); return query; }, order: () => query,
     range: (start: number, end: number) => {
       state.requests.push({ table, from: start, to: end, filters: [...filters] });
-      return Promise.resolve({ data: start ? [] : data[table] ?? [], error: null });
+      return Promise.resolve({ data: (data[table] ?? []).slice(start, end + 1), error: null });
     } };
   return query;
 } } }));
 const rpc = state.rpc;
-afterEach(() => { cleanup(); vi.clearAllMocks(); state.role = 'operator'; state.requests.length = 0; });
+afterEach(() => { cleanup(); vi.clearAllMocks(); state.role = 'operator';
+  state.variations = [{ id: 'v', sku: 'AZ', ean: '000123' }]; state.requests.length = 0; });
 
 async function chooseSku(sku='AZ') {
   const input=screen.getByLabelText<HTMLInputElement>('SKU');
@@ -39,6 +41,17 @@ it('permite pesquisar e selecionar o SKU por digitação',async()=>{
   await chooseSku();
   expect(input.value).toBe('AZ');
   expect(document.querySelector(`datalist#${input.getAttribute('list')} option[value="AZ"]`)).toBeTruthy();
+});
+
+it('oferece SKUs além dos primeiros 100 na movimentação e no histórico',async()=>{
+  state.variations=Array.from({length:101},(_,index)=>({
+    id:`v${index+1}`,sku:`SKU-${String(index+1).padStart(3,'0')}`,ean:null,
+  }));
+  render(<InventoryPage userId="user" />);
+  const input=await screen.findByLabelText<HTMLInputElement>('SKU');
+  expect(document.querySelector(`datalist#${input.getAttribute('list')} option[value="SKU-101"]`)).toBeTruthy();
+  const history=screen.getByLabelText<HTMLInputElement>('Filtrar histórico por SKU');
+  expect(document.querySelector(`datalist#${history.getAttribute('list')} option[value="SKU-101"]`)).toBeTruthy();
 });
 
 it.each([['transfer','stock_transfer'],['damage','stock_reclassify']])('localiza EAN exato e confirma %s', async (op, name) => {
