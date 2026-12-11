@@ -132,7 +132,7 @@ const contracts = {
 it.skipIf(!socket)('prova o catálogo completo, tipos, projeções e isolamento para as 22 ferramentas', async () => {
   sql(readFileSync('tests/foundation/ai-tool-fixtures.psql', 'utf8'));
   expect(sql(`select count(*) from sync_jobs where organization_id in ('${organization}', '${other}')
-    and channel is null and event_id is not null`)).toBe('2');
+    and channel = 'ML' and account_id is not null and event_id is not null`)).toBe('2');
 
   function expectSqlState(role, statement, code) {
     try {

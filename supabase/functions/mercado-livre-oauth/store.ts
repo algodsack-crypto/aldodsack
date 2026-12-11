@@ -57,7 +57,7 @@ export function oauthStore(db: Database, vault: Vault) {
           recovery=false,rotation=null where ml_private.accounts.seller=excluded.seller returning token_ref`;
         if (!saved) throw Error('ownership');
         await sql`insert into integration_token_refs values(${t.org},'ML',${t.account},${saved.token_ref}) on conflict do nothing`;
-        await sql`update marketplace_accounts set status='connected',capabilities=${JSON.stringify(capabilities)}::jsonb,
+        await sql`update marketplace_accounts set status='connected',capabilities=${sql.json(capabilities)},
           listing_write_enabled=${listingWriteEnabled}
           where organization_id=${t.org} and channel='ML' and id=${t.account}`;
         await sql`select public.record_integration_event(${t.org},'ML',${t.account},${
@@ -109,6 +109,10 @@ export function rotationStore(db: Database, vault: Vault, org: string, seller: s
         await db`update ml_private.accounts set cipher=${cipher},expires_at=now()+${g.expires_in}*interval '1 second',
         rotation=null,recovery=false where org=${org} and account=${account} and rotation=${nonce} returning account`;
       if (!rows.length) throw Error('stale_rotation');
+    },
+    async release(account: string) {
+      await db`update ml_private.accounts set rotation=null,recovery=false
+        where org=${org} and account=${account} and rotation=${nonce} returning account`;
     },
     async recover(account: string) {
       await db.begin(async (sql) => {

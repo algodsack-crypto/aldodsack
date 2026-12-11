@@ -1,7 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { classifySyncError, computeRetryDelay, executeConvergentWrite, processSyncJobs } from './sync-runtime.ts';
+import { classifySyncError, computeRetryDelay, decideReconciliationAction, executeConvergentWrite, processSyncJobs } from './sync-runtime.ts';
+
+test('Mercado Livre divergence always writes the central ERP stock even when the marketplace changed later', () => {
+  assert.equal(decideReconciliationAction({ desiredQuantity: 8, observedQuantity: 11,
+    sourceUpdatedAt: '2026-12-09T10:00:00Z', externalUpdatedAt: '2026-12-09T10:05:00Z' }), 'write_central');
+});
 
 test('429 respects provider hint and adds bounded jitter', () => {
   assert.equal(computeRetryDelay(3, 45, () => 0.5), 45_500);
@@ -12,6 +17,7 @@ test('classifies authorization and invalid payload as permanent', () => {
   assert.deepEqual(classifySyncError({ status: 401 }), { outcome: 'dead_letter', code: 'authorization' });
   assert.deepEqual(classifySyncError({ message: 'invalid_quantity' }), { outcome: 'dead_letter', code: 'invalid_request' });
   assert.deepEqual(classifySyncError({ message: 'unmapped_location' }), { outcome: 'dead_letter', code: 'invalid_request' });
+  assert.deepEqual(classifySyncError({ message: 'unsupported_stock' }), { outcome: 'dead_letter', code: 'unsupported_stock' });
   assert.deepEqual(classifySyncError({ status: 429, retryAfter: 30 }), { outcome: 'retry', code: 'rate_limited', retryAfter: 30 });
 });
 

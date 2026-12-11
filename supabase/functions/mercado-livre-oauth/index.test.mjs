@@ -89,6 +89,31 @@ test('rotation reserves once, lost response requires recovery', async () => {
   assert.equal(calls, 1);
   assert.equal(phase, 'recovery');
 });
+test('rotation releases its lease for an explicit transient provider failure', async () => {
+  const { rotate } = await import('./index.ts');
+  let phase = 'ready';
+  const store = {
+    async reserve() {
+      phase = 'rotating';
+      return 'old';
+    },
+    async replace() {
+      assert.fail();
+    },
+    async release() {
+      phase = 'ready';
+    },
+    async recover() {
+      phase = 'recovery';
+    },
+  };
+
+  await assert.rejects(
+    rotate(config, store, 'account', async () => new Response(null, { status: 503 })),
+    error => error.status === 503,
+  );
+  assert.equal(phase, 'ready');
+});
 test('HTTP start requires authorized session and callback completes safely', async () => {
   const { oauthHandler } = await import('./handler.ts');
   let identity = null;

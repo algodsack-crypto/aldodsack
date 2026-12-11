@@ -35,6 +35,8 @@ async function submitLogin() {
 
 it('mostra o formulário de acesso em português', async () => {
   render(<App />);
+  expect(await screen.findByRole('img', { name: 'AlgoD' })).toBeTruthy();
+  expect(screen.getByText('Gerenciador E-commerce')).toBeTruthy();
   expect(await screen.findByLabelText('E-mail')).toBeTruthy();
   expect(screen.getByLabelText('Senha')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Entrar' })).toBeTruthy();

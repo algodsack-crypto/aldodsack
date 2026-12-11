@@ -66,13 +66,13 @@ it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a ve
   await user.type(screen.getByLabelText('Senha'), 'teste');
   await click('Entrar');
   await click('Catálogo');
-  await user.selectOptions(await screen.findByLabelText('Produto'), screen.getByRole('option',{name:'Caneca'}));
+  await user.type(await screen.findByLabelText('Produto'), 'Caneca');
   await user.type(screen.getByLabelText('SKU'), 'CANECA-AZUL');
   await click('Cadastrar SKU');
   await screen.findByText('SKU cadastrado.');
   await click('Estoque');
   let adjustment = within(await screen.findByRole('group',{name:'Dados do ajuste'}));
-  await user.selectOptions(adjustment.getByLabelText('SKU'), adjustment.getByRole('option',{name:'CANECA-AZUL'}));
+  await user.type(adjustment.getByLabelText('SKU'), 'CANECA-AZUL');
   await user.selectOptions(adjustment.getByLabelText('Depósito'), adjustment.getByRole('option',{name:'Prateleira'}));
   await user.type(screen.getByLabelText('Quantidade'), '5');
   await user.type(screen.getByLabelText('Motivo'), 'Contagem');
@@ -83,7 +83,7 @@ it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a ve
   // An operator re-enters the same adjustment if navigation cleared the form.
   if (!reason.value) {
     adjustment = within(await screen.findByRole('group',{name:'Dados do ajuste'}));
-    await user.selectOptions(adjustment.getByLabelText('SKU'), adjustment.getByRole('option',{name:'CANECA-AZUL'}));
+    await user.type(adjustment.getByLabelText('SKU'), 'CANECA-AZUL');
     await user.selectOptions(adjustment.getByLabelText('Depósito'), adjustment.getByRole('option',{name:'Prateleira'}));
     await user.type(screen.getByLabelText('Quantidade'), '5');
     await user.type(reason, 'Contagem');
@@ -95,7 +95,7 @@ it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a ve
   await click('Vínculos');
   for (const channel of ['ML','Shopee']) {
     const row = within(await screen.findByRole('row',{name:new RegExp(channel)}));
-    await user.selectOptions(row.getByRole('combobox'), row.getByRole('option',{name:'CANECA-AZUL'}));
+    await user.type(row.getByRole('combobox'), 'Caneca · CANECA-AZUL');
     await user.click(row.getByRole('button',{name:'Vincular'}));
     await screen.findByRole('row',{name:new RegExp(channel + '.*CANECA-AZUL.*5')});
   }

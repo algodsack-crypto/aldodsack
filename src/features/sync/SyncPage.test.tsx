@@ -35,4 +35,5 @@ test('gerente resolve conflito escolhendo a versão esperada', () => {
   render(<SyncDashboard jobs={[]} conflicts={conflicts} role="manager" onResolve={resolve}/>);
   fireEvent.click(screen.getByRole('button',{name:'Manter estoque central'}));
   expect(resolve).toHaveBeenCalledWith('c1','central',7);
+  expect(screen.queryByRole('button',{name:'Aceitar estoque externo'})).toBeNull();
 });

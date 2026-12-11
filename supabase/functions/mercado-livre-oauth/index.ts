@@ -1,3 +1,5 @@
+import { providerError } from '../_shared/integrations/helpers.ts';
+
 type Config = { clientId: string; clientSecret: string; redirect: string };
 export type Transaction = {
   org: string;
@@ -24,8 +26,9 @@ async function digest(value: string) {
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 
 async function exchange(config: Config, fields: Record<string, string>, http: typeof fetch): Promise<Grant> {
+  let response: Response;
   try {
-    const response = await http('https://api.mercadolibre.com/oauth/token', {
+    response = await http('https://api.mercadolibre.com/oauth/token', {
       method: 'POST',
       redirect: 'error',
       body: new URLSearchParams({
@@ -34,15 +37,19 @@ async function exchange(config: Config, fields: Record<string, string>, http: ty
         ...fields,
       }),
     });
-    if (response.ok) {
-      const grant = await response.json();
-      if (
-        typeof grant.access_token === 'string' && grant.access_token &&
-        typeof grant.refresh_token === 'string' &&
-        grant.refresh_token && Number.isSafeInteger(grant.expires_in) && grant.expires_in > 0
-      ) return grant;
-    }
   } catch { /* Provider diagnostics can contain credentials. */ }
+  if (!response!) throw Error('provider_error');
+  if (!response.ok) {
+    const retryAfter = Number(response.headers.get('retry-after'));
+    throw Object.assign(Error(providerError(response.status).code), { status: response.status,
+      ...(Number.isFinite(retryAfter) && retryAfter >= 0 ? { retryAfter } : {}) });
+  }
+  const grant = await response.json().catch(() => null);
+  if (
+    typeof grant?.access_token === 'string' && grant.access_token &&
+    typeof grant.refresh_token === 'string' &&
+    grant.refresh_token && Number.isSafeInteger(grant.expires_in) && grant.expires_in > 0
+  ) return grant;
   throw Error('provider_error');
 }
 export function oauth(config: Config, store: Store, http: typeof fetch) {
@@ -111,6 +118,7 @@ export function oauth(config: Config, store: Store, http: typeof fetch) {
 interface Rotation {
   reserve(account: string): Promise<string | null>;
   replace(account: string, grant: Grant): Promise<void>;
+  release(account: string): Promise<void>;
   recover(account: string): Promise<void>;
 }
 export async function rotate(config: Config, store: Rotation, account: string, http: typeof fetch) {
@@ -121,7 +129,12 @@ export async function rotate(config: Config, store: Rotation, account: string, h
       account,
       await exchange(config, { grant_type: 'refresh_token', refresh_token: refresh }, http),
     );
-  } catch {
+  } catch (error) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === 'number' && providerError(status).retryable) {
+      await store.release(account);
+      throw error;
+    }
     await store.recover(account);
     throw Error('reauthorization_required');
   }

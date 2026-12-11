@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { canPerform, type BusinessRole } from '../lib/permissions';
+import BrandLogo from './BrandLogo';
 
 export type AppRoute = 'home' | 'dashboard' | 'catalog' | 'inventory' | 'mappings' | 'orders' | 'pricing' | 'listings' | 'sync' | 'reports' | 'integrations' | 'setup' | 'settings' | 'ai';
-type ThemePreference = 'system' | 'light' | 'dark';
 
 type NavigationItem = {
   route: AppRoute;
@@ -60,11 +60,6 @@ export function AuthorizedRoute({ route, role, onRedirect, children }: {
   return <>{children(safeRoute)}</>;
 }
 
-function resolveTheme(preference: ThemePreference) {
-  if (preference !== 'system') return preference;
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-}
-
 export default function AppShell({ children, route, onNavigate, onSignOut, role, blocked = false, organizationControl, sidebarFooter }: {
   children: ReactNode;
   route: AppRoute;
@@ -75,19 +70,9 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
   organizationControl?: ReactNode;
   sidebarFooter?: ReactNode;
 }) {
-  const [theme, setTheme] = useState<ThemePreference>(() => {
-    const saved = localStorage.getItem('app-theme');
-    return saved === 'light' || saved === 'dark' || saved === 'system' ? saved : 'system';
-  });
   const [menuOpen, setMenuOpen] = useState(false);
   const [channel, setChannel] = useState<'stable' | 'beta'>(() => localStorage.getItem('update-channel') === 'beta' ? 'beta' : 'stable');
   const mainRef = useRef<HTMLElement>(null);
-  const effectiveTheme = useMemo(() => resolveTheme(theme), [theme]);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = effectiveTheme;
-    localStorage.setItem('app-theme', theme);
-  }, [effectiveTheme, theme]);
 
   useEffect(() => {
     mainRef.current?.focus();
@@ -98,17 +83,12 @@ export default function AppShell({ children, route, onNavigate, onSignOut, role,
     <a className="skip-link" href="#conteudo-principal">Pular para o conteúdo</a>
     <header className="topbar">
       <button className="menu-toggle" type="button" aria-expanded={menuOpen} aria-controls="sidebar" onClick={() => setMenuOpen(value => !value)}>Menu</button>
-      <div className="brand-lockup" aria-label="Gerenciador E-commerce">
-        <span className="brand-mark" aria-hidden="true">EC</span>
-        <span><strong>Gerenciador E-commerce</strong><small>Central de operações</small></span>
+      <div className="brand-lockup" aria-label="AlgoD — Gerenciador E-commerce">
+        <BrandLogo context="shell" />
+        <span><strong>AlgoD</strong><small>Gerenciador E-commerce</small></span>
       </div>
       <div className="topbar-organization">{organizationControl}</div>
       <div className="topbar-controls">
-        <label className="theme-picker">Tema
-          <select value={theme} onChange={event => setTheme(event.target.value as ThemePreference)}>
-            <option value="system">Sistema</option><option value="light">Claro</option><option value="dark">Escuro</option>
-          </select>
-        </label>
         <label className="channel-picker">Canal de atualização
           <select value={channel} onChange={event => { const next = event.target.value as 'stable' | 'beta'; setChannel(next); localStorage.setItem('update-channel', next); window.dispatchEvent(new CustomEvent('update-channel-change', { detail: next })); }}>
             <option value="stable">Estável</option><option value="beta">Beta</option>

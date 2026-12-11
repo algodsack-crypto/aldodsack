@@ -4,6 +4,12 @@ type SyncResult={outcome:SyncOutcome;code?:string;retryAfterSeconds?:number;
   providerVersion?:string;observedQuantity?:number};
 type WriteGuard={allowed:boolean;sourceVersion:number;desiredQuantity:number};
 
+export function decideReconciliationAction(input:{desiredQuantity:number;observedQuantity:number;
+  sourceUpdatedAt?:string;externalUpdatedAt?:string}){
+  if(input.observedQuantity===input.desiredQuantity)return 'confirmed' as const;
+  return 'write_central' as const;
+}
+
 export function computeRetryDelay(attempt:number,retryAfter:number|null|undefined,random=Math.random){
   const exponential=Math.min(3_600_000,Math.max(1,2**Math.min(Math.max(attempt,0),12))*1_000);
   const hinted=Math.max(exponential,(retryAfter??0)*1_000);
@@ -14,6 +20,7 @@ export function classifySyncError(error:SyncError):{outcome:'retry'|'dead_letter
   if(error.status===429)return {outcome:'retry',code:'rate_limited',...(error.retryAfter?{retryAfter:error.retryAfter}:{})};
   if(error.status===401||error.status===403||['reauthorization_required','writes_disabled'].includes(error.message??''))
     return {outcome:'dead_letter',code:'authorization'};
+  if(error.message==='unsupported_stock')return {outcome:'dead_letter',code:'unsupported_stock'};
   if(['invalid_quantity','invalid_location','unmapped_location','invalid_variation','unmapped_line','provider_unavailable'].includes(error.message??''))
     return {outcome:'dead_letter',code:'invalid_request'};
   if(error.status&&error.status>=400&&error.status<500)return {outcome:'dead_letter',code:'provider_rejected'};

@@ -2,9 +2,11 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
 \ir fixtures/inventory.psql
+update organization_members set business_role='manager' where organization_id=md5('inv-org')::uuid;
 
-select plan(15);
+select plan(18);
 select has_table('ml_private','stock_products','ordinary User Products are persisted separately from Full');
+select has_table('ml_private','stock_exclusions','provider-managed stock targets are persisted separately');
 select has_function('ml_private','save_stock_location',array['uuid','uuid','uuid','text','text','jsonb'],
   'trusted stock location mapping function exists');
 
@@ -50,6 +52,9 @@ select is((select count(*) from ml_private.locations where org=md5('inv-org')::u
   'one external location is persisted');
 select is((select count(*) from ml_private.stock_products where org=md5('inv-org')::uuid and account=md5('ml-map')::uuid),2::bigint,
   'only the two provider-validated ordinary User Products are persisted');
+select is((select count(*) from ml_private.stock_exclusions where org=md5('inv-org')::uuid
+  and account=md5('ml-map')::uuid and external_listing_id='MLB3'),1::bigint,
+  'the omitted Full listing is remembered as provider-managed');
 select is((select count(*) from sync_jobs where account_id=md5('ml-map')::uuid and status='pending'),2::bigint,
   'only eligible ordinary listings receive jobs');
 select is((select count(*) from sync_jobs where account_id=md5('ml-map')::uuid and desired_quantity=208),2::bigint,
@@ -80,9 +85,11 @@ insert into sync_conflicts(id,organization_id,job_id,channel,account_id,external
   variation_id,source_version,central_quantity,external_quantity,status)
 select md5('ml-map-conflict')::uuid,organization_id,id,channel,account_id,external_listing_id,external_variation_id,
   variation_id,source_version,desired_quantity,190,'open' from sync_jobs where account_id=md5('ml-map')::uuid limit 1;
-update organization_members set business_role='manager' where organization_id=md5('inv-org')::uuid;
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
+select throws_ok($$select resolve_sync_conflict(md5('inv-org')::uuid,md5('ml-map-conflict')::uuid,'external',
+  (select source_version from sync_conflicts where id=md5('ml-map-conflict')::uuid))$$,
+  '22023',null,'Mercado Livre stock can never replace the central ERP stock');
 select resolve_sync_conflict(md5('inv-org')::uuid,md5('ml-map-conflict')::uuid,'central',
   (select source_version from sync_conflicts where id=md5('ml-map-conflict')::uuid));
 select is((select desired_quantity from sync_jobs where id=(select job_id from sync_conflicts

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import AppShell, { AuthorizedRoute, type AppRoute } from './components/AppShell';
+import BrandLogo from './components/BrandLogo';
 import { ToastProvider } from './components/ToastProvider';
 import AiPage from './features/ai/AiPage';
 import CatalogPage from './features/catalog/CatalogPage';
@@ -51,6 +52,16 @@ async function signOutLocal() {
   if (error) throw error;
 }
 
+function AuthPanel({ children }: { children: ReactNode }) {
+  return <main className="auth-panel">
+    <header className="auth-brand">
+      <BrandLogo context="auth" />
+      <div><strong>AlgoD</strong><span>Gerenciador E-commerce</span></div>
+    </header>
+    {children}
+  </main>;
+}
+
 function AuthenticatedApp({ userId }: { userId: string }) {
   const [route, setRoute] = useState<AppRoute>('home');
   const [signOutError, setSignOutError] = useState(false);
@@ -79,9 +90,9 @@ function AuthenticatedApp({ userId }: { userId: string }) {
 
 export default function App() {
   const { userId, loading, recoveryMode } = useSession();
-  if (!supabase) return <main className="auth-panel"><p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p></main>;
-  if (loading) return <main className="auth-panel"><p role="status">Carregando sessão…</p></main>;
-  if (recoveryMode) return <main className="auth-panel"><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void signOutLocal().catch(() => {})} /></main>;
-  if (!userId) return <main className="auth-panel"><Login auth={supabase.auth} /></main>;
+  if (!supabase) return <AuthPanel><p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p></AuthPanel>;
+  if (loading) return <AuthPanel><p role="status">Carregando sessão…</p></AuthPanel>;
+  if (recoveryMode) return <AuthPanel><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void signOutLocal().catch(() => {})} /></AuthPanel>;
+  if (!userId) return <AuthPanel><Login auth={supabase.auth} /></AuthPanel>;
   return <OrganizationProvider userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
 }
