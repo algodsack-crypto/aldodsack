@@ -17,6 +17,7 @@ test('classifies authorization and invalid payload as permanent', () => {
   assert.deepEqual(classifySyncError({ status: 401 }), { outcome: 'dead_letter', code: 'authorization' });
   assert.deepEqual(classifySyncError({ message: 'invalid_quantity' }), { outcome: 'dead_letter', code: 'invalid_request' });
   assert.deepEqual(classifySyncError({ message: 'unmapped_location' }), { outcome: 'dead_letter', code: 'invalid_request' });
+  assert.deepEqual(classifySyncError({ message: 'unsupported_stock' }), { outcome: 'dead_letter', code: 'unsupported_stock' });
   assert.deepEqual(classifySyncError({ status: 429, retryAfter: 30 }), { outcome: 'retry', code: 'rate_limited', retryAfter: 30 });
 });
 

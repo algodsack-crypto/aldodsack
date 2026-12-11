@@ -20,6 +20,7 @@ export function classifySyncError(error:SyncError):{outcome:'retry'|'dead_letter
   if(error.status===429)return {outcome:'retry',code:'rate_limited',...(error.retryAfter?{retryAfter:error.retryAfter}:{})};
   if(error.status===401||error.status===403||['reauthorization_required','writes_disabled'].includes(error.message??''))
     return {outcome:'dead_letter',code:'authorization'};
+  if(error.message==='unsupported_stock')return {outcome:'dead_letter',code:'unsupported_stock'};
   if(['invalid_quantity','invalid_location','unmapped_location','invalid_variation','unmapped_line','provider_unavailable'].includes(error.message??''))
     return {outcome:'dead_letter',code:'invalid_request'};
   if(error.status&&error.status>=400&&error.status<500)return {outcome:'dead_letter',code:'provider_rejected'};

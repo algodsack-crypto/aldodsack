@@ -4,8 +4,9 @@ set local search_path=public,extensions;
 \ir fixtures/inventory.psql
 update organization_members set business_role='manager' where organization_id=md5('inv-org')::uuid;
 
-select plan(16);
+select plan(18);
 select has_table('ml_private','stock_products','ordinary User Products are persisted separately from Full');
+select has_table('ml_private','stock_exclusions','provider-managed stock targets are persisted separately');
 select has_function('ml_private','save_stock_location',array['uuid','uuid','uuid','text','text','jsonb'],
   'trusted stock location mapping function exists');
 
@@ -51,6 +52,9 @@ select is((select count(*) from ml_private.locations where org=md5('inv-org')::u
   'one external location is persisted');
 select is((select count(*) from ml_private.stock_products where org=md5('inv-org')::uuid and account=md5('ml-map')::uuid),2::bigint,
   'only the two provider-validated ordinary User Products are persisted');
+select is((select count(*) from ml_private.stock_exclusions where org=md5('inv-org')::uuid
+  and account=md5('ml-map')::uuid and external_listing_id='MLB3'),1::bigint,
+  'the omitted Full listing is remembered as provider-managed');
 select is((select count(*) from sync_jobs where account_id=md5('ml-map')::uuid and status='pending'),2::bigint,
   'only eligible ordinary listings receive jobs');
 select is((select count(*) from sync_jobs where account_id=md5('ml-map')::uuid and desired_quantity=208),2::bigint,
