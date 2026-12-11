@@ -3,6 +3,8 @@ import { fetchAllPages } from '../../lib/fetchAllPages';
 import { supabase } from '../../lib/supabase';
 import OrganizationScope from '../organizations/OrganizationScope';
 import { ListingEditor, type EditableListing } from './ListingEditor';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 export type Listing = {
   organization_id: string; channel: 'ML' | 'Shopee'; account_id: string; account_name: string;
@@ -58,8 +60,10 @@ export function ListingWorkspace({listings,capabilities,requestCommand,previewCo
   applyCommand:(organizationId:string,token:string,hash:string)=>Promise<{affected:number}>}){
   const[selected,setSelected]=useState<Listing|null>(null);
   const editable:EditableListing|null=selected?{...selected,external_variation_id:selected.external_variation_id,description:'',images:[],attributes:{},variations:[],price_minor:Math.round(selected.price*100)}:null;
-  return <><ListingTable listings={listings} requestCommand={requestCommand} onEdit={setSelected}/>{editable&&<ListingEditor listing={editable}
-    capabilities={capabilities[`${selected!.channel}:${selected!.account_id}`]??[]} previewCommand={previewCommand} applyCommand={applyCommand}/>}</>;
+  return <div className="workspace-stack"><Surface title="Anúncios do canal" description="Consulte disponibilidade, preço e situação; envie alterações diretamente para o canal.">
+    <ListingTable listings={listings} requestCommand={requestCommand} onEdit={setSelected}/>
+  </Surface>{editable&&<Surface title="Editar anúncio"><ListingEditor listing={editable}
+    capabilities={capabilities[`${selected!.channel}:${selected!.account_id}`]??[]} previewCommand={previewCommand} applyCommand={applyCommand}/></Surface>}</div>;
 }
 
 function OrganizationListings({organizationId}:{organizationId:string}) {
@@ -87,10 +91,11 @@ function OrganizationListings({organizationId}:{organizationId:string}) {
   const previewCommand=async(org:string,commands:Record<string,unknown>[])=>{if(!supabase)throw new Error();const result=await supabase.rpc('preview_listing_bulk_command',{org_id:org,commands});if(result.error)throw result.error;return result.data as {token:string;hash:string;affected:number;expires_at:string};};
   const applyCommand=async(org:string,token:string,hash:string)=>{if(!supabase)throw new Error();const result=await supabase.rpc('apply_listing_bulk_command',{org_id:org,preview_token:token,preview_hash:hash});if(result.error)throw result.error;return result.data as {affected:number};};
   if(loading)return <p role="status">Carregando anúncios…</p>;
-  return <><div className="filters"><label>Buscar<input value={query} onChange={e=>setQuery(e.target.value)}/></label>
+  return <><div className="filters toolbar"><label>Buscar<input value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <label>Canal<select value={channel} onChange={e=>setChannel(e.target.value)}><option value="">Todos</option><option>ML</option><option>Shopee</option></select></label>
     <label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">Todos</option><option value="active">Ativo</option><option value="paused">Pausado</option></select></label></div>
     <ListingWorkspace listings={visible} capabilities={capabilities} requestCommand={requestCommand} previewCommand={previewCommand} applyCommand={applyCommand}/></>;
 }
-export default function ListingsPage(){return <section><h1>Anúncios e preços</h1><p>Alterações ficam auditadas e só aparecem como confirmadas após retorno do canal.</p>
-  <OrganizationScope>{organizationId=><OrganizationListings key={organizationId} organizationId={organizationId}/>}</OrganizationScope></section>;}
+export default function ListingsPage(){return <div className="operational-page"><PageHeader eyebrow="Canais" title="Anúncios e preços"
+  description="Alterações ficam auditadas e só aparecem como confirmadas após retorno do canal."/>
+  <OrganizationScope>{organizationId=><OrganizationListings key={organizationId} organizationId={organizationId}/>}</OrganizationScope></div>;}

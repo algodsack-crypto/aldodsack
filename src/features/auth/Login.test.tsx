@@ -81,7 +81,7 @@ it('abre a tela inicial após o evento de autenticação', async () => {
     email: 'usuario@example.com',
     password: 'senha-de-teste',
   });
-  expect(await screen.findByRole('heading', { name: 'Início' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Central de operações' })).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Entrar' })).toBeNull();
 });
 
@@ -89,7 +89,7 @@ it('abre a tela inicial quando o Supabase restaura uma sessão', async () => {
   storedSession = session;
   render(<App />);
   expect(screen.getByRole('status').textContent).toBe('Carregando sessão…');
-  expect(await screen.findByRole('heading', { name: 'Início' })).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Central de operações' })).toBeTruthy();
   expect(screen.queryByLabelText('Senha')).toBeNull();
 });
 

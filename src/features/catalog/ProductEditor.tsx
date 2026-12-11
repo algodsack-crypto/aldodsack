@@ -47,15 +47,22 @@ export default function ProductEditor({ org, item, skus, onSave, onClose }: {
       setMessage('Falha ao salvar. Confira SKU, EAN, limites, imagens e componentes.');
     } finally { setBusy(false); }
   }
-  return <form onSubmit={submit}><fieldset disabled={busy}><legend>Dados do produto e da variação</legend>
-    {Object.entries(textFields).map(([key, label]) => <label key={key}>{label}
-      <input required={['produto','sku'].includes(key)} value={fields[key]} onChange={e => change(key,e.target.value)} /></label>)}
-    <label>Situação<select value={fields.situacao} onChange={e => change('situacao',e.target.value)}>
-      <option value="draft">Rascunho</option><option value="active">Ativo</option><option value="archived">Arquivado</option>
-    </select></label>
-    {Object.entries(numericFields).map(([key,label]) => <label key={key}>{label}<input type="number" min="0"
-      step={key.endsWith('_mm') || key==='peso_g' ? 'any' : '1'} value={fields[key]} onChange={e => change(key,e.target.value)} /></label>)}
-    <fieldset><legend>Atributos</legend>{attributes.map((row,index) => <div key={index}>
+  const renderNumber = (key: string) => <label key={key}>{numericFields[key as keyof typeof numericFields]}<input type="number" min="0"
+    step={key.endsWith('_mm') || key==='peso_g' ? 'any' : '1'} value={fields[key]} onChange={e => change(key,e.target.value)} /></label>;
+  return <form className="product-editor" onSubmit={submit}>
+    <fieldset className="form-section" disabled={busy}><legend>Informações básicas</legend>
+      {Object.entries(textFields).map(([key, label]) => <label key={key}>{label}
+        <input required={['produto','sku'].includes(key)} value={fields[key]} onChange={e => change(key,e.target.value)} /></label>)}
+      <label>Situação<select value={fields.situacao} onChange={e => change('situacao',e.target.value)}>
+        <option value="draft">Rascunho</option><option value="active">Ativo</option><option value="archived">Arquivado</option>
+      </select></label>
+    </fieldset>
+    <fieldset className="form-section" disabled={busy}><legend>Logística</legend>
+      {['peso_g','altura_mm','largura_mm','comprimento_mm'].map(renderNumber)}
+    </fieldset>
+    <fieldset className="form-section form-section-wide" disabled={busy}><legend>Estoque e composição</legend>
+      {['custo_centavos','minimo','reposicao','maximo'].map(renderNumber)}
+      <fieldset className="subsection"><legend>Atributos</legend>{attributes.map((row,index) => <div key={index}>
       <label>Nome do atributo {index+1}<input value={row.name} onChange={e => setAttributes(current =>
         current.map((value,position) => position===index ? {...value,name:e.target.value} : value))} /></label>
       <label>Valor do atributo {index+1}<input value={row.value} onChange={e => setAttributes(current =>
@@ -63,7 +70,7 @@ export default function ProductEditor({ org, item, skus, onSave, onClose }: {
       <button type="button" onClick={() => setAttributes(current => current.filter((_,position) => position!==index))}>Remover atributo {index+1}</button>
     </div>)}<button type="button" onClick={() => setAttributes(current => [...current,{name:'',value:''}])}>Adicionar atributo</button></fieldset>
     <label>Imagens (uma URL HTTPS por linha)<textarea value={fields.imagens} onChange={e => change('imagens',e.target.value)} /></label>
-    <fieldset><legend>Componentes do kit</legend>{components.map((row,index) => <div key={index}>
+    <fieldset className="subsection"><legend>Componentes do kit</legend>{components.map((row,index) => <div key={index}>
       <label>SKU do componente {index+1}<select value={row.sku} onChange={e => setComponents(current =>
         current.map((value,position) => position===index ? {...value,sku:e.target.value} : value))}>
         <option value="">Selecione um SKU</option>{skus.filter(sku => sku.variation_id!==item?.variation_id).map(sku =>
@@ -73,6 +80,8 @@ export default function ProductEditor({ org, item, skus, onSave, onClose }: {
           position===index ? {...value,quantity:e.target.value} : value))} /></label>
       <button type="button" onClick={() => setComponents(current => current.filter((_,position) => position!==index))}>Remover componente {index+1}</button>
     </div>)}<button type="button" onClick={() => setComponents(current => [...current,{sku:'',quantity:'1'}])}>Adicionar componente</button></fieldset>
-    <button>Salvar produto</button><button className="secondary" type="button" onClick={onClose}>Cancelar</button>
-  </fieldset>{message && <p role="alert">{message}</p>}</form>;
+    </fieldset>
+    <div className="form-actions"><button disabled={busy}>Salvar produto</button><button className="secondary" type="button" disabled={busy} onClick={onClose}>Cancelar</button></div>
+    {message && <p role="alert">{message}</p>}
+  </form>;
 }

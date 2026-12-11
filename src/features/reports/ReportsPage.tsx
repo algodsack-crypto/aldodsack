@@ -4,6 +4,8 @@ import { supabase } from '../../lib/supabase';
 import { downloadSpreadsheet } from '../../lib/spreadsheet';
 import { useOrganizationRole } from '../../lib/useOrganizationRole';
 import { canPerform } from '../../lib/permissions';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 export type ReportKind='sales'|'profitability'|'inventory'|'sync_health';
 type Row=Record<string,unknown>;
@@ -41,7 +43,7 @@ function Workspace({organizationId}:{organizationId:string}){
       Object.fromEntries(definition.columns.map(c=>[c,labels[c]??c])),'Relatório');
   }
   function choose(value:ReportKind){setKind(value);setPage(0)}
-  return <><div className="filters"><label>Relatório<select value={kind} onChange={e=>choose(e.target.value as ReportKind)}>
+  return <Surface title={definition.title} description="Filtre o período, consulte os resultados e exporte os dados."><div className="filters toolbar"><label>Relatório<select value={kind} onChange={e=>choose(e.target.value as ReportKind)}>
     {(Object.keys(definitions) as ReportKind[]).map(key=><option key={key} value={key}>{definitions[key].title}</option>)}</select></label>
     <label>Data inicial<input type="date" value={start} onChange={e=>{setStart(e.target.value);setPage(0)}}/></label>
     <label>Data final (exclusiva)<input type="date" value={end} onChange={e=>{setEnd(e.target.value);setPage(0)}}/></label>
@@ -52,7 +54,8 @@ function Workspace({organizationId}:{organizationId:string}){
     {!!rows.length&&<div className="table-scroll" tabIndex={0} aria-label={`Resultados de ${definition.title}`}><table><caption>{definition.title}</caption><thead><tr>{definition.columns.map(c=><th scope="col" key={c}>{labels[c]??c}</th>)}</tr></thead>
       <tbody>{rows.map((row,index)=><tr key={`${page}-${index}`}>{definition.columns.map(c=><td key={c}>{String(row[c]??'—')}</td>)}</tr>)}</tbody></table></div>}
     <nav className="pagination" aria-label="Paginação do relatório"><button disabled={page===0} onClick={()=>setPage(p=>p-1)}>Anterior</button>
-      <span>Página {page+1} de {Math.max(1,Math.ceil(total/pageSize))}</span><button disabled={(page+1)*pageSize>=total} onClick={()=>setPage(p=>p+1)}>Próxima</button></nav></>;
+      <span>Página {page+1} de {Math.max(1,Math.ceil(total/pageSize))}</span><button disabled={(page+1)*pageSize>=total} onClick={()=>setPage(p=>p+1)}>Próxima</button></nav></Surface>;
 }
 
-export default function ReportsPage(){return <section><h1>Relatórios executivos</h1><OrganizationScope>{id=><Workspace key={id} organizationId={id}/>}</OrganizationScope></section>}
+export default function ReportsPage(){return <div className="operational-page"><PageHeader eyebrow="Visão geral" title="Relatórios executivos"
+  description="Analise vendas, rentabilidade, estoque e saúde das integrações."/><OrganizationScope>{id=><Workspace key={id} organizationId={id}/>}</OrganizationScope></div>}

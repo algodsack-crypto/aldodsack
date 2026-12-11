@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
 
   return {
     plugins: [react()],
-    test: { exclude: [...configDefaults.exclude, 'supabase/functions/**/*.test.mjs', '.agents/**/*.test.mjs'] },
+    test: { exclude: [...configDefaults.exclude, 'supabase/functions/**/*.test.mjs', '.agents/**/*.test.mjs', '.worktrees/**/*.test.*'] },
     clearScreen: false,
     envPrefix: [],
     define: {

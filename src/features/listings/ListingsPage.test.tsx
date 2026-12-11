@@ -55,6 +55,7 @@ it('abre o editor real pelo fluxo de anúncios com capacidades da conta', async 
     requestCommand={vi.fn(async()=>undefined)}
     previewCommand={preview}
     applyCommand={vi.fn(async()=>({affected:1}))} />);
+  expect(screen.getByRole('region', { name: 'Anúncios do canal' })).toBeTruthy();
   await userEvent.click(screen.getByRole('button', { name: 'Editar Caneca azul' }));
   expect(screen.getByRole('group', { name: 'Editor do anúncio' })).toBeTruthy();
   expect((screen.getByLabelText('Título') as HTMLInputElement).disabled).toBe(false);

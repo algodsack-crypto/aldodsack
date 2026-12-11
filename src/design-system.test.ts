@@ -52,6 +52,17 @@ it('covers shared operational surfaces and narrow desktop layouts', () => {
     '.dialog',
     '.toast',
     '.empty-state',
+    '.page-header',
+    '.surface',
+    '.surface-header',
+    '.toolbar',
+    '.table-frame',
+    '.ui-icon',
+    '.form-section',
+    '.form-actions',
+    '.dashboard-panels',
+    '.workspace-stack',
+    '.operational-page',
   ]) expect(styles).toContain(selector);
   expect(styles).toContain('@media (max-width: 1180px)');
   expect(styles).toContain('@media (max-width: 1024px)');
@@ -63,4 +74,20 @@ it('covers shared operational surfaces and narrow desktop layouts', () => {
   expect(styles).toMatch(/\.mapping-table th, \.mapping-table td\s*{[^}]*overflow-wrap:\s*anywhere/s);
   expect(styles).toMatch(/@media \(max-width: 620px\)[\s\S]*?\.filters\s*{[^}]*align-items:\s*stretch/s);
   expect(styles).not.toMatch(/\.channel-picker\s*{[^}]*display:\s*none/s);
+});
+
+it('stacks workspace structure without hiding actions on narrow screens', () => {
+  expect(styles).toMatch(/@media \(max-width: 760px\)[\s\S]*?\.page-header, \.surface-header\s*{[^}]*flex-direction:\s*column/s);
+  expect(styles).toMatch(/@media \(max-width: 620px\)[\s\S]*?\.quick-action-grid\s*{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+  expect(styles).toMatch(/@media \(max-width: 620px\)[\s\S]*?\.form-section\s*{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
+  expect(styles).toMatch(/@media \(max-width: 620px\)[\s\S]*?\.form-actions\s*{[^}]*align-items:\s*stretch/s);
+  expect(styles).toMatch(/\.table-scroll thead th\s*{[^}]*position:\s*sticky/s);
+});
+
+it('defines expanded, collapsed and drawer navigation states', () => {
+  expect(styles).toContain('.sidebar-collapsed');
+  expect(styles).toContain('.sidebar-collapse');
+  expect(styles).toContain('.topbar-context');
+  expect(styles).toMatch(/\.sidebar-collapsed\s*{[^}]*--sidebar-width:/s);
+  expect(styles).toMatch(/@media \(max-width: 1024px\)[\s\S]*?\.sidebar\.sidebar-open\s*{[^}]*display:\s*flex/s);
 });

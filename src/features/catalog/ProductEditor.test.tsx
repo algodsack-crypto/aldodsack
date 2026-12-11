@@ -46,6 +46,9 @@ it('edita produto e variação mantendo os identificadores', async () => {
   api.rpc.mockResolvedValue({ data: 'v', error: null });
   render(<CatalogPage />);
   await userEvent.click(await screen.findByRole('button', { name: 'Editar AZ' }));
+  expect(screen.getByRole('group', { name: 'Informações básicas' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'Logística' })).toBeTruthy();
+  expect(screen.getByRole('group', { name: 'Estoque e composição' })).toBeTruthy();
   expect(screen.getByLabelText<HTMLInputElement>('EAN').value).toBe('00123');
   for (const [label, value] of Object.entries({ Marca: 'Nova', Descrição: 'Cerâmica', Categoria: 'Casa',
     Fornecedor: 'Oficina', 'Peso (g)': '350', 'Altura (mm)': '90' })) {
@@ -63,6 +66,18 @@ it('edita produto e variação mantendo os identificadores', async () => {
     categoria: 'Casa', fornecedor: 'Oficina', peso_g: 350, altura_mm: 90, situacao: 'archived',
     atributos: { acabamento: 'fosco' }, componentes: [{ sku: 'ALCA', quantity: 2 }],
   }) });
+});
+
+it('bloqueia salvar e cancelar enquanto o produto está sendo persistido', async () => {
+  let finish!: (value:{data:string;error:null})=>void;
+  api.rpc.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  render(<CatalogPage />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Editar AZ' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Salvar produto' }));
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Salvar produto' }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Cancelar' }).disabled).toBe(true);
+  finish({ data:'v', error:null });
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Salvar produto' })).toBeNull());
 });
 
 it('exibe erros da prévia e impede confirmação com linhas inválidas', async () => {

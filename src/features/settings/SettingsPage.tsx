@@ -4,6 +4,8 @@ import ChatGptAccountSettings from '../ai/ChatGptAccountSettings';
 import OrganizationScope from '../organizations/OrganizationScope';
 import { canPerform, roleLabels, type BusinessRole } from '../../lib/permissions';
 import { supabase } from '../../lib/supabase';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 export type Member = { userId: string; name: string; role: BusinessRole };
 type PanelProps = {
@@ -42,17 +44,17 @@ export function SettingsPanel(props: PanelProps) {
   }
 
   return <>
-    <section><h2>Perfil</h2><form onSubmit={submitProfile}>
+    <Surface title="Perfil" description="Dados usados para identificar você no sistema."><form onSubmit={submitProfile}>
       <label htmlFor="profile-name">Nome de exibição</label>
       <input id="profile-name" value={profileName} onChange={event => setProfileName(event.target.value)} required />
       <button type="submit">Salvar perfil</button>
-    </form></section>
-    <section><h2>Empresa</h2><form onSubmit={submitOrganization}>
+    </form></Surface>
+    <Surface title="Empresa" description="Informações gerais da organização."><form onSubmit={submitOrganization}>
       <label htmlFor="organization-name">Nome da empresa</label>
       <input id="organization-name" value={organizationName} onChange={event => setOrganizationName(event.target.value)} required />
       <button type="submit" disabled={!canPerform(props.role, 'settings', 'write')}>Salvar empresa</button>
-    </form></section>
-    <section><h2>Equipe</h2><form onSubmit={submitInvite}>
+    </form></Surface>
+    <Surface title="Equipe" description="Convites, papéis e permissões de acesso."><form onSubmit={submitInvite}>
       <label htmlFor="invite-email">E-mail do convite</label>
       <input id="invite-email" name="invite-email" type="email" required />
       <label htmlFor="invite-role">Papel do convite</label>
@@ -73,7 +75,7 @@ export function SettingsPanel(props: PanelProps) {
           </select>
         </td><td><button className="danger" type="button" disabled={disabled} onClick={() => void props.onRemove(member.userId)}>Remover {member.name}</button></td></tr>;
       })}
-    </tbody></table></div></section>
+    </tbody></table></div></Surface>
   </>;
 }
 
@@ -126,8 +128,9 @@ function OrganizationSettings({ organizationId, userId, client }: { organization
 
 export default function SettingsPage({ userId, role, client = supabase }: { userId: string; role: BusinessRole; client?: SupabaseClient | null }) {
   if (!client) return <p role="alert">Supabase não configurado.</p>;
-  return <><h1>Configurações</h1><OrganizationScope>{organizationId => <>
+  return <div className="operational-page"><PageHeader eyebrow="Administração" title="Configurações"
+    description="Gerencie seu perfil, a empresa, a equipe e os recursos conectados."/><OrganizationScope>{organizationId => <>
     <ChatGptAccountSettings key={`${userId}:${organizationId}:${role}`} organizationId={organizationId} userId={userId} role={role} client={client} />
     <OrganizationSettings organizationId={organizationId} userId={userId} client={client} />
-  </>}</OrganizationScope></>;
+  </>}</OrganizationScope></div>;
 }

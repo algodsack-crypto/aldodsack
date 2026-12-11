@@ -58,7 +58,7 @@ it('abre IA pelo teclado no menu compacto e move o foco para o conteúdo', async
   const { rerender } = render(
     <AppShell route={route} onNavigate={onNavigate} role="viewer" onSignOut={vi.fn()}><h1>Painel</h1></AppShell>,
   );
-  const menu = screen.getByRole('button', { name: 'Menu' });
+  const menu = screen.getByRole('button', { name: 'Abrir menu' });
   menu.focus();
   await user.keyboard('{Enter}');
   expect(menu.getAttribute('aria-expanded')).toBe('true');
@@ -79,7 +79,7 @@ it('abre IA pelo teclado no menu compacto e move o foco para o conteúdo', async
 it('recolhe o menu compacto ao escolher a Central de IA que já está ativa', async () => {
   const user = userEvent.setup();
   render(<AppShell route="ai" onNavigate={vi.fn()} role="viewer" onSignOut={vi.fn()}><h1>Central de IA</h1></AppShell>);
-  const menu = screen.getByRole('button', { name: 'Menu' });
+  const menu = screen.getByRole('button', { name: 'Abrir menu' });
   await user.click(menu);
   await user.click(screen.getByRole('button', { name: 'IA' }));
   expect(menu.getAttribute('aria-expanded')).toBe('false');
@@ -113,6 +113,48 @@ it('mantém o ERP permanentemente escuro e preserva o canal de atualização', a
   expect(screen.getByText('Gerenciador E-commerce')).toBeTruthy();
   await userEvent.selectOptions(screen.getByLabelText('Canal de atualização'), 'beta');
   expect(localStorage.getItem('update-channel')).toBe('beta');
+});
+
+it('oferece navegação moderna recolhível com contexto da página', async () => {
+  render(
+    <AppShell route="inventory" onNavigate={vi.fn()} role="administrator" onSignOut={vi.fn()}>
+      <h1>Estoque central</h1>
+    </AppShell>,
+  );
+
+  expect(screen.getByText('Estoque', { selector: '.topbar-page-title' })).toBeTruthy();
+  const inventory = screen.getByRole('button', { name: 'Estoque' });
+  expect(inventory.querySelector('svg')).toBeTruthy();
+  const collapse = screen.getByRole('button', { name: 'Recolher menu' });
+  await userEvent.click(collapse);
+  expect(document.querySelector('.app-shell')?.classList.contains('sidebar-collapsed')).toBe(true);
+  expect(localStorage.getItem('algod-sidebar-collapsed')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Expandir menu' })).toBeTruthy();
+  const mobile = screen.getByRole('button', { name: 'Abrir menu' });
+  await userEvent.click(mobile);
+  expect(mobile.getAttribute('aria-expanded')).toBe('true');
+  expect(screen.getByRole('button', { name: 'Fechar menu' })).toBeTruthy();
+});
+
+it('expande o menu persistido ao abrir a gaveta e preserva nomes acessíveis', async () => {
+  localStorage.setItem('algod-sidebar-collapsed', 'true');
+  render(<AppShell route="dashboard" onNavigate={vi.fn()} role="administrator" onSignOut={vi.fn()}><h1>Painel</h1></AppShell>);
+  expect(screen.getByRole('button', { name: 'IA' }).getAttribute('aria-label')).toBe('IA');
+  expect(screen.getByRole('button', { name: 'Sair' }).getAttribute('aria-label')).toBe('Sair');
+  await userEvent.click(screen.getByRole('button', { name: 'Abrir menu' }));
+  expect(document.querySelector('.app-shell')?.classList.contains('sidebar-drawer-open')).toBe(true);
+  expect(screen.getByRole('button', { name: 'Recolher menu' })).toBeTruthy();
+});
+
+it('fecha a gaveta por Escape e pelo fundo', async () => {
+  render(<AppShell route="dashboard" onNavigate={vi.fn()} role="viewer" onSignOut={vi.fn()}><h1>Painel</h1></AppShell>);
+  const menu = screen.getByRole('button', { name: 'Abrir menu' });
+  await userEvent.click(menu);
+  fireEvent.keyDown(document, { key: 'Escape' });
+  expect(menu.getAttribute('aria-expanded')).toBe('false');
+  await userEvent.click(menu);
+  await userEvent.click(screen.getByRole('button', { name: 'Fechar navegação' }));
+  expect(menu.getAttribute('aria-expanded')).toBe('false');
 });
 
 it('prende o foco no diálogo e o restaura ao fechar', async () => {
@@ -149,6 +191,7 @@ it('pesquisa, ordena e pagina tabelas largas pelo teclado', async () => {
     { key: 'sku', header: 'SKU', value: row => row.sku, sortable: true },
     { key: 'stock', header: 'Estoque', value: row => row.stock, sortable: true, filterable: true },
   ]} />);
+  expect(screen.getByRole('region', { name: 'Saldo por SKU' }).className).toContain('table-frame');
   expect(screen.getAllByRole('row')).toHaveLength(3);
   await userEvent.click(screen.getByRole('button', { name: /Ordenar por SKU/ }));
   expect(screen.getByRole('columnheader', { name: /SKU/ }).getAttribute('aria-sort')).toBe('ascending');

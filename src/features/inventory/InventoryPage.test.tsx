@@ -35,6 +35,9 @@ async function chooseSku(sku='AZ') {
 
 it('permite pesquisar e selecionar o SKU por digitação',async()=>{
   render(<InventoryPage userId="user" />);
+  expect(await screen.findByRole('region', { name: 'Saldos por depósito' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Movimentar estoque' })).toBeTruthy();
+  expect(screen.getByRole('region', { name: 'Histórico de estoque' })).toBeTruthy();
   const input=await screen.findByLabelText<HTMLInputElement>('SKU');
   expect(input.type).toBe('search');
   expect(input.getAttribute('list')).toBeTruthy();

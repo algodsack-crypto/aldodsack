@@ -18,6 +18,7 @@ import ReportsPage from './features/reports/ReportsPage';
 import SettingsPage from './features/settings/SettingsPage';
 import SetupPage from './features/setup/SetupPage';
 import SyncPage from './features/sync/SyncPage';
+import HomePage from './features/home/HomePage';
 import UpdateBanner from './features/update/UpdateBanner';
 import { OrganizationProvider, OrganizationSelector, useOrganization } from './features/organizations/OrganizationScope';
 import { lockChatGptAppSession } from './lib/chatgpt';
@@ -30,7 +31,7 @@ function RouteContent({ route, userId, role, onNavigate }: {
   const { organizationId } = useOrganization();
   if (route === 'ai' && supabase) return <AiPage client={supabase} organizationId={organizationId}
     userId={userId} role={role} onSettings={() => onNavigate('settings')} />;
-  if (route === 'home') return <section className="welcome-page"><div className="page-intro"><p className="eyebrow">Visão geral</p><h1>Início</h1><p>Use a navegação lateral para acessar estoque, pedidos, anúncios e relatórios.</p></div></section>;
+  if (route === 'home') return <HomePage role={role} onNavigate={onNavigate} overview={<DashboardPage compact />} />;
   if (route === 'integrations') return <IntegrationsPage key={userId} />;
   if (route === 'dashboard') return <DashboardPage key={userId} />;
   if (route === 'reports') return <ReportsPage key={userId} />;

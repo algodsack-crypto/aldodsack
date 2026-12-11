@@ -3,6 +3,8 @@ import OrganizationScope from '../organizations/OrganizationScope';
 import { supabase } from '../../lib/supabase';
 import { useOrganizationRole } from '../../lib/useOrganizationRole';
 import { canPerform,type BusinessRole } from '../../lib/permissions';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 type SyncJob={id:string;channel:string;account_name?:string;status:string;kind?:string;job_kind?:string;attempt:number;
   next_attempt_at?:string;available_at?:string;error_message?:string;last_error_message?:string};
@@ -17,20 +19,21 @@ const statusLabels:Record<string,string>={pending:'Aguardando processamento',lea
 
 export function SyncDashboard({jobs,conflicts,health=[],role,onRetry,onResolve}:{jobs:SyncJob[];conflicts:SyncConflict[];
   health?:Health[];role:BusinessRole;onRetry?:(id:string)=>void;onResolve?:(id:string,resolution:'central',version:number)=>void}){
-  return <section><h1>Sincronização dos marketplaces</h1>
-    <div className="summary-grid">{health.map(item=><article key={`${item.channel}-${item.account_name}`}><h2>{item.account_name}</h2>
+  return <div className="operational-page"><PageHeader eyebrow="Canais" title="Sincronização dos marketplaces"
+    description="Acompanhe conexões, tarefas pendentes e divergências entre o ERP e os canais."/>
+    <Surface title="Saúde das conexões" description="Visão atual de cada conta integrada."><div className="summary-grid">{health.map(item=><article key={`${item.channel}-${item.account_name}`}><h3>{item.account_name}</h3>
       <p>{item.channel} · {item.connection_status}</p><p>Pendentes: {item.pending} · Processando: {item.processing}</p>
-      <p>Confirmadas: {item.confirmed} · Falhas: {item.dead_letter} · Conflitos: {item.conflicts}</p></article>)}</div>
-    <h2>Fila e histórico</h2>{jobs.length?<div className="table-scroll"><table><thead><tr><th>Canal/conta</th><th>Operação</th>
+      <p>Confirmadas: {item.confirmed} · Falhas: {item.dead_letter} · Conflitos: {item.conflicts}</p></article>)}</div></Surface>
+    <Surface title="Fila e histórico" description="Tentativas recentes e tarefas que exigem atenção.">{jobs.length?<div className="table-scroll"><table><thead><tr><th>Canal/conta</th><th>Operação</th>
       <th>Situação</th><th>Tentativa</th><th>Próxima tentativa</th><th>Detalhe</th><th>Ação</th></tr></thead><tbody>
       {jobs.map(job=><tr key={job.id}><td>{job.channel} · {job.account_name??'Conta'}</td><td>{job.kind??job.job_kind??'Sincronização'}</td>
         <td>{statusLabels[job.status]??job.status}</td><td>{job.attempt}</td><td>{job.next_attempt_at??job.available_at??'—'}</td>
         <td>{job.error_message??job.last_error_message??'—'}</td><td><button disabled={!canPerform(role,'sync','retry')||job.status!=='dead_letter'}
-          onClick={()=>onRetry?.(job.id)}>Tentar novamente</button></td></tr>)}</tbody></table></div>:<p>Nenhuma tarefa de sincronização.</p>}
-    <h2>Conflitos</h2>{conflicts.length?conflicts.map(conflict=><article key={conflict.id}><h3>{conflict.channel} · {conflict.account_name??'Conta'}</h3>
+          onClick={()=>onRetry?.(job.id)}>Tentar novamente</button></td></tr>)}</tbody></table></div>:<p>Nenhuma tarefa de sincronização.</p>}</Surface>
+    <Surface title="Conflitos" description="O estoque central do ERP permanece como referência.">{conflicts.length?conflicts.map(conflict=><article className="conflict-card" key={conflict.id}><h3>{conflict.channel} · {conflict.account_name??'Conta'}</h3>
       <p>Estoque central: {conflict.central_quantity}</p><p>Estoque no marketplace: {conflict.external_quantity}</p>
       <button disabled={!canPerform(role,'sync','resolve')} onClick={()=>onResolve?.(conflict.id,'central',conflict.source_version)}>Manter estoque central</button>
-    </article>):<p>Nenhum conflito aberto.</p>}</section>;
+    </article>):<p>Nenhum conflito aberto.</p>}</Surface></div>;
 }
 
 function Workspace({organizationId}:{organizationId:string}){
