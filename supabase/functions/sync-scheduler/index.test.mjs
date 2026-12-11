@@ -7,13 +7,16 @@ import { parseConfigFileTextToJson } from 'typescript';
 test('scheduler dispatches outbox, schedules reconciliation and invokes server worker',async()=>{
   const calls=[];
   const http=async(url,init)=>{calls.push([url,init]);return new Response(
-    url.includes('dispatch_inventory_outbox')?'[]':url.includes('schedule_sync_reconciliation')?'2':url.includes('purge_sync_history')?'0':'{"status":"idle"}',
+    url.includes('dispatch_inventory_outbox')?'[]':url.includes('schedule_marketplace_catalog_scans')?'1':
+      url.includes('schedule_sync_reconciliation')?'2':url.includes('purge_sync_history')?'0':'{"status":"idle"}',
     {status:200,headers:{'content-type':'application/json'}})};
   const result=await runSchedule({url:'https://project.supabase.co',serviceKey:'service-key',workerKey:'worker-key'},http);
-  assert.deepEqual(result,{reconciliation:2,processed:0});
-  assert.equal(calls.length,4);
+  assert.deepEqual(result,{catalogScans:1,reconciliation:2,processed:0});
+  assert.equal(calls.length,5);
   assert.equal(calls[0][1].headers.authorization,'Bearer service-key');
-  assert.equal(calls[3][1].headers.authorization,'Bearer worker-key');
+  assert.equal(calls[1][0],'https://project.supabase.co/rest/v1/rpc/schedule_marketplace_catalog_scans');
+  assert.deepEqual(JSON.parse(calls[1][1].body),{minimum_age_minutes:15,limit:10});
+  assert.equal(calls[4][1].headers.authorization,'Bearer worker-key');
 });
 
 test('scheduler disables platform JWT verification but keeps its bearer-key handler',()=>{
@@ -65,8 +68,8 @@ test('scheduler performs database maintenance while provider worker credentials 
     url.includes('dispatch_inventory_outbox')?'[]':url.includes('schedule_sync_reconciliation')?'0':'0',
     {status:200,headers:{'content-type':'application/json'}})};
   const result=await runSchedule({url:'https://project.supabase.co',serviceKey:'service-key'},http);
-  assert.deepEqual(result,{reconciliation:0,processed:0,providerWorkerConfigured:false});
-  assert.equal(calls.length,3);
+  assert.deepEqual(result,{catalogScans:0,reconciliation:0,processed:0,providerWorkerConfigured:false});
+  assert.equal(calls.length,4);
 });
 
 test('request handler does not require a duplicate scheduler secret outside Vault',()=>{
