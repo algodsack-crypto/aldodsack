@@ -185,7 +185,7 @@ begin
 end $$;
 
 create or replace function sync_private.job_stock_quantity(job public.sync_jobs)
-returns integer language plpgsql stable set search_path='' as $$
+returns integer language plpgsql stable security definer set search_path='' as $$
 declare quantity integer;
 begin
   if job.channel='ML' then
