@@ -6,6 +6,8 @@ import StockHistory, { operationLabels, type Movement } from './StockHistory';
 import ReplenishmentPage, { type Suggestion } from './ReplenishmentPage';
 import OrganizationScope from '../organizations/OrganizationScope';
 import { fetchAllPages } from '../../lib/fetchAllPages';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 type Variation = { organization_id: string; id: string; sku: string; ean: string | null };
 type Warehouse = { organization_id: string; id: string; name: string };
@@ -48,13 +50,13 @@ function updateAttempt(scope: string, attempt?: Attempt) {
 export default function InventoryPage({ userId }: { userId: string }) {
   const [saving, setSaving] = useState(false);
 
-  return <section>
-    <h1>Estoque central</h1>
+  return <div className="inventory-page">
+    <PageHeader eyebrow="Operação" title="Estoque central" description="Consulte saldos, registre movimentações e acompanhe o histórico por SKU e depósito." />
     <OrganizationScope disabled={saving}>{organizationId =>
       <OrganizationInventory key={JSON.stringify([userId, organizationId])}
         organizationId={organizationId} userId={userId} setSaving={setSaving} />
     }</OrganizationScope>
-  </section>;
+  </div>;
 }
 
 function OrganizationInventory({ organizationId, userId, setSaving }: {
@@ -261,7 +263,8 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
   return <>
     {(saved || completed) && <p role="status">{operation.startsWith('adjust_') ? 'Ajuste registrado.' : 'Movimentação registrada.'}</p>}
     {loading ? <p role="status">{loading}</p> : <>
-      {balances.length === 0 ? <p>Nenhum saldo registrado.</p> : <div className="table-scroll"><table>
+      <Surface title="Saldos por depósito" description="Posição física, reservas e disponibilidade de cada SKU.">
+      {balances.length === 0 ? <div className="empty-state"><strong>Nenhum saldo registrado.</strong><span>Registre uma entrada para iniciar o controle deste estoque.</span></div> : <div className="table-scroll"><table>
         <thead><tr><th>SKU</th><th>Depósito</th><th>Físico</th><th>Reservado</th><th>Disponível</th>
           <th>Avariado</th><th>Previsto</th><th>Em trânsito</th><th>Endereço</th><th>Valor apto (R$)</th><th>Valor avariado (R$)</th></tr></thead>
         <tbody>{balances.map(balance => <tr key={JSON.stringify([balance.variation_id, balance.warehouse_id])}>
@@ -275,13 +278,15 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
       </table></div>}
       {kits.length>0 && <section><h2>Disponibilidade dos kits</h2><ul>{kits.map(k =>
         <li key={k.variation_id+k.warehouse_id}>{itemNames.get(k.variation_id)} · {locationNames.get(k.warehouse_id)} · {k.available} disponível(is)</li>)}</ul></section>}
+      </Surface>
+      <Surface title="Movimentar estoque" description="Localize o SKU e registre entradas, saídas, transferências ou reservas.">
       <label>Ler código de barras<input value={scan} disabled={saving} onChange={e => setScan(e.target.value)}
         onKeyDown={e => { if (e.key !== 'Enter') return; e.preventDefault();
           const match = variations.find(v => v.ean && v.ean === scan.trim());
           setVariationId(match?.id ?? ''); setSkuSearch(match?.sku??''); setError(match ? '' : 'EAN não encontrado.');
         }} /></label>
       {scan && variationId && <p>SKU localizado: {itemNames.get(variationId)}</p>}
-      {writable && <><h2>Movimentar estoque</h2>
+      {writable && <>
       <form onSubmit={adjust}>
         <fieldset disabled={saving} aria-label="Dados do ajuste">
           <label>SKU<input type="search" list="inventory-sku-options" value={skuSearch}
@@ -324,7 +329,9 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
         {locationMessage && <p role="status">{locationMessage}</p>}
       </fieldset>}</>}
       {adjustmentError && <p role="alert">{adjustmentError}</p>}
+      </Surface>
       <ReplenishmentPage rows={suggestions} locations={locationNames} />
+      <Surface title="Histórico de estoque" description="Filtre e audite todas as movimentações registradas.">
       <fieldset><legend>Filtros do histórico</legend>
         <label>Filtrar histórico por SKU<input type="search" list="inventory-history-sku-options"
           value={historySkuSearch} placeholder="Digite para buscar; vazio mostra todos" autoComplete="off"
@@ -344,6 +351,7 @@ function OrganizationInventory({ organizationId, userId, setSaving }: {
       <StockHistory rows={history} locations={locationNames} skus={itemNames} />
       <button disabled={historyPage===0} onClick={()=>setHistoryPage(value=>value-1)}>Histórico anterior</button>
       <button disabled={history.length<50} onClick={()=>setHistoryPage(value=>value+1)}>Próximo histórico</button>
+      </Surface>
     </>}
   </>;
 }

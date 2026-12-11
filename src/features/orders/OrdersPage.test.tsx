@@ -30,6 +30,7 @@ vi.mock('../../lib/supabase', () => ({ supabase: {
 
 it('exibe os pedidos de ambas as páginas com situação em português', async () => {
   render(<OrdersPage />);
+  expect(await screen.findByRole('region', { name: 'Lista de pedidos' })).toBeTruthy();
   expect((await screen.findByLabelText<HTMLSelectElement>('Organização')).selectedOptions[0].text).toBe('Loja A');
   expect(await screen.findByRole('row', { name: /ML-42.*Mercado Livre.*Pago/ })).toBeTruthy();
   await userEvent.click(screen.getByLabelText('Ver detalhes de ML-42'));

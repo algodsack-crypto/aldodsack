@@ -4,6 +4,8 @@ import { downloadSpreadsheet } from '../../lib/spreadsheet';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import OrganizationScope from '../organizations/OrganizationScope';
 import OrderDetails from './OrderDetails';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 const labels:Record<string,string>={pending:'Pendente',confirmed:'Confirmado',paid:'Pago',shipped:'Enviado',delivered:'Entregue',
   cancelled:'Cancelado',review_required:'Revisão necessária',cancellation_review:'Cancelamento em análise',
@@ -20,7 +22,9 @@ export function orderExportRows(orders:Order[]){return orders.map(row=>({pedido:
   cliente:row.customer_name??'',moeda:row.currency??'',total_minor:row.total_minor??0,
   criado_em:row.created_at?new Date(row.created_at).toISOString():''}));}
 
-export default function OrdersPage(){return <section><h1>Pedidos</h1><OrganizationScope>{organizationId=><OrderList key={organizationId} organizationId={organizationId}/>}</OrganizationScope></section>}
+export default function OrdersPage(){return <div className="operational-page"><PageHeader eyebrow="Operação" title="Pedidos"
+  description="Acompanhe vendas, expedições e ocorrências de todos os canais."/>
+  <OrganizationScope>{organizationId=><OrderList key={organizationId} organizationId={organizationId}/>}</OrganizationScope></div>}
 function OrderList({organizationId}:{organizationId:string}){
   const [orders,setOrders]=useState<Order[]>([]); const [message,setMessage]=useState('Carregando pedidos…');
   const [filters,setFilters]=useState<OrderFilters>({dateFrom:'',dateTo:'',customer:'',sku:'',channel:'',status:'',limit:200});
@@ -35,7 +39,8 @@ function OrderList({organizationId}:{organizationId:string}){
   const set=<K extends keyof OrderFilters>(key:K,value:OrderFilters[K])=>setFilters(current=>({...current,[key]:value}));
   async function exportRows(format:'csv'|'xlsx'){await downloadSpreadsheet(format,
     ['pedido','canal','situacao','cliente','moeda','total_minor','criado_em'],orderExportRows(orders),'pedidos');}
-  return <><div className="filters"><label>Data inicial<input type="date" value={filters.dateFrom} onChange={e=>set('dateFrom',e.target.value)}/></label>
+  return <Surface title="Lista de pedidos" description="Use os filtros para localizar pedidos e exportar os resultados.">
+    <div className="filters toolbar"><label>Data inicial<input type="date" value={filters.dateFrom} onChange={e=>set('dateFrom',e.target.value)}/></label>
     <label>Data final<input type="date" value={filters.dateTo} onChange={e=>set('dateTo',e.target.value)}/></label>
     <label>Cliente<input value={filters.customer} maxLength={120} onChange={e=>set('customer',e.target.value)}/></label>
     <label>SKU<input value={filters.sku} maxLength={120} onChange={e=>set('sku',e.target.value)}/></label>
@@ -47,5 +52,6 @@ function OrderList({organizationId}:{organizationId:string}){
     {message?<p role="status">{message}</p>:<div className="table-scroll"><table><thead><tr><th>Pedido</th><th>Cliente</th><th>Canal</th><th>Situação</th><th>Total</th><th>Detalhes</th></tr></thead>
       <tbody>{orders.map(row=><tr key={row.id}><td>{row.external_order_id}</td><td>{row.customer_name??'—'}</td><td>{row.channel==='ML'?'Mercado Livre':row.channel}</td>
       <td>{labels[row.status]??row.status}</td><td>{row.currency&&row.total_minor!=null?`${row.currency} ${(row.total_minor/100).toFixed(2)}`:'—'}</td>
-      <td><OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/></td></tr>)}</tbody></table></div>}</>;
+      <td><OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/></td></tr>)}</tbody></table></div>}
+  </Surface>;
 }

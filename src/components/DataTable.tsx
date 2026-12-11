@@ -33,8 +33,8 @@ export default function DataTable<Row>({ caption, rows, columns, rowKey, pageSiz
     if (!column.sortable) return;
     setSort(current => current?.key === column.key && current.direction === 'asc' ? { key: column.key, direction: 'desc' } : { key: column.key, direction: 'asc' });
   }
-  return <section className="data-table">
-    <div className="table-controls">
+  return <section className="data-table table-frame" aria-label={caption}>
+    <div className="table-controls toolbar">
       <label>Pesquisar na tabela<input type="search" value={query} onChange={event => { setQuery(event.target.value); setPage(0); }} /></label>
       {columns.filter(column => column.filterable).map(column => <label key={column.key}>Filtrar por {column.header}
         <select value={filters[column.key] ?? ''} onChange={event => { setFilters(current => ({ ...current, [column.key]: event.target.value })); setPage(0); }}>

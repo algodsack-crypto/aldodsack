@@ -15,6 +15,9 @@ afterEach(cleanup);
 test('exibe saúde, fila e logs sanitizados em português', () => {
   const { container } = render(<SyncDashboard jobs={jobs} conflicts={conflicts} role="viewer" />);
   expect(screen.getByRole('heading',{name:'Sincronização dos marketplaces'})).toBeTruthy();
+  expect(screen.getByRole('region',{name:'Saúde das conexões'})).toBeTruthy();
+  expect(screen.getByRole('region',{name:'Fila e histórico'})).toBeTruthy();
+  expect(screen.getByRole('region',{name:'Conflitos'})).toBeTruthy();
   expect(screen.getByText('Aguardando processamento')).toBeTruthy();
   expect(screen.getByText('Falha permanente')).toBeTruthy();
   expect(screen.getByText('Estoque central: 8')).toBeTruthy();

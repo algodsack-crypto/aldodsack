@@ -7,11 +7,13 @@ import { useOrganizationRole } from '../../lib/useOrganizationRole';
 import OrganizationScope from '../organizations/OrganizationScope';
 import ProductEditor, { catalogColumns, type CatalogItem } from './ProductEditor';
 import CatalogImport from './CatalogImport';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 export default function CatalogPage() {
-  return <section><h1>Cadastro de SKU</h1>
+  return <div className="catalog-page"><PageHeader eyebrow="Operação" title="Cadastro de SKU" description="Organize produtos, variações, kits e informações logísticas em um único catálogo." />
     <OrganizationScope>{org => <Catalog key={org} org={org} />}</OrganizationScope>
-  </section>;
+  </div>;
 }
 
 function Catalog({ org }: { org: string }) {
@@ -68,7 +70,7 @@ function Catalog({ org }: { org: string }) {
     } catch { setMessage('Falha ao exportar o catálogo.'); }
   }
   return <>{message && <p role="status">{message}</p>}
-    {writable && <><form onSubmit={addSku}><fieldset disabled={busy}><legend>Adicionar variação</legend>
+    {writable && <Surface title="Cadastrar produto ou variação" description="Adicione um SKU a um produto existente ou abra um cadastro completo."><form onSubmit={addSku}><fieldset disabled={busy}><legend>Adicionar variação</legend>
       <label>Produto<input type="search" role="combobox" list={productOptionsId} value={productSearch}
         placeholder="Digite o nome do produto" autoComplete="off" onChange={e=>{
           const value=e.target.value; setProductSearch(value);
@@ -78,11 +80,11 @@ function Catalog({ org }: { org: string }) {
       <datalist id={productOptionsId}>{products.map(item=><option key={item.id} value={item.name} />)}</datalist>
       <label>SKU<input value={sku} onChange={e => setSku(e.target.value)} /></label>
       <button disabled={!product || !sku.trim()}>Cadastrar SKU</button></fieldset></form>
-      <button onClick={() => setEditor({})}>Novo produto</button></>}
-    {editor && writable && <ProductEditor key={JSON.stringify(editor)} org={org} item={editor} skus={items}
+      <button onClick={() => setEditor({})}>Novo produto</button></Surface>}
+    {editor && writable && <Surface title={editor.variation_id ? `Editar ${editor.sku}` : 'Novo produto'} description="Preencha os dados comerciais, logísticos e de estoque."><ProductEditor key={JSON.stringify(editor)} org={org} item={editor} skus={items}
       onClose={() => setEditor(undefined)}
-      onSave={() => { setEditor(undefined); setMessage('Produto salvo.'); refresh(); }} />}
-    <label>Consultar nome, SKU ou EAN<input value={search} onChange={e => {setSearch(e.target.value);setPage(0);}} /></label>
+      onSave={() => { setEditor(undefined); setMessage('Produto salvo.'); refresh(); }} /></Surface>}
+    <Surface title="Produtos cadastrados" description="Pesquise, edite, duplique ou exporte os itens do catálogo."><div className="toolbar"><label>Consultar nome, SKU ou EAN<input type="search" value={search} onChange={e => {setSearch(e.target.value);setPage(0);}} /></label></div>
     <div className="table-scroll"><table><thead><tr><th>Produto</th><th>SKU</th><th>EAN</th><th>Marca</th><th>Categoria</th>
       {writable && <th>Ações</th>}</tr></thead><tbody>{items.map(row => <tr key={row.variation_id}>
         <td>{row.produto}</td><td>{row.sku}</td><td>{String(row.ean ?? '')}</td><td>{String(row.marca ?? '')}</td>
@@ -92,6 +94,6 @@ function Catalog({ org }: { org: string }) {
     <button disabled={page===0} onClick={()=>setPage(value=>value-1)}>Página anterior</button>
     <button disabled={items.length<50} onClick={()=>setPage(value=>value+1)}>Próxima página</button>
     {(['csv','xlsx'] as const).map(format => <button key={format} onClick={() => void exportAll(format)}>Exportar {format.toUpperCase()}</button>)}
-    {canPerform(role,'catalog','bulk_write') && <CatalogImport org={org} onApply={refresh} />}
+    {canPerform(role,'catalog','bulk_write') && <CatalogImport org={org} onApply={refresh} />}</Surface>
   </>;
 }

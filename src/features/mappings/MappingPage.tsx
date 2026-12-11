@@ -2,6 +2,8 @@ import { useEffect, useId, useState } from 'react';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { supabase } from '../../lib/supabase';
 import OrganizationScope from '../organizations/OrganizationScope';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 type ListingKey = {
   organization_id: string;
@@ -29,7 +31,7 @@ export function MappingSuggestionPanel({ suggestions, variations=[], onResolve }
   const [selected, setSelected] = useState<string[]>([]); const [reviewing, setReviewing] = useState(false); const [confirmed, setConfirmed] = useState(false);
   const [chosen,setChosen]=useState<Record<string,string>>({}); const selectedConflicts=suggestions.filter(item=>selected.includes(item.id)&&item.status==='conflict');
   if (!suggestions.length) return <p>Nenhuma sugestão pendente.</p>;
-  return <div><h2>Sugestões e conflitos</h2>{suggestions.map(item => <label key={item.id}>
+  return <div>{suggestions.map(item => <label key={item.id}>
     <input type="checkbox" aria-label={`Selecionar sugestão ${item.external_listing_id}`} checked={selected.includes(item.id)}
       onChange={event => setSelected(current => event.target.checked ? [...current, item.id] : current.filter(id => id !== item.id))} />
     {item.external_title} · {item.suggested_sku ?? 'Conflito'} · <span>{Math.round(item.confidence_bps / 100)}%</span> · <span>{item.reason}</span>
@@ -101,12 +103,13 @@ function ListingLink({ listing, variations, onSaved }: {
 }
 
 export default function MappingPage() {
-  return <section>
-    <h1>Vínculos de anúncios</h1>
+  return <div className="operational-page">
+    <PageHeader eyebrow="Canais" title="Vínculos de anúncios"
+      description="Associe anúncios dos marketplaces aos SKUs do catálogo central." />
     <OrganizationScope>{organizationId =>
       <OrganizationMappings key={organizationId} organizationId={organizationId} />
     }</OrganizationScope>
-  </section>;
+  </div>;
 }
 
 function OrganizationMappings({ organizationId }: { organizationId: string }) {
@@ -158,10 +161,13 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
       listing.external_variation_id].filter(Boolean).join(' '));
     return searchTerms.every(term=>searchable.includes(term));
   });
-  return <><div className="table-controls"><label>Pesquisar vínculos
-    <input type="search" value={search} onChange={event=>setSearch(event.target.value)}
-      placeholder="Digite SKU, nome, ID externo ou anúncio" />
-  </label></div><MappingSuggestionPanel suggestions={suggestions} variations={variations} onResolve={async(resolutions)=>{if(!supabase)throw new Error();const result=await supabase.rpc('resolve_listing_mappings',{org_id:organizationId,resolutions,decision:'map'});if(result.error)throw result.error;setRevision(value=>value+1);return result.data as {affected:number};}}/>
+  return <div className="workspace-stack"><Surface title="Sugestões e conflitos" description="Revise associações sugeridas antes de aplicá-las.">
+    <MappingSuggestionPanel suggestions={suggestions} variations={variations} onResolve={async(resolutions)=>{if(!supabase)throw new Error();const result=await supabase.rpc('resolve_listing_mappings',{org_id:organizationId,resolutions,decision:'map'});if(result.error)throw result.error;setRevision(value=>value+1);return result.data as {affected:number};}}/>
+  </Surface><Surface title="Anúncios vinculados" description="Pesquise e associe cada anúncio ao SKU central.">
+    <div className="table-controls toolbar"><label>Pesquisar vínculos
+      <input type="search" value={search} onChange={event=>setSearch(event.target.value)}
+        placeholder="Digite SKU, nome, ID externo ou anúncio" />
+    </label></div>
     {!filteredListings.length&&<p role="status">Nenhum vínculo encontrado para esta busca.</p>}
     <div className="table-scroll"><table className="mapping-table" style={{width:'100%',minWidth:0,tableLayout:'fixed'}}>
       <colgroup>{['7%','6%','34%','11%','8%','7%','7%','15%','5%'].map((width,index)=><col key={index} style={{width}} />)}</colgroup>
@@ -178,5 +184,5 @@ function OrganizationMappings({ organizationId }: { organizationId: string }) {
           onSaved={() => { setMessage('Carregando anúncios…'); setRevision(current => current + 1); }} /></td>
         <td>{listing.available ?? '—'}</td>
       </tr>)}</tbody>
-    </table></div></>;
+    </table></div></Surface></div>;
 }

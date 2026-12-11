@@ -4,6 +4,8 @@ import { supabase } from '../../lib/supabase';
 import OrganizationScope from '../organizations/OrganizationScope';
 import { openUrl } from '@tauri-apps/plugin-opener';
 import MercadoLivreWarehouseControl from './MercadoLivreWarehouseControl';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 type Account = {
   id: string; channel: string; name: string; status: string;
@@ -113,9 +115,9 @@ export function AccountList({ organizationId,accounts, onConnect, onDisconnect, 
   onDelete?: (account: Account) => void;
   onConfigureLink?: (account: Account, target: Account) => void;
 }) {
-  if (!accounts.length) return <p>Nenhuma conta vinculada.</p>;
   const targets = accounts.filter(account => account.channel === 'ML' || account.channel === 'Shopee');
-  return <ul className="integration-list">{accounts.map(account => {
+  return <Surface title="Contas conectadas" description="Gerencie autorizações, depósitos e o estado de cada canal.">
+    {!accounts.length?<p>Nenhuma conta vinculada.</p>:<ul className="integration-list">{accounts.map(account => {
     const connectionReady = canAuthorizeProvider({channel:account.channel as ProviderChannel,
       configured:account.configurationStatus==='configured',approved:account.providerApproved===true});
     const connectionTitle = account.configurationStatus !== 'configured'
@@ -162,7 +164,7 @@ export function AccountList({ organizationId,accounts, onConnect, onDisconnect, 
     {onDelete && <button className="danger" disabled={account.status === 'connected'}
       title={account.status === 'connected' ? 'Desconecte a conta antes de excluir' : undefined}
       onClick={() => onDelete(account)}>Excluir {account.name}</button>}
-  </li>})}</ul>;
+  </li>})}</ul>}</Surface>;
 }
 
 function Accounts({ organizationId }: { organizationId: string }) {
@@ -324,34 +326,37 @@ function Accounts({ organizationId }: { organizationId: string }) {
   const providerName=channel==='ML'?'Mercado Livre':channel==='MP'?'Mercado Pago':'Shopee';
   const providerConfigured=canCreateProviderAccount(selectedConfiguration);
   const callbackUrl=providerCallbackUrl(import.meta.env.VITE_SUPABASE_URL,channel);
-  return <>
-    <section className="provider-setup" aria-labelledby="provider-setup-title">
-      <h2 id="provider-setup-title">Configurar integração</h2>
+  return <div className="workspace-stack">
+    <Surface title="1. Escolha o provedor" description="Selecione o canal que deseja configurar.">
       <label>Provedor<select value={channel} onChange={event => setChannel(event.target.value as ProviderChannel)}>
         <option value="ML">Mercado Livre</option><option value="Shopee">Shopee</option><option value="MP">Mercado Pago</option>
       </select></label>
-      <p>1. Salve as credenciais da aplicação. 2. Adicione a conta. 3. Faça login no provedor e autorize o acesso.</p>
-    </section>
-    <ProviderCredentialsForm key={channel} channel={channel} configured={selectedConfiguration?.configured===true}
-      onSave={saveProviderCredentials} />
-    <p>URL de retorno para cadastrar no provedor: <code>{selectedConfiguration?.redirect_uri??callbackUrl}</code></p>
+    </Surface>
+    <Surface title="2. Configure a aplicação" description="Salve as credenciais e cadastre a URL de retorno no provedor.">
+      <ProviderCredentialsForm key={channel} channel={channel} configured={selectedConfiguration?.configured===true}
+        onSave={saveProviderCredentials} />
+      <p>URL de retorno para cadastrar no provedor: <code>{selectedConfiguration?.redirect_uri??callbackUrl}</code></p>
     {channel==='Shopee'&&<ShopeeApprovalControl key={`approval-${selectedConfiguration?.approved}`}
       configured={providerConfigured} approved={selectedConfiguration?.approved===true} onSave={saveShopeeApproval} />}
-    <form onSubmit={create}>
-      <h2>Adicionar conta do {providerName}</h2>
+    </Surface>
+    <Surface title={`3. Adicione a conta do ${providerName}`} description="Depois de adicionar, autorize o acesso usando sua conta do provedor.">
+      <form onSubmit={create}>
       {!selectedConfiguration?.configured&&<p>Salve as credenciais acima para liberar esta etapa.</p>}
       {channel==='Shopee'&&selectedConfiguration?.configured&&!selectedConfiguration.approved&&
         <p>Marque a aprovação somente depois que a aplicação tiver sido aprovada oficialmente pela Shopee.</p>}
       <label>Nome da conta<input value={name} onChange={event=>setName(event.target.value)} required disabled={!providerConfigured} /></label>
       <button disabled={busy||!providerConfigured}>Adicionar conta</button>
-    </form>
+      </form>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}
+    </Surface>
     <AccountList organizationId={organizationId} accounts={rows} onConnect={connect} onDisconnect={disconnect} onDelete={remove}
       onConfigureLink={configureLink} />
-  </>;
+  </div>;
 }
 
 export default function IntegrationsPage() {
-  return <><h1>Integrações</h1><OrganizationScope>{id => <Accounts key={id} organizationId={id} />}</OrganizationScope></>;
+  return <div className="operational-page"><PageHeader eyebrow="Administração" title="Integrações"
+    description="Conecte marketplaces e acompanhe as autorizações em um fluxo guiado."/>
+    <OrganizationScope>{id => <Accounts key={id} organizationId={id} />}</OrganizationScope></div>;
 }

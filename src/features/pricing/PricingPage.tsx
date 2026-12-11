@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { fetchAllPages } from '../../lib/fetchAllPages';
 import { supabase } from '../../lib/supabase';
 import OrganizationScope from '../organizations/OrganizationScope';
+import PageHeader from '../../components/PageHeader';
+import Surface from '../../components/Surface';
 
 export type PriceItem = { variation_id: string; sku: string; price_minor: number; minimum_price_minor: number; cost_minor: number };
 type Preview = { token: string; hash: string; expires_at: string; affected: number; items: { variation_id: string; price_minor: number; profit_minor: number }[] };
@@ -31,7 +33,7 @@ export function PricingEditor({ organizationId, items, previewChanges, applyChan
     const result = await applyChanges(organizationId, preview.token, preview.hash);
     setMessage(`${result.affected} preços enviados com histórico imutável.`); setPreview(null); setConfirmed(false);
   }
-  return <div>{error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
+  return <Surface title="Precificação central" description="Revise os valores e confirme as alterações antes do envio.">{error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
     {items.map(item => <label key={item.variation_id}>Novo preço de {item.sku}
       <input aria-label={`Novo preço de ${item.sku}`} value={values[item.variation_id]} onChange={event => setValues(current => ({ ...current, [item.variation_id]: event.target.value }))} />
       <small>Mínimo: R$ {(item.minimum_price_minor / 100).toFixed(2).replace('.', ',')}</small>
@@ -42,7 +44,7 @@ export function PricingEditor({ organizationId, items, previewChanges, applyChan
       <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
         Confirmo a alteração de {preview.affected} preços</label>
       <button disabled={!confirmed} onClick={() => void applyNow()}>Aplicar preços</button></div>}
-  </div>;
+  </Surface>;
 }
 
 function OrganizationPricing({ organizationId }: { organizationId: string }) {
@@ -68,5 +70,6 @@ function OrganizationPricing({ organizationId }: { organizationId: string }) {
   return <PricingEditor organizationId={organizationId} items={items} previewChanges={previewChanges} applyChanges={applyChanges} />;
 }
 
-export default function PricingPage() { return <section><h1>Preços</h1><p>Valores em centavos, taxas em pontos-base e histórico imutável.</p>
-  <OrganizationScope>{organizationId => <OrganizationPricing organizationId={organizationId} />}</OrganizationScope></section>; }
+export default function PricingPage() { return <div className="operational-page"><PageHeader eyebrow="Canais" title="Preços"
+  description="Valores em centavos, taxas em pontos-base e histórico imutável."/>
+  <OrganizationScope>{organizationId => <OrganizationPricing organizationId={organizationId} />}</OrganizationScope></div>; }

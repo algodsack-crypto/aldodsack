@@ -19,6 +19,9 @@ it('permite ao administrador editar perfil, empresa e equipe', async () => {
   render(<SettingsPanel role="administrator" profileName="Ana" organizationName="Loja A"
     members={members} onSaveProfile={saveProfile} onSaveOrganization={saveOrganization}
     onInvite={invite} onChangeRole={changeRole} onRemove={remove} />);
+  expect(screen.getByRole('region', { name: 'Perfil' }).classList.contains('surface')).toBe(true);
+  expect(screen.getByRole('region', { name: 'Empresa' }).classList.contains('surface')).toBe(true);
+  expect(screen.getByRole('region', { name: 'Equipe' }).classList.contains('surface')).toBe(true);
   const user = userEvent.setup();
   await user.clear(screen.getByLabelText('Nome de exibição'));
   await user.type(screen.getByLabelText('Nome de exibição'), 'Ana Maria');

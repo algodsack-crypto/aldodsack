@@ -134,6 +134,7 @@ it('mostra o mesmo estoque central e os dados próprios de cada anúncio', async
 it('mantém a tabela de vínculos dentro da largura disponível', async () => {
   render(<MappingPage />);
   await screen.findByRole('row', { name: /ML-42/ });
+  expect(screen.getByRole('region', { name: 'Anúncios vinculados' })).toBeTruthy();
   const table=screen.getByRole('table');
   expect(getComputedStyle(table).tableLayout).toBe('fixed');
   expect(getComputedStyle(table).width).toBe('100%');
