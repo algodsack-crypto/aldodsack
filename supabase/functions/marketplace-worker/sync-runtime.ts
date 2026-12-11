@@ -4,6 +4,12 @@ type SyncResult={outcome:SyncOutcome;code?:string;retryAfterSeconds?:number;
   providerVersion?:string;observedQuantity?:number};
 type WriteGuard={allowed:boolean;sourceVersion:number;desiredQuantity:number};
 
+export function decideReconciliationAction(input:{desiredQuantity:number;observedQuantity:number;
+  sourceUpdatedAt?:string;externalUpdatedAt?:string}){
+  if(input.observedQuantity===input.desiredQuantity)return 'confirmed' as const;
+  return 'write_central' as const;
+}
+
 export function computeRetryDelay(attempt:number,retryAfter:number|null|undefined,random=Math.random){
   const exponential=Math.min(3_600_000,Math.max(1,2**Math.min(Math.max(attempt,0),12))*1_000);
   const hinted=Math.max(exponential,(retryAfter??0)*1_000);

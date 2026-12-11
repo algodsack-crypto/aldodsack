@@ -3,7 +3,7 @@ create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
 \ir fixtures/inventory.psql
 
-select plan(13);
+select plan(16);
 select has_function('sync_private','guard_sync_stock_write',array['uuid','integer','text','text','bigint'],'write guard exists');
 select has_function('sync_private','install_sync_scheduler',array['text','text'],'Vault-backed cron installer exists');
 select throws_ok($$select sync_private.install_sync_scheduler('project_url','sync_scheduler_key')$$,
@@ -61,6 +61,54 @@ select is(sync_private.guard_sync_stock_write(:'stale_id'::uuid,:'stale_attempt'
   'post-write guard rejects a stale write even after lease ownership changes');
 select is((select count(*) from sync_jobs where idempotency_key like 'compensate:'||:'stale_id'||':%:after' and status='pending'),1::bigint,
   'stale post-write creates one priority compensation');
+
+select sync_private.enqueue_latest_stock_write(
+  (select job from sync_jobs job where job.id=:'stale_id'::uuid),
+  99,
+  'duplicate'
+) as reused_compensation_id \gset duplicate_
+select is((select count(*) from sync_jobs
+  where organization_id=(select organization_id from sync_jobs where id=:'stale_id'::uuid)
+    and channel=(select channel from sync_jobs where id=:'stale_id'::uuid)
+    and account_id=(select account_id from sync_jobs where id=:'stale_id'::uuid)
+    and external_listing_id=(select external_listing_id from sync_jobs where id=:'stale_id'::uuid)
+    and external_variation_id=(select external_variation_id from sync_jobs where id=:'stale_id'::uuid)
+    and job_kind='stock_write'
+    and source_version=(select max(version) from inventory_outbox where organization_id=md5('inv-org')::uuid)
+    and status in ('pending','leased','processing','confirmed')),1::bigint,
+  'latest stock enqueue reuses an equivalent active write');
+
+update listings set status='under_review'
+where organization_id=(select organization_id from sync_jobs where id=:'stale_id'::uuid)
+  and channel=(select channel from sync_jobs where id=:'stale_id'::uuid)
+  and account_id=(select account_id from sync_jobs where id=:'stale_id'::uuid)
+  and external_listing_id=(select external_listing_id from sync_jobs where id=:'stale_id'::uuid);
+insert into sync_jobs(id,organization_id,job_kind,channel,account_id,external_listing_id,external_variation_id,
+ variation_id,source_version,desired_quantity,payload,idempotency_key,status)
+select md5('under-review-stock')::uuid,organization_id,'stock_write',channel,account_id,external_listing_id,
+ external_variation_id,variation_id,source_version,desired_quantity,payload,'under-review-stock','pending'
+from sync_jobs where id=:'stale_id'::uuid;
+select is((select status from sync_jobs where id=md5('under-review-stock')::uuid),'superseded',
+  'stock writes wait without failing while a listing is under review');
+update listings set status='active'
+where organization_id=(select organization_id from sync_jobs where id=:'stale_id'::uuid)
+  and channel=(select channel from sync_jobs where id=:'stale_id'::uuid)
+  and account_id=(select account_id from sync_jobs where id=:'stale_id'::uuid)
+  and external_listing_id=(select external_listing_id from sync_jobs where id=:'stale_id'::uuid);
+
+insert into sync_jobs(id,organization_id,job_kind,channel,account_id,external_listing_id,external_variation_id,
+ variation_id,source_version,desired_quantity,payload,idempotency_key,status)
+select md5('redundant-confirmed')::uuid,organization_id,'stock_write',channel,account_id,external_listing_id,
+ external_variation_id,variation_id,source_version,desired_quantity,payload,'redundant-confirmed','pending'
+from sync_jobs where id=:'stale_id'::uuid;
+insert into sync_jobs(id,organization_id,job_kind,channel,account_id,external_listing_id,external_variation_id,
+ variation_id,source_version,desired_quantity,payload,idempotency_key,status)
+select md5('redundant-pending')::uuid,organization_id,'stock_write',channel,account_id,external_listing_id,
+ external_variation_id,variation_id,source_version,desired_quantity,payload,'redundant-pending','pending'
+from sync_jobs where id=:'stale_id'::uuid;
+update sync_jobs set status='confirmed',observed_quantity=desired_quantity where id=md5('redundant-confirmed')::uuid;
+select is((select status from sync_jobs where id=md5('redundant-pending')::uuid),'superseded',
+  'a confirmed stock write supersedes an identical pending compensation');
 
 insert into sync_conflicts(id,organization_id,job_id,channel,account_id,external_listing_id,external_variation_id,
  variation_id,source_version,central_quantity,external_quantity,status)

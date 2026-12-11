@@ -244,7 +244,11 @@ export function provider(account: Account, http: typeof fetch) {
             if(current?.quantity===q)return;
             if(attempt<4)await new Promise(resolve=>setTimeout(resolve,250*(2**attempt)));
           }
-          throw Error('stock_unverified');
+          const current=await item(id);
+          verify({},target.variation
+            ?current.variations?.find((variant:Variant)=>String(variant.id)===target.variation)?.available_quantity
+            :current.available_quantity,q);
+          return;
         }
         for (let attempt = 0; attempt < 2; attempt++) {
           const snapshot = await request(path), loc = location(snapshot.data);

@@ -3,7 +3,7 @@ create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
 \ir fixtures/inventory.psql
 
-select plan(15);
+select plan(16);
 select has_table('ml_private','stock_products','ordinary User Products are persisted separately from Full');
 select has_function('ml_private','save_stock_location',array['uuid','uuid','uuid','text','text','jsonb'],
   'trusted stock location mapping function exists');
@@ -83,6 +83,9 @@ select md5('ml-map-conflict')::uuid,organization_id,id,channel,account_id,extern
 update organization_members set business_role='manager' where organization_id=md5('inv-org')::uuid;
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
+select throws_ok($$select resolve_sync_conflict(md5('inv-org')::uuid,md5('ml-map-conflict')::uuid,'external',
+  (select source_version from sync_conflicts where id=md5('ml-map-conflict')::uuid))$$,
+  '22023',null,'Mercado Livre stock can never replace the central ERP stock');
 select resolve_sync_conflict(md5('inv-org')::uuid,md5('ml-map-conflict')::uuid,'central',
   (select source_version from sync_conflicts where id=md5('ml-map-conflict')::uuid));
 select is((select desired_quantity from sync_jobs where id=(select job_id from sync_conflicts

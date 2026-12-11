@@ -24,8 +24,8 @@ it('oferece navegação agrupada, preserva foco e informa permissões', async ()
   );
 
   expect(screen.getByRole('navigation', { name: 'Navegação principal' })).toBeTruthy();
-  expect(screen.getByLabelText('Gerenciador E-commerce').classList.contains('brand-lockup')).toBe(true);
-  expect(screen.getByText('Central de operações')).toBeTruthy();
+  expect(screen.getByRole('img', { name: 'AlgoD' })).toBeTruthy();
+  expect(screen.getByText('Gerenciador E-commerce')).toBeTruthy();
   expect(screen.getByRole('button', { name: /Painel/ }).getAttribute('aria-current')).toBe('page');
   expect(screen.getByRole('button', { name: /Integrações/ }).hasAttribute('disabled')).toBe(true);
   await userEvent.click(screen.getByRole('button', { name: /Estoque/ }));
@@ -105,14 +105,12 @@ it('desmonta a rota proibida imediatamente quando o papel da organização muda'
   expect(screen.getByRole('heading', { name: 'Painel seguro' })).toBeTruthy();
 });
 
-it('persiste tema e respeita preferência do sistema', async () => {
-  const matchMedia = vi.fn(() => ({ matches: true }) as MediaQueryList);
-  Object.defineProperty(window, 'matchMedia', { value: matchMedia, configurable: true });
+it('mantém o ERP permanentemente escuro e preserva o canal de atualização', async () => {
+  localStorage.setItem('app-theme', 'light');
   render(<AppShell route={route} onNavigate={vi.fn()} role="administrator" onSignOut={vi.fn()}><h1>Painel</h1></AppShell>);
-  expect(document.documentElement.dataset.theme).toBe('dark');
-  await userEvent.selectOptions(screen.getByLabelText('Tema'), 'light');
-  expect(localStorage.getItem('app-theme')).toBe('light');
-  expect(document.documentElement.dataset.theme).toBe('light');
+  expect(screen.queryByLabelText('Tema')).toBeNull();
+  expect(screen.getByRole('img', { name: 'AlgoD' })).toBeTruthy();
+  expect(screen.getByText('Gerenciador E-commerce')).toBeTruthy();
   await userEvent.selectOptions(screen.getByLabelText('Canal de atualização'), 'beta');
   expect(localStorage.getItem('update-channel')).toBe('beta');
 });

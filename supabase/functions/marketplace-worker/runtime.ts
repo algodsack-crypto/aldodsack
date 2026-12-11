@@ -14,11 +14,11 @@ import { claimReconciliationJob, dispatchInventoryOutbox, finishReconciliationJo
 import { dispatch, importOrderRange, safeInboxError } from './index.ts';
 import type { ListingCommand } from '../_shared/integrations/provider-contract.ts';
 import { processMercadoPago } from './mercado-pago-runtime.ts';
-import { classifySyncError, computeRetryDelay, executeConvergentWrite } from './sync-runtime.ts';
+import { classifySyncError, computeRetryDelay, decideReconciliationAction, executeConvergentWrite } from './sync-runtime.ts';
 import { processShopee, type ShopeeSettings } from './shopee-runtime.ts';
 import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
 import { authorizeWorker } from './worker-auth.ts';
-import { mappedMercadoLivreQuantity,resolveMercadoLivreStockTarget } from './ml-stock-target.ts';
+import { ensureMercadoLivreStockTarget,mappedMercadoLivreQuantity } from './ml-stock-target.ts';
 
 type MlRuntime={vault:Vault;settings:ReturnType<typeof config>};
 type ProviderResolvers={ml?:(org:string)=>Promise<MlRuntime>;shopee?:(org:string)=>Promise<{vault:Vault;settings:ShopeeSettings}>};
@@ -51,9 +51,9 @@ async function workReconciliation(db:Database,vault:Vault|null,settings:ReturnTy
         ?variants.find((item:{id:number})=>String(item.id)===job.external_variation_id)?.user_product_id
         :snapshot.user_product_id;
     const target=providerProduct
-      ?await resolveMercadoLivreStockTarget(db as never,job)
+      ?await ensureMercadoLivreStockTarget(db as never,job,String(providerProduct),()=>
+        api.warehouseLocations(job.external_listing_id,job.external_variation_id||undefined))
       :{variation:job.external_variation_id};
-    if(providerProduct&&target.product!==providerProduct)throw Error('invalid_location');
     if(job.job_kind==='reconcile'){
       const observed=providerProduct
         ?mappedMercadoLivreQuantity(
@@ -62,15 +62,9 @@ async function workReconciliation(db:Database,vault:Vault|null,settings:ReturnTy
           ?Number(variants.find((item:{id:number})=>String(item.id)===job.external_variation_id)?.available_quantity)
           :Number(snapshot.available_quantity);
       if(!Number.isSafeInteger(observed)||observed<0)throw Error('invalid_quantity');
-      const sourceTime=Date.parse(job.payload?.source_created_at??'');
-      const externalTime=Date.parse(snapshot.last_updated??'');
-      if(observed!==job.desired_quantity&&Number.isFinite(externalTime)&&Number.isFinite(sourceTime)&&externalTime>sourceTime){
-        await finishReconciliationJob(db as never,job.id,job.attempt,worker,{outcome:'conflict',code:'newer_external',
-          message:'O marketplace possui uma alteração externa mais recente.',providerVersion:snapshot.last_updated,
-          observedQuantity:observed});
-        return 'conflict';
-      }
-      if(observed===job.desired_quantity){
+      const action=decideReconciliationAction({desiredQuantity:job.desired_quantity,observedQuantity:observed,
+        sourceUpdatedAt:job.payload?.source_created_at,externalUpdatedAt:snapshot.last_updated});
+      if(action==='confirmed'){
         await finishReconciliationJob(db as never,job.id,job.attempt,worker,{outcome:'confirmed',
           providerVersion:snapshot.last_updated,observedQuantity:observed});
         return 'done';

@@ -206,6 +206,17 @@ test('selling address stock tolerates delayed User Product propagation', async (
   assert.equal(calls.filter(([path]) => path === '/user-products/MLBU1/stock').length, 2);
 });
 
+test('selling address stock verifies the listing when User Product propagation remains stale', async () => {
+  const listing = { ...item, user_product_id: 'MLBU1', tags: ['user_product_listing'] };
+  const stale = [{ locations: [{ type: 'selling_address', quantity: 84 }] }];
+  const { api, calls } = await fixture([
+    [listing], [{}], stale, stale, stale, stale, stale,
+    [{ ...listing, available_quantity: 208 }],
+  ]);
+  await api.stock('MLB1', { product: 'MLBU1', store: 'selling_address', node: 'default' }, async () => 208);
+  assert.equal(calls.at(-1)[0], '/items/MLB1');
+});
+
 test('normalizes order payments, refunds, shipment and return without crossing seller accounts', async () => {
   const order = JSON.parse(await readFile(new URL('./fixtures/mercado-livre-order.json', import.meta.url)));
   const shipment = { id: 7001, sender_id: 7, status: 'delivered', substatus: 'delivered',

@@ -16,7 +16,7 @@ const statusLabels:Record<string,string>={pending:'Aguardando processamento',lea
   superseded:'Substituída por versão mais recente'};
 
 export function SyncDashboard({jobs,conflicts,health=[],role,onRetry,onResolve}:{jobs:SyncJob[];conflicts:SyncConflict[];
-  health?:Health[];role:BusinessRole;onRetry?:(id:string)=>void;onResolve?:(id:string,resolution:'central'|'external',version:number)=>void}){
+  health?:Health[];role:BusinessRole;onRetry?:(id:string)=>void;onResolve?:(id:string,resolution:'central',version:number)=>void}){
   return <section><h1>Sincronização dos marketplaces</h1>
     <div className="summary-grid">{health.map(item=><article key={`${item.channel}-${item.account_name}`}><h2>{item.account_name}</h2>
       <p>{item.channel} · {item.connection_status}</p><p>Pendentes: {item.pending} · Processando: {item.processing}</p>
@@ -30,7 +30,6 @@ export function SyncDashboard({jobs,conflicts,health=[],role,onRetry,onResolve}:
     <h2>Conflitos</h2>{conflicts.length?conflicts.map(conflict=><article key={conflict.id}><h3>{conflict.channel} · {conflict.account_name??'Conta'}</h3>
       <p>Estoque central: {conflict.central_quantity}</p><p>Estoque no marketplace: {conflict.external_quantity}</p>
       <button disabled={!canPerform(role,'sync','resolve')} onClick={()=>onResolve?.(conflict.id,'central',conflict.source_version)}>Manter estoque central</button>
-      <button disabled={!canPerform(role,'sync','resolve')} onClick={()=>onResolve?.(conflict.id,'external',conflict.source_version)}>Aceitar estoque externo</button>
     </article>):<p>Nenhum conflito aberto.</p>}</section>;
 }
 
@@ -55,7 +54,7 @@ function Workspace({organizationId}:{organizationId:string}){
   useEffect(()=>{void load()},[organizationId]);
   async function retry(id:string){const {error}=await supabase!.rpc('retry_sync_job',{org_id:organizationId,job_id:id});
     setMessage(error?'Não foi possível tentar novamente.':'Tarefa liberada para nova tentativa.');if(!error)await load()}
-  async function resolve(id:string,resolution:'central'|'external',version:number){const {error}=await supabase!.rpc('resolve_sync_conflict',
+  async function resolve(id:string,resolution:'central',version:number){const {error}=await supabase!.rpc('resolve_sync_conflict',
     {org_id:organizationId,conflict_id:id,resolution,expected_source_version:version});
     setMessage(error?'Não foi possível resolver o conflito.':'Conflito resolvido e auditado.');if(!error)await load()}
   return <>{message&&<p role="status">{message}</p>}<SyncDashboard jobs={jobs} conflicts={conflicts} health={health} role={role}
