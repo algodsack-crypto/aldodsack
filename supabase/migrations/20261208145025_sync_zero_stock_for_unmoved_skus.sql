@@ -1,3 +1,4 @@
+-- Canonical production migration version.
 -- Schedule linked SKUs even before their first inventory movement, using zero as the authoritative balance.
 
 CREATE OR REPLACE FUNCTION public.schedule_sync_reconciliation("limit" integer DEFAULT 100)

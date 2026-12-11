@@ -1,3 +1,4 @@
+-- Canonical production migration version.
 create or replace function sync_private.scope_inbox_job()
 returns trigger
 language plpgsql
