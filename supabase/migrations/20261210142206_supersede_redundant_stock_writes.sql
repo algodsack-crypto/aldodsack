@@ -1,3 +1,4 @@
+-- Canonical production migration version.
 create or replace function sync_private.supersede_redundant_stock_writes()
 returns trigger language plpgsql set search_path='' as $$
 begin

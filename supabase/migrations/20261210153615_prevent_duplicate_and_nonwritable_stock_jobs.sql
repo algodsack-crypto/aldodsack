@@ -1,3 +1,4 @@
+-- Canonical production migration version.
 create or replace function sync_private.enqueue_latest_stock_write(
   source_job public.sync_jobs,
   generation integer,

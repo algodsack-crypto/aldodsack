@@ -1,3 +1,4 @@
+-- Canonical production migration version.
 create or replace function public.resolve_sync_conflict(org_id uuid,conflict_id uuid,resolution text,
   expected_source_version bigint)
 returns void language plpgsql security definer set search_path='' as $$

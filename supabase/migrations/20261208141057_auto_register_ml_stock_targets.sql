@@ -1,3 +1,4 @@
+-- Canonical production migration version.
 -- Restore scheduling for every linked Mercado Livre listing and let the worker
 -- discover/persist MLBU stock targets on first use.
 

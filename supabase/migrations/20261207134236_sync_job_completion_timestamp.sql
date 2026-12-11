@@ -1,3 +1,4 @@
+-- Canonical production migration version.
 create or replace function public.finish_sync_job(job uuid, generation integer, worker text, outcome text)
 returns boolean
 language plpgsql
