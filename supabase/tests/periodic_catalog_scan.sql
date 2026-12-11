@@ -27,13 +27,22 @@ select is((select count(*) from sync_jobs j join webhook_inbox i on i.id=j.event
 select is(schedule_marketplace_catalog_scans(15,10),0::bigint,'same interval does not queue a duplicate');
 
 reset role;
-update sync_jobs set status='done' wher event_id in (
-  select id from webhook_inbox€Ъ\™H]™[ќЪЩ^NЋљњЫЫ‹OЏЊIШШ][ЩЙИ[™]™[ќЪЩ^NЋљњЫЫ‹OЏЊOIЬШЪY[Y	КNВњЩ]ШШ[›ЫHЩ\ќљXЩWЬ›ЫNВњЩ[XЭ\КШЪY[WЫX\љЩ]XЩWШШ][ЩЧЬШШ[њКMKL
-KЋљYЪ[ќ	Ь™XЩ[ќЫЫ\]YШШ[€™\ЬXЭИЫЫЫЭЫ‰КNВњ™\Щ]›ЫNВќ\]HЩXљЫЪЧЪ[›ЮЩ]™XЩZ]™YШ]XЫШЪЧЭ[Y\Э[\
+update sync_jobs set status='done' where event_id in (
+  select id from webhook_inbox
+  where event_key::jsonb->>0='catalog' and event_key::jsonb->>1='scheduled');
+set local role service_role;
+select is(schedule_marketplace_catalog_scans(15,10),0::bigint,'recent completed scan respects cooldown');
+reset role;
+update webhook_inbox set received_at=clock_timestamp()-interval '16 minutes'
+  where event_key::jsonb->>0='catalog' and event_key::jsonb->>1='scheduled';
+set local role service_role;
+select is(schedule_marketplace_catalog_scans(15,10),1::bigint,'expired cooldown queues the next scan');
 
-KZ[ќ\ќ[	МM€Z[ќ]\ЙВ€Ъ\™H]™[ќЪЩ^NЋљњЫЫ‹OЏЊIШШ][ЩЙИ[™]™[ќЪЩ^NЋљњЫЫ‹OЏЊOIЬШЪY[Y	ОВњЩ]ШШ[›ЫHЩ\ќљXЩWЬ›ЫNВњЩ[XЭ\КШЪY[WЫX\љЩ]XЩWШШ][ЩЧЬШШ[њКMKL
-KNЋљYЪ[ќ	Щ^\™YЫЫЫЭЫ€]Y]Y\ИH™^ШШ[‰КNВ‚њ™\Щ]›ЫNВњЩ]ШШ[›ЫH]][ќXШ]YВњЩ[XЭЩ]ШЫЫ™љYК	Ь™\]Y\ЭљќЭЫZ[KњЭX‰ЛYJ	Ъ[ќ‹]\Щ\‰КNЋќ^ќYJNВњЩ[XЭ›ЭЬЧЫЪК	ЬЩ[XЭШЪY[WЫX\љЩ]XЩWШШ][ЩЧЬШШ[њКMKL
-IЛ	НЌLIЛќ[€	Щ\ЪЭЬ\Щ\њИШ[››ЭШЪY[H›ЭљY\€ШШ[њЙКNВ‚њЩ[XЭ
-€њ›ЫHљ[љ\Ъ
+reset role;
+set local role authenticated;
+select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
+select throws_ok('select schedule_marketplace_catalog_scans(15,10)','42501',null,
+  'desktop users cannot schedule provider scans');
 
-NВњ›ЫXЪОВ
+select * from finish();
+rollback;
