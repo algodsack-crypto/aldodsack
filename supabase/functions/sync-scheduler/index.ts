@@ -12,9 +12,12 @@ async function rpc(url:string,key:string,name:string,body:Record<string,unknown>
 
 export async function runSchedule(env:{url:string;serviceKey:string;workerKey?:string},http:typeof fetch=fetch){
     await rpc(env.url,env.serviceKey,'dispatch_inventory_outbox',{worker_id:`scheduler-${crypto.randomUUID()}`,limit:100},http);
+    const catalogScans=await rpc(env.url,env.serviceKey,'schedule_marketplace_catalog_scans',{
+      minimum_age_minutes:15,limit:10,
+    },http);
     const reconciliation=await rpc(env.url,env.serviceKey,'schedule_sync_reconciliation',{limit:100},http);
     await rpc(env.url,env.serviceKey,'purge_sync_history',{limit:1000},http);
-    if(!env.workerKey)return {reconciliation,processed:0,providerWorkerConfigured:false};
+    if(!env.workerKey)return {catalogScans,reconciliation,processed:0,providerWorkerConfigured:false};
     let processed=0;
     for(;processed<50;processed++){
       const response=await http(`${env.url}/functions/v1/marketplace-worker`,{method:'POST',
@@ -23,7 +26,7 @@ export async function runSchedule(env:{url:string;serviceKey:string;workerKey?:s
       const result=await response.json() as {status?:string};
       if(result.status==='idle')break;
     }
-    return {reconciliation,processed};
+    return {catalogScans,reconciliation,processed};
 }
 
 export async function installSchedule(env:{url:string;serviceKey:string;schedulerKey:string},http:typeof fetch=fetch){
