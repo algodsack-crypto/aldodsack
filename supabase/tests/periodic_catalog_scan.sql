@@ -33,7 +33,9 @@ update sync_jobs set status='done' where event_id in (
 set local role service_role;
 select is(schedule_marketplace_catalog_scans(15,10),0::bigint,'recent completed scan respects cooldown');
 reset role;
-update webhook_inbox set received_at=clock_timestamp()-interval '16 minutes'
+update webhook_inbox set
+  received_at=clock_timestamp()-interval '16 minutes',
+  event_key=jsonb_build_array('catalog','scheduled',0)::text
   where event_key::jsonb->>0='catalog' and event_key::jsonb->>1='scheduled';
 set local role service_role;
 select is(schedule_marketplace_catalog_scans(15,10),1::bigint,'expired cooldown queues the next scan');
