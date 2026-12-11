@@ -183,3 +183,28 @@ begin
     external_listing_id=null,external_variation_id=null where singleton;end if;
   return inserted;
 end $$;
+
+create or replace function sync_private.job_stock_quantity(job public.sync_jobs)
+returns integer language plpgsql stable set search_path='' as $$
+declare quantity integer;
+begin
+  if job.channel='ML' then
+    select coalesce(balance.available,0) into quantity
+    from ml_private.stock_products product
+    join ml_private.locations location on(location.org,location.account,location.store,location.node)=
+      (product.org,product.account,product.store,product.node)
+    left join public.stock_balances balance on(balance.organization_id,balance.variation_id,balance.warehouse_id)=
+      (product.org,job.variation_id,location.warehouse)
+    where(product.org,product.account,product.external_listing_id,product.external_variation_id)=
+      (job.organization_id,job.account_id,job.external_listing_id,job.external_variation_id);
+    if quantity is not null then return quantity;end if;
+    if exists(select from ml_private.locations location
+      where(location.org,location.account)=(job.organization_id,job.account_id)) then
+      raise exception 'Depósito não mapeado' using errcode='22023';
+    end if;
+  end if;
+  select coalesce(sum(balance.available),0)::integer into quantity
+  from public.stock_balances balance
+  where(balance.organization_id,balance.variation_id)=(job.organization_id,job.variation_id);
+  return quantity;
+end $$;
