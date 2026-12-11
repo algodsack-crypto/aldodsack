@@ -2,6 +2,7 @@ begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
 \ir fixtures/inventory.psql
+update organization_members set business_role='manager' where organization_id=md5('inv-org')::uuid;
 
 select plan(16);
 select has_table('ml_private','stock_products','ordinary User Products are persisted separately from Full');
@@ -80,7 +81,6 @@ insert into sync_conflicts(id,organization_id,job_id,channel,account_id,external
   variation_id,source_version,central_quantity,external_quantity,status)
 select md5('ml-map-conflict')::uuid,organization_id,id,channel,account_id,external_listing_id,external_variation_id,
   variation_id,source_version,desired_quantity,190,'open' from sync_jobs where account_id=md5('ml-map')::uuid limit 1;
-update organization_members set business_role='manager' where organization_id=md5('inv-org')::uuid;
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 select throws_ok($$select resolve_sync_conflict(md5('inv-org')::uuid,md5('ml-map-conflict')::uuid,'external',
