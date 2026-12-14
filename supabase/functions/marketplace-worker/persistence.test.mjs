@@ -70,7 +70,7 @@ test('an order without enough ERP stock is retained for review without blocking 
   if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];
   if(text.includes('stock_balances'))return[{available:0}];return[]};sql.json=value=>value;
  const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
- await writer.order({id:'O-SHORT',status:'paid',providerStatus:'paid',reviewRequired:false,updatedAt:'2026-12-14T14:00:00Z',
+ await writer.order({id:'O-SHORT',status:'pending',providerStatus:'pending',reviewRequired:false,updatedAt:'2026-12-14T14:00:00Z',
   currency:'BRL',payments:[],refunds:[],shipment:null,
   lines:[{listingId:'MLB1',variationId:'',quantity:2,unitPriceMinor:2500}]});
  const reviews=calls.filter(call=>call.text.includes('record_marketplace_review')).map(call=>call.values.at(-1));

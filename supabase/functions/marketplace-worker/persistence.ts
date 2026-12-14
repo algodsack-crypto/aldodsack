@@ -83,7 +83,9 @@ export function imports(sql: Sql, a: Scope) {
         sku:line.sku,title:line.sku,unit_price_minor:line.unitPriceMinor,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,
         total_minor:line.unitPriceMinor*line.quantity}));
       const canonical=order.status==='processing'?'confirmed':order.status;
-      if(['confirmed','paid','shipped','delivered'].includes(canonical))for(const item of items){
+      const[stored]=await sql`select status::text status from orders where organization_id=${a.org} and channel=${a.channel}
+        and external_order_id=${order.id}`;
+      if(!stored)for(const item of items){
         const[balance]=await sql`select available from stock_balances where organization_id=${a.org}
           and variation_id=${item.variation_id} and warehouse_id=${item.warehouse_id} for update`;
         if(Number(balance?.available??0)<item.quantity){
@@ -92,8 +94,7 @@ export function imports(sql: Sql, a: Scope) {
         }
       }
       await sql`select set_config('request.jwt.claim.sub',${a.actor},true)`;
-      const[stored]=await sql`select status::text status from orders where organization_id=${a.org} and channel=${a.channel}
-        and external_order_id=${order.id}`;const progression=['pending','confirmed','paid','shipped','delivered'];
+      const progression=['pending','confirmed','paid','shipped','delivered'];
       let path:string[];if(canonical==='cancelled')path=stored?[canonical]:['pending',canonical];else{const target=progression.indexOf(canonical);
         const current=stored?progression.indexOf(String(stored.status)):-1;if(target<0||stored&&current<0||current>target){
           await review('order',order.id,order.providerStatus??order.status,updated,order);return}
