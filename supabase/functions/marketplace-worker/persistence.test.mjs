@@ -51,6 +51,19 @@ test('review-required order, shipment and return create review records without f
  assert.equal(calls.some(call=>call.text.includes('record_return_event')),false);
 });
 
+test('an unmapped order is retained for review without blocking later inbox work',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ await writer.order({id:'O-UNMAPPED',status:'paid',providerStatus:'paid',reviewRequired:false,
+  updatedAt:'2026-12-14T13:00:00Z',currency:'BRL',payments:[],refunds:[],shipment:null,
+  lines:[{listingId:'MLB-NOT-LINKED',variationId:'',quantity:1,unitPriceMinor:2500}]});
+ const reviews=calls.filter(call=>call.text.includes('record_marketplace_review')).map(call=>call.values.at(-1));
+ assert.equal(reviews.length,1);assert.equal(reviews[0].provider_status,'unmapped_line');
+ assert.equal(reviews[0].payload.providerStatus,'paid');
+ assert.equal(calls.some(call=>call.text.includes('ingest_order_snapshot')),false);
+});
+
 test('missing, null and blank ML statuses only emit explicit review records',async()=>{
  const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{calls.push({text:strings.join('?'),values});return[]};sql.json=value=>value;
  const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
