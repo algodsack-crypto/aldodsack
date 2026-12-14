@@ -68,11 +68,13 @@ export function imports(sql: Sql, a: Scope) {
       if (!a.warehouse) throw Error('unmapped_warehouse');
       const lines = new Map<string,{quantity:number;unitPriceMinor:number;sku:string}>();
       for (const line of order.lines) {
+        if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) throw Error('invalid_order');
         const [mapped] =
           await sql`select variation_id from listing_mappings where organization_id=${a.org} and channel=${a.channel}
           and account_id=${a.account} and external_listing_id=${line.listingId} and external_variation_id=${line.variationId}`;
-        if (!mapped || !Number.isSafeInteger(line.quantity) || line.quantity < 1) {
-          throw Error('unmapped_line');
+        if (!mapped) {
+          await review('order',order.id,'unmapped_line',updated,{...order,reviewReason:'unmapped_line'});
+          return;
         }
         const prior=lines.get(mapped.variation_id);lines.set(mapped.variation_id,{quantity:(prior?.quantity??0)+line.quantity,
           unitPriceMinor:prior?.unitPriceMinor??line.unitPriceMinor??0,sku:prior?.sku??line.listingId});
