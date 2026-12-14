@@ -1,5 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+
+test('Mercado Livre inbox is claimed before stock reconciliation', async () => {
+  const source = await readFile(new URL('./runtime.ts', import.meta.url), 'utf8');
+  const inboxClaim = source.indexOf("ml_private.claim_jobs(${worker},1,'ML')");
+  const reconciliationClaim = source.indexOf('workReconciliation(db,vault,settings,http,worker');
+  assert.notEqual(inboxClaim, -1);
+  assert.notEqual(reconciliationClaim, -1);
+  assert.ok(inboxClaim < reconciliationClaim,
+    'pedidos do Mercado Livre devem ser processados antes da reconciliação de estoque');
+});
 
 test('Mercado Livre reconciliation resolves only a persisted ordinary User Product location',async()=>{
   const{resolveMercadoLivreStockTarget}=await import('./ml-stock-target.ts');let values;

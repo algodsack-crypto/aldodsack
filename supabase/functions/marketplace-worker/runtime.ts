@@ -149,14 +149,16 @@ export async function work(
   }
   if(shopee||resolvers?.shopee){const outcome=await processShopee(db,shopee?.vault??null,shopee?.settings??null,http,worker,resolvers?.shopee);
     if(outcome!=='idle')return outcome}
-  const reconciliation=await workReconciliation(db,vault,settings,http,worker,resolvers?.ml);
-  if(reconciliation!=='idle')return reconciliation;
-  if (mercadoPago) {
-    const outcome = await processMercadoPago(db, mercadoPago.vault, mercadoPago.config, http);
-    if (outcome !== 'idle') return outcome;
-  }
   const [job] = await db`select * from ml_private.claim_jobs(${worker},1,'ML')`;
-  if (!job) return 'idle';
+  if (!job) {
+    const reconciliation=await workReconciliation(db,vault,settings,http,worker,resolvers?.ml);
+    if(reconciliation!=='idle')return reconciliation;
+    if (mercadoPago) {
+      const outcome = await processMercadoPago(db, mercadoPago.vault, mercadoPago.config, http);
+      if (outcome !== 'idle') return outcome;
+    }
+    return 'idle';
+  }
   try {
     const [event] =
       await db`select organization_id org,account_id account,event_key from webhook_inbox where id=${job.event_id} and channel='ML'`;
