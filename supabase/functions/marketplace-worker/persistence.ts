@@ -85,7 +85,7 @@ export function imports(sql: Sql, a: Scope) {
       const canonical=order.status==='processing'?'confirmed':order.status;
       if(['confirmed','paid','shipped','delivered'].includes(canonical))for(const item of items){
         const[balance]=await sql`select available from stock_balances where organization_id=${a.org}
-          and variation_id=${item.variation_id} and warehouse_id=${item.warehouse_id}`;
+          and variation_id=${item.variation_id} and warehouse_id=${item.warehouse_id} for update`;
         if(Number(balance?.available??0)<item.quantity){
           await review('order',order.id,'insufficient_stock',updated,{...order,reviewReason:'insufficient_stock'});
           return;

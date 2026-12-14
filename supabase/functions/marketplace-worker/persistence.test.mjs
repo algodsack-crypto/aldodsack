@@ -75,6 +75,7 @@ test('an order without enough ERP stock is retained for review without blocking 
   lines:[{listingId:'MLB1',variationId:'',quantity:2,unitPriceMinor:2500}]});
  const reviews=calls.filter(call=>call.text.includes('record_marketplace_review')).map(call=>call.values.at(-1));
  assert.equal(reviews.length,1);assert.equal(reviews[0].provider_status,'insufficient_stock');
+ assert.equal(calls.some(call=>call.text.includes('stock_balances')&&call.text.includes('for update')),true);
  assert.equal(calls.some(call=>call.text.includes('ingest_order_snapshot')),false);
 });
 
