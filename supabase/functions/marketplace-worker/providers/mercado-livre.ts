@@ -80,6 +80,32 @@ export function provider(account: Account, http: typeof fetch) {
       providerProductId:value.user_product_id==null?null:String(value.user_product_id),tags:Array.isArray(value.tags)?value.tags.map(String):[],
       variations:variants.map(variant=>({id:String(variant.id),sku:variant.seller_custom_field??null,
         providerProductId:variant.user_product_id??null}))}}
+  function normalizedOrder(data:Record<string,any>,expectedId?:string){
+    const id=String(data.id??'');
+    if(!/^[1-9]\d*$/.test(id)||expectedId&&id!==expectedId||String(data.seller?.id)!==account.seller)throw Error('ownership');
+    if(!Array.isArray(data.order_items))throw Error('invalid_order');
+    const paymentStatuses:Record<string,NormalizedOrder['payments'][number]['status']>={approved:'captured',pending:'pending',
+      in_process:'authorized',authorized:'authorized',cancelled:'cancelled',rejected:'failed',refunded:'refunded'};
+    const payments:NormalizedOrder['payments']=(Array.isArray(data.payments)?data.payments:[]).map((payment:Record<string,unknown>)=>({
+      id:String(payment.id),status:paymentStatuses[String(payment.status??'pending')]??'failed',
+      amountMinor:integerMinor(payment.transaction_amount),currency:String(data.currency_id??'BRL'),
+      occurredAt:typeof payment.date_approved==='string'?payment.date_approved:data.last_updated??null,
+    }));
+    const refunds=(Array.isArray(data.payments)?data.payments:[]).flatMap((payment:Record<string,unknown>)=>{
+      const amountMinor=integerMinor(payment.transaction_amount_refunded??0);
+      return amountMinor>0?[{id:String(payment.id)+':refund',paymentId:String(payment.id),amountMinor,
+        currency:String(data.currency_id??'BRL'),occurredAt:data.last_updated??null}]:[]});
+    const statuses:Record<string,OrderStatus>={payment_required:'pending',payment_in_process:'processing',confirmed:'processing',
+      paid:'paid',cancelled:'cancelled'},providerStatus=String(data.status??''),status=statuses[providerStatus]??'review_required';
+    return{id,status,updatedAt:data.last_updated??null,currency:String(data.currency_id??'BRL'),updated:data.last_updated,
+      pack:data.pack_id,payments,refunds,providerStatus,reviewRequired:status==='review_required',shipment:null,
+      shipmentId:data.shipping?.id==null?null:String(data.shipping.id),lines:data.order_items.map((
+        line:{item:{id:string;variation_id:number|null};quantity:number},
+      )=>({listing:line.item.id,listingId:line.item.id,variation:String(line.item.variation_id??''),
+        variationId:String(line.item.variation_id??''),quantity:line.quantity}))} satisfies NormalizedOrder&{updated:string;
+          pack:unknown;shipmentId:string|null;lines:Array<{listing:string;variation:string;listingId:string;
+            variationId:string;quantity:number}>};
+  }
   const api = {
     item,
     async listing(id: string) {
@@ -141,40 +167,7 @@ export function provider(account: Account, http: typeof fetch) {
       requireCapability(capabilityState, 'orders.read');
       if (!/^[1-9]\d*$/.test(id)) throw Error('invalid_order');
       const { data } = await request('/orders/' + id);
-      if (String(data.id) !== id || String(data.seller?.id) !== account.seller) throw Error('ownership');
-      const paymentStatuses:Record<string,NormalizedOrder['payments'][number]['status']>={approved:'captured',pending:'pending',
-        in_process:'authorized',authorized:'authorized',cancelled:'cancelled',rejected:'failed',refunded:'refunded'};
-      const payments:NormalizedOrder['payments']=(Array.isArray(data.payments)?data.payments:[]).map((payment:Record<string,unknown>)=>({
-        id: String(payment.id),
-        status:paymentStatuses[String(payment.status??'pending')]??'failed',
-        amountMinor: integerMinor(payment.transaction_amount), currency: String(data.currency_id ?? 'BRL'),
-        occurredAt: typeof payment.date_approved === 'string' ? payment.date_approved : data.last_updated ?? null,
-      }));
-      const refunds = (Array.isArray(data.payments) ? data.payments : []).flatMap((payment: Record<string, unknown>) => {
-        const amountMinor = integerMinor(payment.transaction_amount_refunded ?? 0);
-        return amountMinor > 0 ? [{ id: String(payment.id) + ':refund', paymentId: String(payment.id), amountMinor,
-          currency: String(data.currency_id ?? 'BRL'), occurredAt: data.last_updated ?? null }] : [];
-      });
-      const statuses:Record<string,OrderStatus>={payment_required:'pending',payment_in_process:'processing',confirmed:'processing',
-        paid:'paid',cancelled:'cancelled'};const providerStatus=String(data.status??'');const status=statuses[providerStatus]??'review_required';
-      return {
-        id,
-        status,
-        updatedAt:data.last_updated??null,currency:String(data.currency_id??'BRL'),
-        updated: data.last_updated,
-        pack: data.pack_id,
-        payments,refunds,providerStatus,reviewRequired:status==='review_required',
-        shipment:null,
-        shipmentId: data.shipping?.id == null ? null : String(data.shipping.id),
-        lines: data.order_items.map((
-          line: { item: { id: string; variation_id: number | null }; quantity: number },
-        ) => ({
-          listing: line.item.id,listingId:line.item.id,
-          variation: String(line.item.variation_id ?? ''),variationId:String(line.item.variation_id??''),
-          quantity: line.quantity,
-        })),
-      } satisfies NormalizedOrder & {updated:string;pack:unknown;shipmentId:string|null;
-        lines:Array<{listing:string;variation:string;listingId:string;variationId:string;quantity:number}>};
+      return normalizedOrder(data,id);
     },
     async shipment(id: string) {
       requireCapability(capabilityState, 'shipping.read');
@@ -346,8 +339,7 @@ export function provider(account: Account, http: typeof fetch) {
       const {data}=await request('/orders/search?'+params);
       if(!Array.isArray(data.results)||!data.paging||!Number.isSafeInteger(data.paging.total)||
         !Number.isSafeInteger(data.paging.offset)||!Number.isSafeInteger(data.paging.limit))throw Error('invalid_order');
-      const items=[];for(const result of data.results){const id=String(result?.id??'');if(!/^[1-9]\d*$/.test(id))throw Error('invalid_order');
-        items.push(await api.order(id))}
+      const items=data.results.map((result:Record<string,any>)=>normalizedOrder(result));
       const next=data.paging.offset+data.paging.limit;
       return{items,cursor:next<data.paging.total&&items.length?String(next):null};
     },
