@@ -3,7 +3,7 @@ create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
 \ir fixtures/inventory.psql
 
-select plan(31);
+select plan(32);
 select has_table('public','sync_conflicts','sync conflicts exist');
 select has_table('public','sync_job_attempts','sync attempt history exists');
 select has_function('public','dispatch_inventory_outbox',array['text','integer'],'transactional outbox dispatcher exists');
@@ -61,6 +61,8 @@ update organization_members set business_role='operator';
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 select lives_ok(format('select retry_sync_job(%L,%L)',md5('inv-org')::uuid,(select id from retry_job)),'operator can retry ordinary job');
+select is((select attempt from sync_jobs where id=(select id from retry_job)),1,
+  'manual retry preserves the durable attempt generation');
 select throws_ok(format('select retry_sync_job(%L,%L)',md5('other-org')::uuid,(select id from retry_job)),'42501',null,'cross-tenant retry is denied');
 
 reset role;
