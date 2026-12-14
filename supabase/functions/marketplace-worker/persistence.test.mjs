@@ -17,7 +17,8 @@ test('shipment and rejected return establish actor context and persist only allo
 
 test('Shopee pending order imports through the Task4 pending state',async()=>{
  const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
-  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];return[]};sql.json=value=>value;
+  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];
+  if(text.includes('stock_balances'))return[{available:5}];return[]};sql.json=value=>value;
  const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'Shopee',providerLabel:'Shopee'});
  await writer.order({id:'S1',status:'pending',updatedAt:'2026-11-29T00:00:00Z',currency:'BRL',payments:[],refunds:[],shipment:null,
   lines:[{listingId:'1',variationId:'2',quantity:1,unitPriceMinor:1250}]});
@@ -28,7 +29,7 @@ test('Shopee pending order imports through the Task4 pending state',async()=>{
 test('later order snapshot advances from stored Task4 state without replaying pending',async()=>{
  const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
   if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('from orders where'))return[{status:'paid'}];
-  if(text.includes('listing_mappings'))return[{variation_id:'variation'}];return[]};sql.json=value=>value;
+  if(text.includes('listing_mappings'))return[{variation_id:'variation'}];if(text.includes('stock_balances'))return[{available:5}];return[]};sql.json=value=>value;
  const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'Shopee',providerLabel:'Shopee'});
  await writer.order({id:'S2',status:'shipped',updatedAt:'2026-11-29T01:00:00Z',currency:'BRL',payments:[],refunds:[],shipment:null,
   lines:[{listingId:'1',variationId:'2',quantity:1,unitPriceMinor:1250}]});
@@ -62,6 +63,33 @@ test('an unmapped order is retained for review without blocking later inbox work
  assert.equal(reviews.length,1);assert.equal(reviews[0].provider_status,'unmapped_line');
  assert.equal(reviews[0].payload.providerStatus,'paid');
  assert.equal(calls.some(call=>call.text.includes('ingest_order_snapshot')),false);
+});
+
+test('an order without enough ERP stock is retained for review without blocking the inbox',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];
+  if(text.includes('stock_balances'))return[{available:0}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ await writer.order({id:'O-SHORT',status:'paid',providerStatus:'paid',reviewRequired:false,updatedAt:'2026-12-14T14:00:00Z',
+  currency:'BRL',payments:[],refunds:[],shipment:null,
+  lines:[{listingId:'MLB1',variationId:'',quantity:2,unitPriceMinor:2500}]});
+ const reviews=calls.filter(call=>call.text.includes('record_marketplace_review')).map(call=>call.values.at(-1));
+ assert.equal(reviews.length,1);assert.equal(reviews[0].provider_status,'insufficient_stock');
+ assert.equal(calls.some(call=>call.text.includes('ingest_order_snapshot')),false);
+});
+
+test('payment event keys are versioned by the authoritative order update',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];
+  if(text.includes('stock_balances'))return[{available:5}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ await writer.order({id:'O-PAY',status:'paid',providerStatus:'paid',reviewRequired:false,updatedAt:'2026-12-14T14:00:00Z',
+  currency:'BRL',refunds:[],shipment:null,lines:[{listingId:'MLB1',variationId:'',quantity:1,unitPriceMinor:2500}],
+  payments:[{id:'P1',status:'captured',amountMinor:2500,currency:'BRL',occurredAt:'2026-12-14T13:59:00Z'}]});
+ const payments=calls.filter(call=>call.text.includes('record_payment_event')).map(call=>call.values.at(-1));
+ assert.deepEqual(payments.map(value=>value.event_id),[
+  'ML:P1:pending:2026-12-14T14:00:00Z','ML:P1:captured:2026-12-14T14:00:00Z',
+ ]);
 });
 
 test('missing, null and blank ML statuses only emit explicit review records',async()=>{
