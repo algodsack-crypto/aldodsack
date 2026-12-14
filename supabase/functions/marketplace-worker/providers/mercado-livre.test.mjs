@@ -273,7 +273,9 @@ test('order search scans the seller period and returns an offset cursor', async 
     async url => {
       calls.push(String(url));
       if (String(url).includes('/orders/search?')) return Response.json({
-        results: [{ id: 11 }, { id: 12 }], paging: { offset: 0, limit: 2, total: 3 },
+        results: [11,12].map(id=>({id,seller:{id:7},status:'paid',currency_id:'BRL',
+          last_updated:'2026-12-07T12:00:00Z',payments:[],order_items:[]})),
+        paging: { offset: 0, limit: 2, total: 3 },
       });
       const id = String(url).split('/').at(-1);
       return Response.json({ id: Number(id), seller: { id: 7 }, status: 'paid', currency_id: 'BRL',
@@ -282,6 +284,7 @@ test('order search scans the seller period and returns an offset cursor', async 
   const page = await api.orders({ timeFrom: 1796612400000, timeTo: 1796698800000 });
   assert.deepEqual(page.items.map(item => item.id), ['11', '12']);
   assert.equal(page.cursor, '2');
+  assert.equal(calls.length,1,'a busca não deve refazer uma chamada HTTP por pedido');
   const search = new URL(calls[0]);
   assert.equal(search.searchParams.get('seller'), '7');
   assert.equal(search.searchParams.get('order.date_created.from'), '2026-12-07T03:00:00.000Z');
