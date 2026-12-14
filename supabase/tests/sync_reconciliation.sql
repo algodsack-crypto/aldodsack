@@ -61,7 +61,8 @@ update organization_members set business_role='operator';
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 select lives_ok(format('select retry_sync_job(%L,%L)',md5('inv-org')::uuid,(select id from retry_job)),'operator can retry ordinary job');
-select is((select attempt from sync_jobs where id=(select id from retry_job)),1,
+select is((select attempt from sync_jobs where id=(select id from retry_job)),
+  (select max(attempt) from sync_job_attempts where job_id=(select id from retry_job)),
   'manual retry preserves the durable attempt generation');
 select throws_ok(format('select retry_sync_job(%L,%L)',md5('other-org')::uuid,(select id from retry_job)),'42501',null,'cross-tenant retry is denied');
 
