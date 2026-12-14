@@ -82,8 +82,16 @@ export function imports(sql: Sql, a: Scope) {
       const items=Array.from(lines,([variation_id,line])=>({variation_id,warehouse_id:a.warehouse,quantity:line.quantity,
         sku:line.sku,title:line.sku,unit_price_minor:line.unitPriceMinor,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,
         total_minor:line.unitPriceMinor*line.quantity}));
-      await sql`select set_config('request.jwt.claim.sub',${a.actor},true)`;
       const canonical=order.status==='processing'?'confirmed':order.status;
+      if(['confirmed','paid','shipped','delivered'].includes(canonical))for(const item of items){
+        const[balance]=await sql`select available from stock_balances where organization_id=${a.org}
+          and variation_id=${item.variation_id} and warehouse_id=${item.warehouse_id}`;
+        if(Number(balance?.available??0)<item.quantity){
+          await review('order',order.id,'insufficient_stock',updated,{...order,reviewReason:'insufficient_stock'});
+          return;
+        }
+      }
+      await sql`select set_config('request.jwt.claim.sub',${a.actor},true)`;
       const[stored]=await sql`select status::text status from orders where organization_id=${a.org} and channel=${a.channel}
         and external_order_id=${order.id}`;const progression=['pending','confirmed','paid','shipped','delivered'];
       let path:string[];if(canonical==='cancelled')path=stored?[canonical]:['pending',canonical];else{const target=progression.indexOf(canonical);
@@ -100,8 +108,8 @@ export function imports(sql: Sql, a: Scope) {
         const base={organization_id:a.org,channel:a.channel,external_order_id:order.id,provider:a.providerLabel,
           external_payment_id:payment.id,amount_minor:payment.amountMinor,currency:payment.currency,
           occurred_at:payment.occurredAt??updated};
-        await sql`select record_payment_event(${sql.json({...base,event_id:`${a.channel}:${payment.id}:pending`,version:++version,status:'pending'})})`;
-        if(payment.status==='captured')await sql`select record_payment_event(${sql.json({...base,event_id:`${a.channel}:${payment.id}:captured`,
+        await sql`select record_payment_event(${sql.json({...base,event_id:`${a.channel}:${payment.id}:pending:${updated}`,version:++version,status:'pending'})})`;
+        if(payment.status==='captured')await sql`select record_payment_event(${sql.json({...base,event_id:`${a.channel}:${payment.id}:captured:${updated}`,
           version:++version,status:'captured'})})`;
       }
       const refunded=new Map<string,number>();for(const refund of [...order.refunds].sort((left,right)=>String(left.occurredAt).localeCompare(String(right.occurredAt)))){
