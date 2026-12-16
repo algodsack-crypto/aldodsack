@@ -124,7 +124,17 @@ export function imports(sql: Sql, a: Scope) {
       }
       const refunded=new Map<string,number>();for(const refund of [...order.refunds].sort((left,right)=>String(left.occurredAt).localeCompare(String(right.occurredAt)))){
         const payment=order.payments.find(item=>item.id===refund.paymentId);if(!payment)throw Error('invalid_refund');
-        const totalRefunded=(refunded.get(payment.id)??0)+refund.amountMinor;refunded.set(payment.id,totalRefunded);
+        const[refundState]=await sql`select p.refunded_minor,exists(select 1 from order_refunds r where r.organization_id=p.organization_id
+          and r.payment_id=p.id and r.external_refund_id=${refund.id}) refund_exists from order_payments p where
+          p.organization_id=${a.org} and p.provider=${a.providerLabel} and p.external_payment_id=${payment.id}`;
+        if(refundState?.refund_exists)continue;
+        const alreadyRefunded=refunded.get(payment.id)??Number(refundState?.refunded_minor??0);
+        const totalRefunded=alreadyRefunded+refund.amountMinor;
+        if(!Number.isSafeInteger(refund.amountMinor)||refund.amountMinor<1||totalRefunded>payment.amountMinor){
+          await review('order',order.id,'invalid_refund',refund.occurredAt??updated,{...order,reviewReason:'invalid_refund',refund});
+          continue;
+        }
+        refunded.set(payment.id,totalRefunded);
         await sql`select record_payment_event(${sql.json({organization_id:a.org,channel:a.channel,external_order_id:order.id,
           provider:a.providerLabel,external_payment_id:payment.id,event_id:`${a.channel}:${refund.id}:financial-v2:${updated}`,version:++version,
           occurred_at:refund.occurredAt??updated,status:totalRefunded>=payment.amountMinor?'refunded':'partially_refunded',

@@ -96,6 +96,34 @@ test('captured payment follows the allowed pending, authorized and captured path
  assert.equal(calls.some(call=>call.text.includes('refresh_order_financial_lines')),true);
 });
 
+test('financial replay skips a refund that is already recorded',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];
+  if(text.includes('stock_balances'))return[{available:5}];if(text.includes('refund_exists from order_payments'))return[{refunded_minor:2500,refund_exists:true}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ await writer.order({id:'O-REFUND',status:'paid',providerStatus:'paid',reviewRequired:false,updatedAt:'2026-12-14T14:00:00Z',
+  currency:'BRL',shipment:null,lines:[{listingId:'MLB1',variationId:'',quantity:1,unitPriceMinor:2500}],
+  payments:[{id:'P1',status:'refunded',amountMinor:2500,currency:'BRL',occurredAt:'2026-12-14T13:59:00Z'}],
+  refunds:[{id:'R1',paymentId:'P1',amountMinor:2500,occurredAt:'2026-12-14T14:00:00Z'}]});
+ const paymentEvents=calls.filter(call=>call.text.includes('record_payment_event')).map(call=>call.values.at(-1));
+ assert.equal(paymentEvents.some(value=>value.refund),false);
+ assert.equal(calls.some(call=>call.text.includes('record_marketplace_review')),false);
+});
+
+test('invalid provider refund is retained for review without blocking the order replay',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];
+  if(text.includes('stock_balances'))return[{available:5}];if(text.includes('refund_exists from order_payments'))return[{refunded_minor:0,refund_exists:false}];return[]};sql.json=value=>value;
+ const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
+ await writer.order({id:'O-BAD-REFUND',status:'paid',providerStatus:'paid',reviewRequired:false,updatedAt:'2026-12-14T14:00:00Z',
+  currency:'BRL',shipment:null,lines:[{listingId:'MLB1',variationId:'',quantity:1,unitPriceMinor:2500}],
+  payments:[{id:'P1',status:'refunded',amountMinor:2500,currency:'BRL',occurredAt:'2026-12-14T13:59:00Z'}],
+  refunds:[{id:'R1',paymentId:'P1',amountMinor:3000,occurredAt:'2026-12-14T14:00:00Z'}]});
+ const reviews=calls.filter(call=>call.text.includes('record_marketplace_review')).map(call=>call.values.at(-1));
+ assert.equal(reviews.length,1);assert.equal(reviews[0].provider_status,'invalid_refund');
+ assert.equal(calls.filter(call=>call.text.includes('record_payment_event')).some(call=>call.values.at(-1).refund),false);
+});
+
 test('an existing order keeps its historical SKU mapping when the listing was relinked',async()=>{
  const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
   if(text.includes('new_snapshot'))return[{fresh:true}];
