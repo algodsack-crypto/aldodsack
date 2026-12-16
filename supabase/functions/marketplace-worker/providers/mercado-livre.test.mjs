@@ -227,6 +227,7 @@ test('normalizes order payments, refunds, shipment and return without crossing s
   const normalized = await api.order('9001');
   assert.deepEqual(normalized.payments[0], { id: '6001', status: 'captured', amountMinor: 4990,
     currency: 'BRL', occurredAt: '2026-11-29T11:59:00.000Z' });
+  assert.equal(normalized.lines[0].unitPriceMinor,2495);
   assert.deepEqual(normalized.refunds[0], { id: '6001:refund', paymentId: '6001', amountMinor: 1000,
     currency: 'BRL', occurredAt: '2026-11-29T12:00:00.000Z' });
   assert.deepEqual(await api.shipment('7001'), { id: '7001', orderId: null, status: 'delivered',

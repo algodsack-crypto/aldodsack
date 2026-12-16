@@ -99,25 +99,32 @@ export function imports(sql: Sql, a: Scope) {
         const current=stored?progression.indexOf(String(stored.status)):-1;if(target<0||stored&&current<0||current>target){
           await review('order',order.id,order.providerStatus??order.status,updated,order);return}
         path=current===target?[canonical]:progression.slice(current+1,target+1)}
-      const subtotal=items.reduce((sum,item)=>sum+item.total_minor,0);let orderVersion=Math.max(1,Date.parse(updated))*10;
-      for(const status of path)await sql`select ingest_order_snapshot(${sql.json({organization_id:a.org,
-        event_id:`${a.channel}:${order.id}:${status}:${updated}`,version:++orderVersion,occurred_at:updated,channel:a.channel,
+      const subtotal=items.reduce((sum,item)=>sum+item.total_minor,0);let orderVersion=Math.max(1,Date.parse(updated))*100;
+      let financialSnapshot:Record<string,unknown>={organization_id:a.org,
+        event_id:`${a.channel}:${order.id}:${canonical}:financial-v2:${updated}`,version:orderVersion,occurred_at:updated,channel:a.channel,
+        external_order_id:order.id,status:canonical,currency:order.currency,marketplace_account_id:a.account,
+        totals:{subtotal_minor:subtotal,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,total_minor:subtotal},items};
+      await sql`select order_private.refresh_order_financial_lines(${sql.json(financialSnapshot as postgres.JSONValue)})`;
+      for(const status of path){financialSnapshot={organization_id:a.org,
+        event_id:`${a.channel}:${order.id}:${status}:financial-v2:${updated}`,version:++orderVersion,occurred_at:updated,channel:a.channel,
         external_order_id:order.id,status,currency:order.currency,marketplace_account_id:a.account,
-        totals:{subtotal_minor:subtotal,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,total_minor:subtotal},items})})`;
-      let version=Math.max(1,Date.parse(updated))*100;
+        totals:{subtotal_minor:subtotal,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,total_minor:subtotal},items};
+        await sql`select ingest_order_snapshot(${sql.json(financialSnapshot as postgres.JSONValue)})`}
+      let version=Math.max(1,Date.parse(updated))*1000;
       for(const payment of [...order.payments].sort((left,right)=>String(left.occurredAt).localeCompare(String(right.occurredAt)))){
         const base={organization_id:a.org,channel:a.channel,external_order_id:order.id,provider:a.providerLabel,
           external_payment_id:payment.id,amount_minor:payment.amountMinor,currency:payment.currency,
           occurred_at:payment.occurredAt??updated};
-        await sql`select record_payment_event(${sql.json({...base,event_id:`${a.channel}:${payment.id}:pending:${updated}`,version:++version,status:'pending'})})`;
-        if(payment.status==='captured')await sql`select record_payment_event(${sql.json({...base,event_id:`${a.channel}:${payment.id}:captured:${updated}`,
-          version:++version,status:'captured'})})`;
+        const paymentPath=payment.status==='captured'||payment.status==='refunded'?['pending','authorized','captured']:
+          payment.status==='authorized'?['pending','authorized']:['pending',payment.status].filter((status,index,self)=>self.indexOf(status)===index);
+        for(const status of paymentPath)await sql`select record_payment_event(${sql.json({...base,
+          event_id:`${a.channel}:${payment.id}:${status}:financial-v2:${updated}`,version:++version,status})})`;
       }
       const refunded=new Map<string,number>();for(const refund of [...order.refunds].sort((left,right)=>String(left.occurredAt).localeCompare(String(right.occurredAt)))){
         const payment=order.payments.find(item=>item.id===refund.paymentId);if(!payment)throw Error('invalid_refund');
         const totalRefunded=(refunded.get(payment.id)??0)+refund.amountMinor;refunded.set(payment.id,totalRefunded);
         await sql`select record_payment_event(${sql.json({organization_id:a.org,channel:a.channel,external_order_id:order.id,
-          provider:a.providerLabel,external_payment_id:payment.id,event_id:`${a.channel}:${refund.id}`,version:++version,
+          provider:a.providerLabel,external_payment_id:payment.id,event_id:`${a.channel}:${refund.id}:financial-v2:${updated}`,version:++version,
           occurred_at:refund.occurredAt??updated,status:totalRefunded>=payment.amountMinor?'refunded':'partially_refunded',
           amount_minor:payment.amountMinor,currency:payment.currency,refund:{external_refund_id:refund.id,amount_minor:refund.amountMinor}})})`}
     },

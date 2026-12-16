@@ -100,11 +100,11 @@ export function provider(account: Account, http: typeof fetch) {
     return{id,status,updatedAt:data.last_updated??null,currency:String(data.currency_id??'BRL'),updated:data.last_updated,
       pack:data.pack_id,payments,refunds,providerStatus,reviewRequired:status==='review_required',shipment:null,
       shipmentId:data.shipping?.id==null?null:String(data.shipping.id),lines:data.order_items.map((
-        line:{item:{id:string;variation_id:number|null};quantity:number},
+        line:{item:{id:string;variation_id:number|null};quantity:number;unit_price?:number},
       )=>({listing:line.item.id,listingId:line.item.id,variation:String(line.item.variation_id??''),
-        variationId:String(line.item.variation_id??''),quantity:line.quantity}))} satisfies NormalizedOrder&{updated:string;
+        variationId:String(line.item.variation_id??''),quantity:line.quantity,unitPriceMinor:integerMinor(line.unit_price??0)}))} satisfies NormalizedOrder&{updated:string;
           pack:unknown;shipmentId:string|null;lines:Array<{listing:string;variation:string;listingId:string;
-            variationId:string;quantity:number}>};
+            variationId:string;quantity:number;unitPriceMinor:number}>};
   }
   const api = {
     item,
