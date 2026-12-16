@@ -13,7 +13,7 @@ test('order notifications refetch authoritative state and retain only normalized
     currency_id: 'BRL',
     payments: [{ id: 3, status: 'approved', transaction_amount: 20, transaction_amount_refunded: 0,
       date_approved: '2026-01-01T00:00:00Z' }],
-    order_items: [{ item: { id: 'MLB1', variation_id: null }, quantity: 2 }],
+    order_items: [{ item: { id: 'MLB1', variation_id: null }, quantity: 2, unit_price: 10 }],
   };
   const api = provider({ seller: '7', token: 'fixture' }, async () => Response.json(order));
   const seen = [];
@@ -30,6 +30,6 @@ test('order notifications refetch authoritative state and retain only normalized
     providerStatus:'paid',reviewRequired:false,
     shipment:null,
     shipmentId: null,
-    lines: [{ listing: 'MLB1',listingId:'MLB1', variation: '',variationId:'', quantity: 2 }],
+    lines: [{ listing: 'MLB1',listingId:'MLB1', variation: '',variationId:'', quantity: 2, unitPriceMinor:1000 }],
   }]);
 });

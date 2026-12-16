@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(14);
+select plan(15);
 \ir fixtures/inventory.psql
 insert into marketplace_accounts(organization_id,channel,id,name)
 values(md5('inv-org')::uuid,'ML',md5('ml')::uuid,'Conta');
@@ -18,6 +18,8 @@ select is((select account_id from sync_jobs),md5('ml')::uuid,
   'inbox job keeps the marketplace account for the last synchronization timestamp');
 select is(ml_private.new_snapshot(md5('inv-org')::uuid,md5('ml')::uuid,'order','1','2026-01-02','{}'),true,'first snapshot');
 select is(ml_private.new_snapshot(md5('inv-org')::uuid,md5('ml')::uuid,'order','1','2026-01-02','{}'),false,'duplicate snapshot');
+select is(ml_private.new_snapshot(md5('inv-org')::uuid,md5('ml')::uuid,'order','1','2026-01-02','{"financial":"v2"}'),true,
+  'same provider timestamp accepts an enriched snapshot once');
 select is(ml_private.new_snapshot(md5('inv-org')::uuid,md5('ml')::uuid,'order','1','2026-01-01','{}'),false,'older snapshot');
 insert into marketplace_accounts(organization_id,channel,id,name)
 values(md5('inv-org')::uuid,'Shopee',md5('shop')::uuid,'Shopee');

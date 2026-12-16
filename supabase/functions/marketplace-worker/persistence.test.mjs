@@ -79,7 +79,7 @@ test('an order without enough ERP stock is retained for review without blocking 
  assert.equal(calls.some(call=>call.text.includes('ingest_order_snapshot')),false);
 });
 
-test('payment event keys are versioned by the authoritative order update',async()=>{
+test('captured payment follows the allowed pending, authorized and captured path',async()=>{
  const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
   if(text.includes('new_snapshot'))return[{fresh:true}];if(text.includes('listing_mappings'))return[{variation_id:'variation'}];
   if(text.includes('stock_balances'))return[{available:5}];return[]};sql.json=value=>value;
@@ -88,9 +88,12 @@ test('payment event keys are versioned by the authoritative order update',async(
   currency:'BRL',refunds:[],shipment:null,lines:[{listingId:'MLB1',variationId:'',quantity:1,unitPriceMinor:2500}],
   payments:[{id:'P1',status:'captured',amountMinor:2500,currency:'BRL',occurredAt:'2026-12-14T13:59:00Z'}]});
  const payments=calls.filter(call=>call.text.includes('record_payment_event')).map(call=>call.values.at(-1));
- assert.deepEqual(payments.map(value=>value.event_id),[
-  'ML:P1:pending:2026-12-14T14:00:00Z','ML:P1:captured:2026-12-14T14:00:00Z',
+ assert.deepEqual(payments.map(value=>[value.event_id,value.status]),[
+  ['ML:P1:pending:financial-v2:2026-12-14T14:00:00Z','pending'],
+  ['ML:P1:authorized:financial-v2:2026-12-14T14:00:00Z','authorized'],
+  ['ML:P1:captured:financial-v2:2026-12-14T14:00:00Z','captured'],
  ]);
+ assert.equal(calls.some(call=>call.text.includes('refresh_order_financial_lines')),true);
 });
 
 test('missing, null and blank ML statuses only emit explicit review records',async()=>{
