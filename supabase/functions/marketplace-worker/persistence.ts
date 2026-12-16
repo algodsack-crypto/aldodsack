@@ -66,10 +66,14 @@ export function imports(sql: Sql, a: Scope) {
       if(order.status==='review_required'||order.reviewRequired){
         await review('order',order.id,order.providerStatus??order.status,updated,order);return}
       if (!a.warehouse) throw Error('unmapped_warehouse');
+      const[stored]=await sql`select id,status::text status from orders where organization_id=${a.org} and channel=${a.channel}
+        and external_order_id=${order.id}`;
       const lines = new Map<string,{quantity:number;unitPriceMinor:number;sku:string}>();
       for (const line of order.lines) {
         if (!Number.isSafeInteger(line.quantity) || line.quantity < 1) throw Error('invalid_order');
-        const [mapped] =
+        const [historical]=stored?await sql`select variation_id from order_items where organization_id=${a.org}
+          and order_id=${stored.id} and sku_snapshot=${line.listingId}`:[];
+        const [mapped] = historical?[historical]:
           await sql`select variation_id from listing_mappings where organization_id=${a.org} and channel=${a.channel}
           and account_id=${a.account} and external_listing_id=${line.listingId} and external_variation_id=${line.variationId}`;
         if (!mapped) {
@@ -83,8 +87,6 @@ export function imports(sql: Sql, a: Scope) {
         sku:line.sku,title:line.sku,unit_price_minor:line.unitPriceMinor,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,
         total_minor:line.unitPriceMinor*line.quantity}));
       const canonical=order.status==='processing'?'confirmed':order.status;
-      const[stored]=await sql`select status::text status from orders where organization_id=${a.org} and channel=${a.channel}
-        and external_order_id=${order.id}`;
       if(!stored)for(const item of items){
         const[balance]=await sql`select available from stock_balances where organization_id=${a.org}
           and variation_id=${item.variation_id} and warehouse_id=${item.warehouse_id} for update`;

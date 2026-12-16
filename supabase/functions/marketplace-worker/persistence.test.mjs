@@ -96,6 +96,20 @@ test('captured payment follows the allowed pending, authorized and captured path
  assert.equal(calls.some(call=>call.text.includes('refresh_order_financial_lines')),true);
 });
 
+test('an existing order keeps its historical SKU mapping when the listing was relinked',async()=>{
+ const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{const text=strings.join('?');calls.push({text,values});
+  if(text.includes('new_snapshot'))return[{fresh:true}];
+  if(text.includes('from orders where'))return[{id:'order-id',status:'paid'}];
+  if(text.includes('from order_items where'))return[{variation_id:'historical-variation'}];
+  if(text.includes('listing_mappings'))return[{variation_id:'current-variation'}];return[]};sql.json=value=>value;
+ await imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'}).order({
+  id:'order',status:'paid',providerStatus:'paid',updatedAt:'2026-12-14T14:00:00Z',reviewRequired:false,
+  currency:'BRL',refunds:[],shipment:null,lines:[{listingId:'MLB1',variationId:'',quantity:1,unitPriceMinor:2500}],payments:[]});
+ const snapshot=calls.find(call=>call.text.includes('refresh_order_financial_lines')).values.at(-1);
+ assert.equal(snapshot.items[0].variation_id,'historical-variation');
+ assert.equal(calls.some(call=>call.text.includes('listing_mappings')),false);
+});
+
 test('missing, null and blank ML statuses only emit explicit review records',async()=>{
  const{imports}=await import('./persistence.ts');const calls=[];const sql=async(strings,...values)=>{calls.push({text:strings.join('?'),values});return[]};sql.json=value=>value;
  const writer=imports(sql,{org:'org',account:'account',actor:'actor',warehouse:'warehouse',channel:'ML',providerLabel:'Mercado Livre'});
