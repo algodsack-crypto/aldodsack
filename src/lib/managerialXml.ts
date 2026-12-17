@@ -60,6 +60,15 @@ export function downloadManagerialOrdersXml(orders:ManagerialOrder[],period:Omit
   const xml=buildManagerialOrdersXml(orders,{...period,generatedAt:new Date().toISOString()});
   const url=URL.createObjectURL(new Blob([xml],{type:'application/xml;charset=utf-8'}));
   const link=document.createElement('a');link.href=url;
-  link.download=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}.xml`;link.click();
+  const filename=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}.xml`;
+  link.download=filename;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),0);
+  return filename;
+}
+import { downloadDir,join } from '@tauri-apps/api/path';
+import { revealItemInDir } from '@tauri-apps/plugin-opener';
+
+
+export async function revealManagerialOrdersXml(filename:string){
+  await revealItemInDir(await join(await downloadDir(),filename));
 }
