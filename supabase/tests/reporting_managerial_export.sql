@@ -43,7 +43,10 @@ select is((select count(*) from export_sales_orders(md5('inv-org')::uuid,'2026-1
   0::bigint,'channel filter excludes orders from other channels');
 select throws_ok($$select * from export_sales_orders(md5('inv-org')::uuid,'2026-12-07','2026-12-14',null,501,0)$$,
   '22023',null,'managerial export pagination is bounded');
+reset role;
 update organization_members set business_role='viewer';
+set local role authenticated;
+select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 select throws_ok($$select * from export_sales_orders(md5('inv-org')::uuid,'2026-12-07','2026-12-14',null,500,0)$$,
   '42501',null,'users without report export permission cannot download managerial order data');
 
