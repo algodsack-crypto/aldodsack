@@ -1,5 +1,6 @@
 import { describe,expect,it,vi } from 'vitest';
-import { buildManagerialOrdersXml,collectManagerialOrderPages,type ManagerialOrder } from './managerialXml';
+import { unzipSync,strFromU8 } from 'fflate';
+import { buildManagerialOrdersXml,buildManagerialOrdersZip,collectManagerialOrderPages,type ManagerialOrder } from './managerialXml';
 
 function order(index=1):ManagerialOrder {
   return {
@@ -30,13 +31,21 @@ describe('XML gerencial de pedidos',()=>{
     expect(document.querySelector('aviso')?.textContent).toContain('não substitui XML fiscal');
   });
 
-  it('inclui todos os 1.000 pedidos em um único arquivo',()=>{
-    const orders=Array.from({length:1000},(_,index)=>order(index+1));
-    const xml=buildManagerialOrdersXml(orders,{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
+  it('gera um ZIP com uma pasta XML e um arquivo válido para cada um dos 10.000 pedidos',()=>{
+    const orders=Array.from({length:10_000},(_,index)=>order(index+1));
+    const zip=buildManagerialOrdersZip(orders,{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
       generatedAt:'2026-12-14T15:00:00Z'});
-    const document=new DOMParser().parseFromString(xml,'application/xml');
-    expect(document.querySelectorAll('pedido')).toHaveLength(1000);
-    expect(document.querySelector('resumo')?.getAttribute('total-pedidos')).toBe('1000');
+    const files=unzipSync(zip);const names=Object.keys(files);
+    expect(names).toHaveLength(10_000);
+    expect(names[0]).toBe('XML/pedido-000001-ML-1.xml');
+    expect(names.at(-1)).toBe('XML/pedido-010000-ML-10000.xml');
+    for(const name of names)expect(strFromU8(files[name]).match(/<pedido /g),name).toHaveLength(1);
+    for(const name of [names[0],names.at(-1)!]){
+      const document=new DOMParser().parseFromString(strFromU8(files[name]),'application/xml');
+      expect(document.querySelector('parsererror'),name).toBeNull();
+      expect(document.querySelectorAll('pedido'),name).toHaveLength(1);
+      expect(document.querySelector('resumo')?.getAttribute('total-pedidos'),name).toBe('1');
+    }
   });
 
   it('busca todas as páginas do RPC, inclusive quando o total é múltiplo de 500',async()=>{

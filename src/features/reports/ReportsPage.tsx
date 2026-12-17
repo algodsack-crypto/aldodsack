@@ -45,7 +45,7 @@ function Workspace({organizationId}:{organizationId:string}){
       Object.fromEntries(definition.columns.map(c=>[c,labels[c]??c])),'Relatório');
   }
   async function exportManagerialXml(){
-    const client=supabase;if(!client)return;setExportedXmlFile(null);setMessage('Preparando XML gerencial de todos os pedidos…');
+    const client=supabase;if(!client)return;setExportedXmlFile(null);setMessage('Preparando um XML por pedido e compactando o ZIP…');
     try{const exported=await collectManagerialOrderPages(async(offset,limit)=>{
       const {data,error}=await client.rpc('export_sales_orders',{org_id:organizationId,period_start:start,period_end:end,
         channel_filter:channel||null,page_limit:limit,page_offset:offset});
@@ -53,12 +53,12 @@ function Workspace({organizationId}:{organizationId:string}){
       return {rows:page.map(row=>row.order_data),total:Number(page[0]?.total_count??0)};
     });
       setExportedXmlFile(downloadManagerialOrdersXml(exported,{start,endExclusive:end,channel:channel||null}));
-      setMessage(`XML gerencial exportado com ${exported.length} pedido${exported.length===1?'':'s'}.`);
-    }catch{setMessage('Não foi possível exportar o XML gerencial.');}
+      setMessage(`ZIP gerencial exportado com ${exported.length} arquivo${exported.length===1?'':'s'} XML.`);
+    }catch{setMessage('Não foi possível exportar o ZIP gerencial.');}
   }
   async function revealExportedXml(){
     if(!exportedXmlFile)return;
-    try{await revealManagerialOrdersXml(exportedXmlFile)}catch{setMessage('Não foi possível abrir a pasta do XML gerencial.');}
+    try{await revealManagerialOrdersXml(exportedXmlFile)}catch{setMessage('Não foi possível abrir a pasta do ZIP gerencial.');}
   }
   function choose(value:ReportKind){setKind(value);setPage(0)}
   return <Surface title={definition.title} description="Filtre o período, consulte os resultados e exporte os dados."><div className="filters toolbar"><label>Relatório<select value={kind} onChange={e=>choose(e.target.value as ReportKind)}>
@@ -69,7 +69,7 @@ function Workspace({organizationId}:{organizationId:string}){
     <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('csv')}>Exportar CSV</button>
     <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('xlsx')}>Exportar XLSX</button>
     {kind==='sales'&&<button disabled={!rows.length||!canPerform(role,'reports','export')}
-      onClick={()=>void exportManagerialXml()}>Exportar XML gerencial</button>}</div>
+      onClick={()=>void exportManagerialXml()}>Exportar XML gerencial (ZIP)</button>}</div>
     {message&&<p role="status">{message}</p>}
     {exportedXmlFile&&<button onClick={()=>void revealExportedXml()}>Mostrar arquivo na pasta</button>}
     {!!rows.length&&<div className="table-scroll" tabIndex={0} aria-label={`Resultados de ${definition.title}`}><table><caption>{definition.title}</caption><thead><tr>{definition.columns.map(c=><th scope="col" key={c}>{labels[c]??c}</th>)}</tr></thead>

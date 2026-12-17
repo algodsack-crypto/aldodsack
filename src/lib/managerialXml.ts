@@ -1,3 +1,5 @@
+import { strToU8,zipSync } from 'fflate';
+
 export type ManagerialOrderItem={sku:string;title:string;quantity:number;unit_price_minor:number;discount_minor:number;
   fee_minor:number;freight_minor:number;tax_minor:number;total_minor:number;currency:string};
 export type ManagerialPayment={provider:string;external_payment_id:string;status:string;amount_minor:number;
@@ -47,6 +49,16 @@ ${body}
 </relatorio-pedidos>\n`;
 }
 
+export function buildManagerialOrdersZip(orders:ManagerialOrder[],period:ManagerialXmlPeriod){
+  const width=Math.max(6,String(orders.length).length);const files:Record<string,Uint8Array>={};
+  orders.forEach((order,index)=>{const safeId=order.external_order_id.replace(/[^a-zA-Z0-9._-]+/g,'-')
+    .replace(/^-+|-+$/g,'')||'sem-id';
+    files[`XML/pedido-${String(index+1).padStart(width,'0')}-${safeId}.xml`]=
+      strToU8(buildManagerialOrdersXml([order],period));
+  });
+  return zipSync(files,{level:6});
+}
+
 export async function collectManagerialOrderPages(fetchPage:(offset:number,limit:number)=>Promise<{
   rows:ManagerialOrder[];total:number}>) {
   const result:ManagerialOrder[]=[];const pageSize=500;
@@ -57,10 +69,10 @@ export async function collectManagerialOrderPages(fetchPage:(offset:number,limit
 }
 
 export function downloadManagerialOrdersXml(orders:ManagerialOrder[],period:Omit<ManagerialXmlPeriod,'generatedAt'>){
-  const xml=buildManagerialOrdersXml(orders,{...period,generatedAt:new Date().toISOString()});
-  const url=URL.createObjectURL(new Blob([xml],{type:'application/xml;charset=utf-8'}));
+  const zip=buildManagerialOrdersZip(orders,{...period,generatedAt:new Date().toISOString()});
+  const url=URL.createObjectURL(new Blob([zip],{type:'application/zip'}));
   const link=document.createElement('a');link.href=url;
-  const filename=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}.xml`;
+  const filename=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}.zip`;
   link.download=filename;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),0);
   return filename;

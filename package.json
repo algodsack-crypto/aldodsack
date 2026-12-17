@@ -1,6 +1,6 @@
 {
   "name": "aldodsack",
-  "version": "0.2.16",
+  "version": "0.2.17",
   "private": true,
   "type": "module",
   "scripts": {
@@ -21,6 +21,7 @@
     "@tauri-apps/plugin-opener": "^2.5.0",
     "@tauri-apps/plugin-process": "^2.3.1",
     "@tauri-apps/plugin-updater": "^2.10.0",
+    "fflate": "0.8.3",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "read-excel-file": "9.3.20",

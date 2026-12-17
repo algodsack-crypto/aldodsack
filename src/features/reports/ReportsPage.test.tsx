@@ -27,14 +27,14 @@ test('exporta em XML todos os pedidos do período selecionado',async()=>{
       tax_minor:0,total_minor:1000,refunded_minor:0,customer:{name:null,email:null,phone:null},items:[],payments:[],refunds:[]},
       total_count:1}],error:null});
   render(<ReportsPage/>);
-  const button=await screen.findByRole('button',{name:'Exportar XML gerencial'});await userEvent.click(button);
+  const button=await screen.findByRole('button',{name:'Exportar XML gerencial (ZIP)'});await userEvent.click(button);
   expect(rpc).toHaveBeenCalledWith('export_sales_orders',expect.objectContaining({page_limit:500,page_offset:0}));
   expect(downloadXml).toHaveBeenCalledWith([expect.objectContaining({external_order_id:'ML-1'})],expect.objectContaining({channel:null}));
-  expect(await screen.findByText('XML gerencial exportado com 1 pedido.')).toBeTruthy();
+  expect(await screen.findByText('ZIP gerencial exportado com 1 arquivo XML.')).toBeTruthy();
 });
 
 test('permite localizar no Explorador o XML gerencial exportado',async()=>{
-  downloadXml.mockReturnValue('pedidos-gerenciais-2026-12-07-a-2026-12-17.xml');
+  downloadXml.mockReturnValue('pedidos-gerenciais-2026-12-07-a-2026-12-17.zip');
   rpc.mockImplementation(async(name:string)=>name==='report_sales'
     ? {data:[{period_date:'2026-12-07',channel:'ML',currency:'BRL',orders:1,total_count:1}],error:null}
     : {data:[{order_data:{external_order_id:'ML-1',channel:'ML',status:'paid',currency:'BRL',created_at:'2026-12-07T12:00:00Z',
@@ -42,9 +42,9 @@ test('permite localizar no Explorador o XML gerencial exportado',async()=>{
       tax_minor:0,total_minor:1000,refunded_minor:0,customer:{name:null,email:null,phone:null},items:[],payments:[],refunds:[]},
       total_count:1}],error:null});
   render(<ReportsPage/>);
-  await userEvent.click(await screen.findByRole('button',{name:'Exportar XML gerencial'}));
+  await userEvent.click(await screen.findByRole('button',{name:'Exportar XML gerencial (ZIP)'}));
   await userEvent.click(await screen.findByRole('button',{name:'Mostrar arquivo na pasta'}));
-  expect(revealXml).toHaveBeenCalledWith('pedidos-gerenciais-2026-12-07-a-2026-12-17.xml');
+  expect(revealXml).toHaveBeenCalledWith('pedidos-gerenciais-2026-12-07-a-2026-12-17.zip');
 });
 
 test('permite alterar estado e dispensar uma notificação',()=>{
