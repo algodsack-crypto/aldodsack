@@ -2,6 +2,7 @@ import { describe,expect,it,vi } from 'vitest';
 import { unzipSync,strFromU8 } from 'fflate';
 import { buildManagerialOrdersXml,buildManagerialOrdersZip,collectManagerialOrderPages,downloadManagerialOrdersXml,
   type ManagerialOrder } from './managerialXml';
+import { buildManagerialOrdersZipArchive } from './managerialXmlArchive';
 
 const {invoke,isTauri}=vi.hoisted(()=>({invoke:vi.fn(),isTauri:vi.fn()}));
 vi.mock('@tauri-apps/api/core',()=>({invoke,isTauri}));
@@ -36,13 +37,11 @@ describe('XML gerencial de pedidos',()=>{
     expect(document.querySelector('aviso')?.textContent).toContain('não substitui XML fiscal');
   });
 
-  it('gera um ZIP assíncrono com uma pasta XML e um arquivo válido para cada um dos 10.000 pedidos',async()=>{
+  it('gera por streaming uma pasta XML com um arquivo para cada um dos 10.000 pedidos',()=>{
     const orders=Array.from({length:10_000},(_,index)=>order(index+1));
     orders[1].external_order_id=`ML-${'X'.repeat(500)}`;
-    const pendingZip=buildManagerialOrdersZip(orders,{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
+    const zip=buildManagerialOrdersZipArchive(orders,{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
       generatedAt:'2026-12-14T15:00:00Z'});
-    expect(pendingZip).toBeInstanceOf(Promise);
-    const zip=await pendingZip;
     const files=unzipSync(zip);const names=Object.keys(files);
     expect(names).toHaveLength(10_000);
     expect(names[0]).toBe('XML/pedido-000001-ML-1.xml');
@@ -55,16 +54,50 @@ describe('XML gerencial de pedidos',()=>{
       expect(document.querySelectorAll('pedido'),name).toHaveLength(1);
       expect(document.querySelector('resumo')?.getAttribute('total-pedidos'),name).toBe('1');
     }
+  },15_000);
+
+  it('delega a compactação ao Web Worker e encerra o worker ao concluir',async()=>{
+    const archive=buildManagerialOrdersZipArchive([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
+      generatedAt:'2026-12-14T15:00:00Z'});
+    const postMessage=vi.fn();const terminate=vi.fn();
+    class WorkerStub {
+      onmessage:((event:MessageEvent<{archive:ArrayBuffer}>)=>void)|null=null;
+      onerror:((event:ErrorEvent)=>void)|null=null;
+      postMessage=postMessage.mockImplementation(()=>setTimeout(()=>this.onmessage?.(new MessageEvent('message',{
+        data:{archive:archive.buffer as ArrayBuffer},
+      })),0));
+      terminate=terminate;
+    }
+    vi.stubGlobal('Worker',WorkerStub);
+    const pending=buildManagerialOrdersZip([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
+      generatedAt:'2026-12-14T15:00:00Z'});
+    expect(postMessage).toHaveBeenCalledOnce();
+    expect(terminate).not.toHaveBeenCalled();
+    await expect(pending).resolves.toEqual(archive);
+    expect(terminate).toHaveBeenCalledOnce();
+    vi.unstubAllGlobals();
   });
 
   it('grava o ZIP no desktop e devolve o caminho real usado para revelação',async()=>{
+    const archive=buildManagerialOrdersZipArchive([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
+      generatedAt:'2026-12-14T15:00:00Z'});
+    class WorkerStub {
+      onmessage:((event:MessageEvent<{archive:ArrayBuffer}>)=>void)|null=null;
+      onerror:((event:ErrorEvent)=>void)|null=null;
+      postMessage=()=>setTimeout(()=>this.onmessage?.(new MessageEvent('message',{
+        data:{archive:archive.buffer as ArrayBuffer},
+      })),0);
+      terminate=vi.fn();
+    }
+    vi.stubGlobal('Worker',WorkerStub);
     isTauri.mockReturnValue(true);invoke.mockResolvedValue('C:\\Users\\Loja\\Downloads\\pedidos.zip');
     const result=await downloadManagerialOrdersXml([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML'});
     expect(invoke).toHaveBeenCalledWith('save_managerial_export',expect.any(Uint8Array),{
-      headers:{'x-file-name':'pedidos-gerenciais-2026-12-07-a-2026-12-14.zip'},
+      headers:{'x-file-name':expect.stringMatching(/^pedidos-gerenciais-2026-12-07-a-2026-12-14-ML-\d+\.zip$/)},
     });
-    expect(result).toEqual({filename:'pedidos-gerenciais-2026-12-07-a-2026-12-14.zip',
+    expect(result).toEqual({filename:expect.stringMatching(/^pedidos-gerenciais-2026-12-07-a-2026-12-14-ML-\d+\.zip$/),
       path:'C:\\Users\\Loja\\Downloads\\pedidos.zip'});
+    vi.unstubAllGlobals();
   });
 
   it('busca todas as páginas do RPC, inclusive quando o total é múltiplo de 500',async()=>{

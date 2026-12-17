@@ -1,4 +1,3 @@
-import { strToU8,zip } from 'fflate';
 import { invoke,isTauri } from '@tauri-apps/api/core';
 
 export type ManagerialOrderItem={sku:string;title:string;quantity:number;unit_price_minor:number;discount_minor:number;
@@ -54,13 +53,12 @@ ${body}
 }
 
 export function buildManagerialOrdersZip(orders:ManagerialOrder[],period:ManagerialXmlPeriod){
-  const width=Math.max(6,String(orders.length).length);const files:Record<string,Uint8Array>={};
-  orders.forEach((order,index)=>{const safeId=order.external_order_id.replace(/[^a-zA-Z0-9._-]+/g,'-')
-    .replace(/^-+|-+$/g,'').slice(0,80)||'sem-id';
-    files[`XML/pedido-${String(index+1).padStart(width,'0')}-${safeId}.xml`]=
-      strToU8(buildManagerialOrdersXml([order],period));
+  return new Promise<Uint8Array>((resolve,reject)=>{const worker=new Worker(new URL('./managerialXml.worker.ts',import.meta.url),
+    {type:'module'});const close=()=>worker.terminate();
+    worker.onmessage=event=>{const result=event.data as {archive?:ArrayBuffer;error?:string};close();
+      if(result.archive)resolve(new Uint8Array(result.archive));else reject(new Error(result.error??'Falha ao compactar pedidos.'))};
+    worker.onerror=()=>{close();reject(new Error('Falha ao compactar pedidos.'))};worker.postMessage({orders,period});
   });
-  return new Promise<Uint8Array>((resolve,reject)=>zip(files,{level:6},(error,data)=>error?reject(error):resolve(data)));
 }
 
 export async function collectManagerialOrderPages(fetchPage:(offset:number,limit:number)=>Promise<{
@@ -73,11 +71,12 @@ export async function collectManagerialOrderPages(fetchPage:(offset:number,limit
 }
 
 export async function downloadManagerialOrdersXml(orders:ManagerialOrder[],period:Omit<ManagerialXmlPeriod,'generatedAt'>){
-  const archive=await buildManagerialOrdersZip(orders,{...period,generatedAt:new Date().toISOString()});
-  const filename=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}.zip`;
+  const generatedAt=new Date();const archive=await buildManagerialOrdersZip(orders,{...period,generatedAt:generatedAt.toISOString()});
+  const channel=(period.channel??'todos').replace(/[^a-zA-Z0-9_-]+/g,'-');
+  const filename=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}-${channel}-${generatedAt.getTime()}.zip`;
   if(isTauri()){const path=await invoke<string>('save_managerial_export',archive,{headers:{'x-file-name':filename}});
     return {filename,path};}
-  const url=URL.createObjectURL(new Blob([Uint8Array.from(archive)],{type:'application/zip'}));
+  const url=URL.createObjectURL(new Blob([archive.buffer as ArrayBuffer],{type:'application/zip'}));
   const link=document.createElement('a');link.href=url;
   link.download=filename;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),0);

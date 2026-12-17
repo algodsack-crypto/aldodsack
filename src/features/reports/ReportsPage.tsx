@@ -26,6 +26,7 @@ function Workspace({organizationId}:{organizationId:string}){
   const [end,setEnd]=useState(new Date(today.getTime()+86_400_000).toISOString().slice(0,10)); const [channel,setChannel]=useState('');
   const [page,setPage]=useState(0); const [rows,setRows]=useState<Row[]>([]); const [total,setTotal]=useState(0);
   const [exportedXmlPath,setExportedXmlPath]=useState<string|null>(null);
+  const [exportingXml,setExportingXml]=useState(false);
   const [message,setMessage]=useState('Carregando relatório…'); const role=useOrganizationRole(organizationId); const pageSize=50;
   const definition=definitions[kind];
   useEffect(()=>{let active=true; void(async()=>{setMessage('Carregando relatório…'); const client=supabase;if(!client)return;
@@ -45,7 +46,8 @@ function Workspace({organizationId}:{organizationId:string}){
       Object.fromEntries(definition.columns.map(c=>[c,labels[c]??c])),'Relatório');
   }
   async function exportManagerialXml(){
-    const client=supabase;if(!client)return;setExportedXmlPath(null);setMessage('Preparando um XML por pedido e compactando o ZIP…');
+    const client=supabase;if(!client||exportingXml)return;setExportingXml(true);setExportedXmlPath(null);
+    setMessage('Preparando um XML por pedido e compactando o ZIP…');
     try{const exported=await collectManagerialOrderPages(async(offset,limit)=>{
       const {data,error}=await client.rpc('export_sales_orders',{org_id:organizationId,period_start:start,period_end:end,
         channel_filter:channel||null,page_limit:limit,page_offset:offset});
@@ -55,7 +57,7 @@ function Workspace({organizationId}:{organizationId:string}){
       const result=await downloadManagerialOrdersXml(exported,{start,endExclusive:end,channel:channel||null});
       setExportedXmlPath(result.path);
       setMessage(`ZIP gerencial exportado com ${exported.length} arquivo${exported.length===1?'':'s'} XML.`);
-    }catch{setMessage('Não foi possível exportar o ZIP gerencial.');}
+    }catch{setMessage('Não foi possível exportar o ZIP gerencial.');}finally{setExportingXml(false)}
   }
   async function revealExportedXml(){
     if(!exportedXmlPath)return;
@@ -69,7 +71,7 @@ function Workspace({organizationId}:{organizationId:string}){
     <label>Canal<select value={channel} onChange={e=>{setChannel(e.target.value);setPage(0)}}><option value="">Todos</option><option value="ML">Mercado Livre</option><option value="Shopee">Shopee</option></select></label>
     <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('csv')}>Exportar CSV</button>
     <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('xlsx')}>Exportar XLSX</button>
-    {kind==='sales'&&<button disabled={!rows.length||!canPerform(role,'reports','export')}
+    {kind==='sales'&&<button disabled={exportingXml||!rows.length||!canPerform(role,'reports','export')}
       onClick={()=>void exportManagerialXml()}>Exportar XML gerencial (ZIP)</button>}</div>
     {message&&<p role="status">{message}</p>}
     {exportedXmlPath&&<button onClick={()=>void revealExportedXml()}>Mostrar arquivo na pasta</button>}

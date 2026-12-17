@@ -8,7 +8,7 @@ mod managerial_export;
 use tauri::Manager;
 
 #[tauri::command]
-fn save_managerial_export(
+async fn save_managerial_export(
     app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
@@ -17,19 +17,23 @@ fn save_managerial_export(
         .get("x-file-name")
         .and_then(|value| value.to_str().ok())
         .filter(|value| managerial_export::valid_filename(value))
-        .ok_or_else(|| "Nome inválido para a exportação gerencial.".to_string())?;
+        .ok_or_else(|| "Nome inválido para a exportação gerencial.".to_string())?
+        .to_string();
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("Conteúdo inválido para a exportação gerencial.".to_string());
     };
+    let bytes = bytes.clone();
     let directory = app
         .path()
         .download_dir()
         .map_err(|_| "Não foi possível localizar a pasta de downloads.".to_string())?;
-    std::fs::create_dir_all(&directory)
-        .map_err(|_| "Não foi possível preparar a pasta de downloads.".to_string())?;
-    let path = directory.join(filename);
-    std::fs::write(&path, bytes)
-        .map_err(|_| "Não foi possível salvar a exportação gerencial.".to_string())?;
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&directory)?;
+        managerial_export::save_atomically(&directory, &filename, &bytes)
+    })
+    .await
+    .map_err(|_| "Não foi possível concluir a exportação gerencial.".to_string())?
+    .map_err(|_| "Não foi possível salvar a exportação gerencial.".to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
 
