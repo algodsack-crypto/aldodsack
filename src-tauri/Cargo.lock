@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "aldodsack"
-version = "0.2.14"
+version = "0.2.15"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
