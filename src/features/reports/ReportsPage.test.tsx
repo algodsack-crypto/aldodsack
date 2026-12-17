@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import ReportsPage, { reportFileRows } from './ReportsPage';
 import { DashboardCards } from '../dashboard/DashboardPage';
 import { NotificationList } from '../notifications/NotificationCenter';
+import { ManagerialExportError } from '../../lib/managerialXml';
 
 const {rpc,downloadXml,revealXml}=vi.hoisted(()=>({rpc:vi.fn(),downloadXml:vi.fn(),revealXml:vi.fn()}));
 vi.mock('../../lib/useOrganizationRole',()=>({useOrganizationRole:()=> 'manager'}));
@@ -65,6 +66,19 @@ test('impede duas exportações XML simultâneas',async()=>{
   finish({filename:'pedidos.zip',path:null});
   expect(await screen.findByText('ZIP gerencial exportado com 1 arquivo XML.')).toBeTruthy();
   expect(button.disabled).toBe(false);
+});
+
+test('mostra a etapa segura quando o gravador nativo falha',async()=>{
+  downloadXml.mockRejectedValue(new ManagerialExportError('Não foi possível salvar o ZIP na pasta Downloads.'));
+  rpc.mockImplementation(async(name:string)=>name==='report_sales'
+    ? {data:[{period_date:'2026-12-07',channel:'ML',currency:'BRL',orders:1,total_count:1}],error:null}
+    : {data:[{order_data:{external_order_id:'ML-1',channel:'ML',status:'paid',currency:'BRL',created_at:'2026-12-07T12:00:00Z',
+      sales_recognized_at:'2026-12-07T12:05:00Z',subtotal_minor:1000,discount_minor:0,fee_minor:0,freight_minor:0,
+      tax_minor:0,total_minor:1000,refunded_minor:0,customer:{name:null,email:null,phone:null},items:[],payments:[],refunds:[]},
+      total_count:1}],error:null});
+  render(<ReportsPage/>);
+  await userEvent.click(await screen.findByRole('button',{name:'Exportar XML gerencial (ZIP)'}));
+  expect(await screen.findByText('Não foi possível salvar o ZIP na pasta Downloads.')).toBeTruthy();
 });
 
 test('permite alterar estado e dispensar uma notificação',()=>{

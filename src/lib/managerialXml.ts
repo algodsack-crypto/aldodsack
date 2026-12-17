@@ -1,4 +1,5 @@
 import { invoke,isTauri } from '@tauri-apps/api/core';
+import { buildManagerialOrdersZipArchive } from './managerialXmlArchive';
 
 export type ManagerialOrderItem={sku:string;title:string;quantity:number;unit_price_minor:number;discount_minor:number;
   fee_minor:number;freight_minor:number;tax_minor:number;total_minor:number;currency:string};
@@ -10,6 +11,7 @@ export type ManagerialOrder={external_order_id:string;channel:string;status:stri
   tax_minor:number;total_minor:number;refunded_minor:number;customer:{name:string|null;email:string|null;phone:string|null};
   items:ManagerialOrderItem[];payments:ManagerialPayment[];refunds:ManagerialRefund[]};
 export type ManagerialXmlPeriod={start:string;endExclusive:string;channel:string|null;generatedAt:string};
+export class ManagerialExportError extends Error {}
 
 const xmlText=(value:unknown)=>Array.from(String(value??'')).filter(char=>{const code=char.codePointAt(0)??0;
   return code===9||code===10||code===13||(code>=32&&code<=0xD7FF)||(code>=0xE000&&code<=0xFFFD)||code>=0x10000;
@@ -53,12 +55,13 @@ ${body}
 }
 
 export function buildManagerialOrdersZip(orders:ManagerialOrder[],period:ManagerialXmlPeriod){
-  return new Promise<Uint8Array>((resolve,reject)=>{const worker=new Worker(new URL('./managerialXml.worker.ts',import.meta.url),
-    {type:'module'});const close=()=>worker.terminate();
-    worker.onmessage=event=>{const result=event.data as {archive?:ArrayBuffer;error?:string};close();
-      if(result.archive)resolve(new Uint8Array(result.archive));else reject(new Error(result.error??'Falha ao compactar pedidos.'))};
-    worker.onerror=()=>{close();reject(new Error('Falha ao compactar pedidos.'))};worker.postMessage({orders,period});
-  });
+  return Promise.resolve(buildManagerialOrdersZipArchive(orders,period));
+}
+
+function archiveToBase64(archive:Uint8Array){let binary='';const chunkSize=32_768;
+  for(let offset=0;offset<archive.length;offset+=chunkSize)
+    binary+=String.fromCharCode(...archive.subarray(offset,offset+chunkSize));
+  return btoa(binary);
 }
 
 export async function collectManagerialOrderPages(fetchPage:(offset:number,limit:number)=>Promise<{
@@ -71,11 +74,13 @@ export async function collectManagerialOrderPages(fetchPage:(offset:number,limit
 }
 
 export async function downloadManagerialOrdersXml(orders:ManagerialOrder[],period:Omit<ManagerialXmlPeriod,'generatedAt'>){
-  const generatedAt=new Date();const archive=await buildManagerialOrdersZip(orders,{...period,generatedAt:generatedAt.toISOString()});
+  const generatedAt=new Date();let archive:Uint8Array;
+  try{archive=await buildManagerialOrdersZip(orders,{...period,generatedAt:generatedAt.toISOString()})}
+  catch{throw new ManagerialExportError('Não foi possível gerar os arquivos XML do ZIP.')}
   const channel=(period.channel??'todos').replace(/[^a-zA-Z0-9_-]+/g,'-');
   const filename=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}-${channel}-${generatedAt.getTime()}.zip`;
-  if(isTauri()){const path=await invoke<string>('save_managerial_export',archive,{headers:{'x-file-name':filename}});
-    return {filename,path};}
+  if(isTauri()){try{const path=await invoke<string>('save_managerial_export',{filename,archiveBase64:archiveToBase64(archive)});
+    return {filename,path}}catch{throw new ManagerialExportError('Não foi possível salvar o ZIP na pasta Downloads.')}}
   const url=URL.createObjectURL(new Blob([archive.buffer as ArrayBuffer],{type:'application/zip'}));
   const link=document.createElement('a');link.href=url;
   link.download=filename;link.click();

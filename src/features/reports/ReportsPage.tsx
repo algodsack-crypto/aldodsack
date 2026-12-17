@@ -6,7 +6,8 @@ import { useOrganizationRole } from '../../lib/useOrganizationRole';
 import { canPerform } from '../../lib/permissions';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
-import { collectManagerialOrderPages,downloadManagerialOrdersXml,revealManagerialOrdersXml,type ManagerialOrder } from '../../lib/managerialXml';
+import { collectManagerialOrderPages,downloadManagerialOrdersXml,ManagerialExportError,revealManagerialOrdersXml,
+  type ManagerialOrder } from '../../lib/managerialXml';
 
 export type ReportKind='sales'|'profitability'|'inventory'|'sync_health';
 type Row=Record<string,unknown>;
@@ -57,7 +58,8 @@ function Workspace({organizationId}:{organizationId:string}){
       const result=await downloadManagerialOrdersXml(exported,{start,endExclusive:end,channel:channel||null});
       setExportedXmlPath(result.path);
       setMessage(`ZIP gerencial exportado com ${exported.length} arquivo${exported.length===1?'':'s'} XML.`);
-    }catch{setMessage('Não foi possível exportar o ZIP gerencial.');}finally{setExportingXml(false)}
+    }catch(error){setMessage(error instanceof ManagerialExportError?error.message:'Não foi possível exportar o ZIP gerencial.');}
+    finally{setExportingXml(false)}
   }
   async function revealExportedXml(){
     if(!exportedXmlPath)return;

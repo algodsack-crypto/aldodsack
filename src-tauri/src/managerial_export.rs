@@ -1,3 +1,4 @@
+use base64::{Engine, engine::general_purpose::STANDARD};
 use std::{
     fs::{self, OpenOptions},
     io::{self, Write},
@@ -6,6 +7,10 @@ use std::{
 };
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+pub fn decode_archive(encoded: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    STANDARD.decode(encoded)
+}
 
 pub fn valid_filename(filename: &str) -> bool {
     filename.len() <= 160
@@ -78,7 +83,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{save_atomically, save_atomically_with_link, valid_filename};
+    use super::{decode_archive, save_atomically, save_atomically_with_link, valid_filename};
     use std::io::ErrorKind;
 
     #[test]
@@ -92,6 +97,12 @@ mod tests {
             "pedidos-gerenciais-{}.zip",
             "x".repeat(180)
         )));
+    }
+
+    #[test]
+    fn managerial_export_decodes_the_json_safe_archive_payload() {
+        assert_eq!(decode_archive("UEsDBA==").unwrap(), b"PK\x03\x04");
+        assert!(decode_archive("não-é-base64").is_err());
     }
 
     #[test]

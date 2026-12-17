@@ -10,19 +10,14 @@ use tauri::Manager;
 #[tauri::command]
 async fn save_managerial_export(
     app: tauri::AppHandle,
-    request: tauri::ipc::Request<'_>,
+    filename: String,
+    archive_base64: String,
 ) -> Result<String, String> {
-    let filename = request
-        .headers()
-        .get("x-file-name")
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| managerial_export::valid_filename(value))
-        .ok_or_else(|| "Nome inválido para a exportação gerencial.".to_string())?
-        .to_string();
-    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
-        return Err("Conteúdo inválido para a exportação gerencial.".to_string());
-    };
-    let bytes = bytes.clone();
+    if !managerial_export::valid_filename(&filename) {
+        return Err("Nome inválido para a exportação gerencial.".to_string());
+    }
+    let bytes = managerial_export::decode_archive(&archive_base64)
+        .map_err(|_| "Conteúdo inválido para a exportação gerencial.".to_string())?;
     let directory = app
         .path()
         .download_dir()
