@@ -1,7 +1,7 @@
 import { describe,expect,it,vi } from 'vitest';
 import { unzipSync,strFromU8 } from 'fflate';
 import { buildManagerialOrdersXml,buildManagerialOrdersZip,collectManagerialOrderPages,downloadManagerialOrdersXml,
-  type ManagerialOrder } from './managerialXml';
+  ManagerialExportError,type ManagerialOrder } from './managerialXml';
 import { buildManagerialOrdersZipArchive } from './managerialXmlArchive';
 
 const {invoke,isTauri}=vi.hoisted(()=>({invoke:vi.fn(),isTauri:vi.fn()}));
@@ -56,48 +56,30 @@ describe('XML gerencial de pedidos',()=>{
     }
   },15_000);
 
-  it('delega a compactação ao Web Worker e encerra o worker ao concluir',async()=>{
+  it('compacta os pedidos sem depender de Web Worker',async()=>{
     const archive=buildManagerialOrdersZipArchive([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
       generatedAt:'2026-12-14T15:00:00Z'});
-    const postMessage=vi.fn();const terminate=vi.fn();
-    class WorkerStub {
-      onmessage:((event:MessageEvent<{archive:ArrayBuffer}>)=>void)|null=null;
-      onerror:((event:ErrorEvent)=>void)|null=null;
-      postMessage=postMessage.mockImplementation(()=>setTimeout(()=>this.onmessage?.(new MessageEvent('message',{
-        data:{archive:archive.buffer as ArrayBuffer},
-      })),0));
-      terminate=terminate;
-    }
-    vi.stubGlobal('Worker',WorkerStub);
-    const pending=buildManagerialOrdersZip([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
-      generatedAt:'2026-12-14T15:00:00Z'});
-    expect(postMessage).toHaveBeenCalledOnce();
-    expect(terminate).not.toHaveBeenCalled();
-    await expect(pending).resolves.toEqual(archive);
-    expect(terminate).toHaveBeenCalledOnce();
+    vi.stubGlobal('Worker',class {constructor(){throw new Error('Worker indisponível')}});
+    await expect(buildManagerialOrdersZip([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
+      generatedAt:'2026-12-14T15:00:00Z'})).resolves.toEqual(archive);
     vi.unstubAllGlobals();
   });
 
   it('grava o ZIP no desktop e devolve o caminho real usado para revelação',async()=>{
-    const archive=buildManagerialOrdersZipArchive([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML',
-      generatedAt:'2026-12-14T15:00:00Z'});
-    class WorkerStub {
-      onmessage:((event:MessageEvent<{archive:ArrayBuffer}>)=>void)|null=null;
-      onerror:((event:ErrorEvent)=>void)|null=null;
-      postMessage=()=>setTimeout(()=>this.onmessage?.(new MessageEvent('message',{
-        data:{archive:archive.buffer as ArrayBuffer},
-      })),0);
-      terminate=vi.fn();
-    }
-    vi.stubGlobal('Worker',WorkerStub);
     isTauri.mockReturnValue(true);invoke.mockResolvedValue('C:\\Users\\Loja\\Downloads\\pedidos.zip');
     const result=await downloadManagerialOrdersXml([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML'});
-    expect(invoke).toHaveBeenCalledWith('save_managerial_export',expect.any(Uint8Array),{
-      headers:{'x-file-name':expect.stringMatching(/^pedidos-gerenciais-2026-12-07-a-2026-12-14-ML-\d+\.zip$/)},
+    expect(invoke).toHaveBeenCalledWith('save_managerial_export',{
+      filename:expect.stringMatching(/^pedidos-gerenciais-2026-12-07-a-2026-12-14-ML-\d+\.zip$/),
+      archiveBase64:expect.stringMatching(/^[A-Za-z0-9+/]+=*$/),
     });
     expect(result).toEqual({filename:expect.stringMatching(/^pedidos-gerenciais-2026-12-07-a-2026-12-14-ML-\d+\.zip$/),
       path:'C:\\Users\\Loja\\Downloads\\pedidos.zip'});
-    vi.unstubAllGlobals();
+  });
+
+  it('identifica uma falha nativa ao salvar sem expor o erro interno',async()=>{
+    isTauri.mockReturnValue(true);invoke.mockRejectedValue(new Error('erro interno do Windows'));
+    await expect(downloadManagerialOrdersXml([order()],{start:'2026-12-07',endExclusive:'2026-12-14',channel:'ML'}))
+      .rejects.toEqual(new ManagerialExportError('Não foi possível salvar o ZIP na pasta Downloads.'));
   });
 
   it('busca todas as páginas do RPC, inclusive quando o total é múltiplo de 500',async()=>{
