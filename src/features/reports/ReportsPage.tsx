@@ -6,6 +6,7 @@ import { useOrganizationRole } from '../../lib/useOrganizationRole';
 import { canPerform } from '../../lib/permissions';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
+import { collectManagerialOrderPages,downloadManagerialOrdersXml,type ManagerialOrder } from '../../lib/managerialXml';
 
 export type ReportKind='sales'|'profitability'|'inventory'|'sync_health';
 type Row=Record<string,unknown>;
@@ -42,6 +43,18 @@ function Workspace({organizationId}:{organizationId:string}){
     await downloadSpreadsheet(format,definition.columns,reportFileRows(exported,definition.columns),`relatorio-${kind}`,
       Object.fromEntries(definition.columns.map(c=>[c,labels[c]??c])),'Relatório');
   }
+  async function exportManagerialXml(){
+    const client=supabase;if(!client)return;setMessage('Preparando XML gerencial de todos os pedidos…');
+    try{const exported=await collectManagerialOrderPages(async(offset,limit)=>{
+      const {data,error}=await client.rpc('export_sales_orders',{org_id:organizationId,period_start:start,period_end:end,
+        channel_filter:channel||null,page_limit:limit,page_offset:offset});
+      if(error)throw error;const page=(data??[]) as {order_data:ManagerialOrder;total_count:number}[];
+      return {rows:page.map(row=>row.order_data),total:Number(page[0]?.total_count??0)};
+    });
+      downloadManagerialOrdersXml(exported,{start,endExclusive:end,channel:channel||null});
+      setMessage(`XML gerencial exportado com ${exported.length} pedido${exported.length===1?'':'s'}.`);
+    }catch{setMessage('Não foi possível exportar o XML gerencial.');}
+  }
   function choose(value:ReportKind){setKind(value);setPage(0)}
   return <Surface title={definition.title} description="Filtre o período, consulte os resultados e exporte os dados."><div className="filters toolbar"><label>Relatório<select value={kind} onChange={e=>choose(e.target.value as ReportKind)}>
     {(Object.keys(definitions) as ReportKind[]).map(key=><option key={key} value={key}>{definitions[key].title}</option>)}</select></label>
@@ -49,7 +62,9 @@ function Workspace({organizationId}:{organizationId:string}){
     <label>Data final (exclusiva)<input type="date" value={end} onChange={e=>{setEnd(e.target.value);setPage(0)}}/></label>
     <label>Canal<select value={channel} onChange={e=>{setChannel(e.target.value);setPage(0)}}><option value="">Todos</option><option value="ML">Mercado Livre</option><option value="Shopee">Shopee</option></select></label>
     <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('csv')}>Exportar CSV</button>
-    <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('xlsx')}>Exportar XLSX</button></div>
+    <button disabled={!rows.length||!canPerform(role,'reports','export')} onClick={()=>void exportReport('xlsx')}>Exportar XLSX</button>
+    {kind==='sales'&&<button disabled={!rows.length||!canPerform(role,'reports','export')}
+      onClick={()=>void exportManagerialXml()}>Exportar XML gerencial</button>}</div>
     {message&&<p role="status">{message}</p>}
     {!!rows.length&&<div className="table-scroll" tabIndex={0} aria-label={`Resultados de ${definition.title}`}><table><caption>{definition.title}</caption><thead><tr>{definition.columns.map(c=><th scope="col" key={c}>{labels[c]??c}</th>)}</tr></thead>
       <tbody>{rows.map((row,index)=><tr key={`${page}-${index}`}>{definition.columns.map(c=><td key={c}>{String(row[c]??'—')}</td>)}</tr>)}</tbody></table></div>}

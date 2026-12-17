@@ -1,11 +1,36 @@
-import { fireEvent,render,screen } from '@testing-library/react';
-import { expect,test,vi } from 'vitest';
-import { reportFileRows } from './ReportsPage';
+import { cleanup,fireEvent,render,screen } from '@testing-library/react';
+import { afterEach,expect,test,vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import ReportsPage, { reportFileRows } from './ReportsPage';
 import { DashboardCards } from '../dashboard/DashboardPage';
 import { NotificationList } from '../notifications/NotificationCenter';
 
+const {rpc,downloadXml}=vi.hoisted(()=>({rpc:vi.fn(),downloadXml:vi.fn()}));
+vi.mock('../../lib/useOrganizationRole',()=>({useOrganizationRole:()=> 'manager'}));
+vi.mock('../../lib/managerialXml',async importOriginal=>({...(await importOriginal<typeof import('../../lib/managerialXml')>()),
+  downloadManagerialOrdersXml:downloadXml}));
+vi.mock('../../lib/supabase',()=>({supabase:{rpc,from:()=>({select:()=>{let from=0;const builder={order:()=>builder,
+  range:(start:number)=>{from=start;return builder;},then:(resolve:(value:{data:{id:string;name:string}[];error:null})=>void)=>
+    Promise.resolve({data:from===0?[{id:'org',name:'Loja'}]:[],error:null}).then(resolve)};return builder;}})}}));
+
+afterEach(()=>{cleanup();rpc.mockReset();downloadXml.mockReset()});
+
 test('prepara colunas estáveis sem vazar metadados de paginação',()=>{
   expect(reportFileRows([{channel:'ML',orders:2,total_count:90}],['channel','orders'])).toEqual([{channel:'ML',orders:2}]);
+});
+
+test('exporta em XML todos os pedidos do período selecionado',async()=>{
+  rpc.mockImplementation(async(name:string)=>name==='report_sales'
+    ? {data:[{period_date:'2026-12-07',channel:'ML',currency:'BRL',orders:1,total_count:1}],error:null}
+    : {data:[{order_data:{external_order_id:'ML-1',channel:'ML',status:'paid',currency:'BRL',created_at:'2026-12-07T12:00:00Z',
+      sales_recognized_at:'2026-12-07T12:05:00Z',subtotal_minor:1000,discount_minor:0,fee_minor:0,freight_minor:0,
+      tax_minor:0,total_minor:1000,refunded_minor:0,customer:{name:null,email:null,phone:null},items:[],payments:[],refunds:[]},
+      total_count:1}],error:null});
+  render(<ReportsPage/>);
+  const button=await screen.findByRole('button',{name:'Exportar XML gerencial'});await userEvent.click(button);
+  expect(rpc).toHaveBeenCalledWith('export_sales_orders',expect.objectContaining({page_limit:500,page_offset:0}));
+  expect(downloadXml).toHaveBeenCalledWith([expect.objectContaining({external_order_id:'ML-1'})],expect.objectContaining({channel:null}));
+  expect(await screen.findByText('XML gerencial exportado com 1 pedido.')).toBeTruthy();
 });
 
 test('permite alterar estado e dispensar uma notificação',()=>{
