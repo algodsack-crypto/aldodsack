@@ -17,6 +17,20 @@ pub fn valid_filename(filename: &str) -> bool {
 }
 
 pub fn save_atomically(directory: &Path, filename: &str, bytes: &[u8]) -> io::Result<PathBuf> {
+    save_atomically_with_link(directory, filename, bytes, |from, to| {
+        fs::hard_link(from, to)
+    })
+}
+
+fn save_atomically_with_link<F>(
+    directory: &Path,
+    filename: &str,
+    bytes: &[u8],
+    link: F,
+) -> io::Result<PathBuf>
+where
+    F: FnOnce(&Path, &Path) -> io::Result<()>,
+{
     let target = directory.join(filename);
     let sequence = TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let temporary = directory.join(format!(
@@ -31,7 +45,28 @@ pub fn save_atomically(directory: &Path, filename: &str, bytes: &[u8]) -> io::Re
             .open(&temporary)?;
         file.write_all(bytes)?;
         file.sync_all()?;
-        fs::hard_link(&temporary, &target)?;
+        if let Err(link_error) = link(&temporary, &target) {
+            if link_error.kind() == io::ErrorKind::AlreadyExists {
+                return Err(link_error);
+            }
+            let mut destination_created = false;
+            let fallback = (|| {
+                let mut source = fs::File::open(&temporary)?;
+                let mut destination = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)?;
+                destination_created = true;
+                io::copy(&mut source, &mut destination)?;
+                destination.sync_all()
+            })();
+            if fallback.is_err() && destination_created {
+                let _ = fs::remove_file(&target);
+            }
+            if fallback.is_err() {
+                fallback?;
+            }
+        }
         fs::remove_file(&temporary)?;
         Ok(target)
     })();
@@ -43,7 +78,7 @@ pub fn save_atomically(directory: &Path, filename: &str, bytes: &[u8]) -> io::Re
 
 #[cfg(test)]
 mod tests {
-    use super::{save_atomically, valid_filename};
+    use super::{save_atomically, save_atomically_with_link, valid_filename};
     use std::io::ErrorKind;
 
     #[test]
@@ -70,6 +105,35 @@ mod tests {
         let error = save_atomically(&directory, filename, b"segundo").unwrap_err();
         assert_eq!(error.kind(), ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(path).unwrap(), b"primeiro");
+        assert!(std::fs::read_dir(&directory).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".part")
+        }));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn managerial_export_falls_back_when_downloads_reject_hard_links() {
+        let directory = std::env::temp_dir().join(format!(
+            "algod-managerial-export-no-links-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let filename = "pedidos-gerenciais-2026-12-07-a-2026-12-18-ML-456.zip";
+
+        let path = save_atomically_with_link(&directory, filename, b"arquivo zip", |_, _| {
+            Err(std::io::Error::new(
+                ErrorKind::Unsupported,
+                "hard links indisponíveis",
+            ))
+        })
+        .unwrap();
+
+        assert_eq!(std::fs::read(path).unwrap(), b"arquivo zip");
         assert!(std::fs::read_dir(&directory).unwrap().all(|entry| {
             !entry
                 .unwrap()
