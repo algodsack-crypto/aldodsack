@@ -20,6 +20,7 @@ test('prepara colunas estáveis sem vazar metadados de paginação',()=>{
 });
 
 test('exporta em XML todos os pedidos do período selecionado',async()=>{
+  downloadXml.mockResolvedValue({filename:'pedidos-gerenciais.zip',path:null});
   rpc.mockImplementation(async(name:string)=>name==='report_sales'
     ? {data:[{period_date:'2026-12-07',channel:'ML',currency:'BRL',orders:1,total_count:1}],error:null}
     : {data:[{order_data:{external_order_id:'ML-1',channel:'ML',status:'paid',currency:'BRL',created_at:'2026-12-07T12:00:00Z',
@@ -34,7 +35,8 @@ test('exporta em XML todos os pedidos do período selecionado',async()=>{
 });
 
 test('permite localizar no Explorador o XML gerencial exportado',async()=>{
-  downloadXml.mockReturnValue('pedidos-gerenciais-2026-12-07-a-2026-12-17.zip');
+  downloadXml.mockResolvedValue({filename:'pedidos-gerenciais-2026-12-07-a-2026-12-17.zip',
+    path:'C:\\Users\\Loja\\Downloads\\pedidos-gerenciais-2026-12-07-a-2026-12-17.zip'});
   rpc.mockImplementation(async(name:string)=>name==='report_sales'
     ? {data:[{period_date:'2026-12-07',channel:'ML',currency:'BRL',orders:1,total_count:1}],error:null}
     : {data:[{order_data:{external_order_id:'ML-1',channel:'ML',status:'paid',currency:'BRL',created_at:'2026-12-07T12:00:00Z',
@@ -44,7 +46,7 @@ test('permite localizar no Explorador o XML gerencial exportado',async()=>{
   render(<ReportsPage/>);
   await userEvent.click(await screen.findByRole('button',{name:'Exportar XML gerencial (ZIP)'}));
   await userEvent.click(await screen.findByRole('button',{name:'Mostrar arquivo na pasta'}));
-  expect(revealXml).toHaveBeenCalledWith('pedidos-gerenciais-2026-12-07-a-2026-12-17.zip');
+  expect(revealXml).toHaveBeenCalledWith('C:\\Users\\Loja\\Downloads\\pedidos-gerenciais-2026-12-07-a-2026-12-17.zip');
 });
 
 test('permite alterar estado e dispensar uma notificação',()=>{

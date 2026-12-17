@@ -1,4 +1,5 @@
-import { strToU8,zipSync } from 'fflate';
+import { strToU8,zip } from 'fflate';
+import { invoke,isTauri } from '@tauri-apps/api/core';
 
 export type ManagerialOrderItem={sku:string;title:string;quantity:number;unit_price_minor:number;discount_minor:number;
   fee_minor:number;freight_minor:number;tax_minor:number;total_minor:number;currency:string};
@@ -11,7 +12,10 @@ export type ManagerialOrder={external_order_id:string;channel:string;status:stri
   items:ManagerialOrderItem[];payments:ManagerialPayment[];refunds:ManagerialRefund[]};
 export type ManagerialXmlPeriod={start:string;endExclusive:string;channel:string|null;generatedAt:string};
 
-const xmlEscape=(value:unknown)=>String(value??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const xmlText=(value:unknown)=>Array.from(String(value??'')).filter(char=>{const code=char.codePointAt(0)??0;
+  return code===9||code===10||code===13||(code>=32&&code<=0xD7FF)||(code>=0xE000&&code<=0xFFFD)||code>=0x10000;
+}).join('');
+const xmlEscape=(value:unknown)=>xmlText(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
   .replaceAll('"','&quot;').replaceAll("'",'&apos;');
 const attributes=(values:Record<string,unknown>)=>Object.entries(values).map(([key,value])=>` ${key}="${xmlEscape(value)}"`).join('');
 
@@ -52,11 +56,11 @@ ${body}
 export function buildManagerialOrdersZip(orders:ManagerialOrder[],period:ManagerialXmlPeriod){
   const width=Math.max(6,String(orders.length).length);const files:Record<string,Uint8Array>={};
   orders.forEach((order,index)=>{const safeId=order.external_order_id.replace(/[^a-zA-Z0-9._-]+/g,'-')
-    .replace(/^-+|-+$/g,'')||'sem-id';
+    .replace(/^-+|-+$/g,'').slice(0,80)||'sem-id';
     files[`XML/pedido-${String(index+1).padStart(width,'0')}-${safeId}.xml`]=
       strToU8(buildManagerialOrdersXml([order],period));
   });
-  return zipSync(files,{level:6});
+  return new Promise<Uint8Array>((resolve,reject)=>zip(files,{level:6},(error,data)=>error?reject(error):resolve(data)));
 }
 
 export async function collectManagerialOrderPages(fetchPage:(offset:number,limit:number)=>Promise<{
@@ -68,19 +72,20 @@ export async function collectManagerialOrderPages(fetchPage:(offset:number,limit
   }
 }
 
-export function downloadManagerialOrdersXml(orders:ManagerialOrder[],period:Omit<ManagerialXmlPeriod,'generatedAt'>){
-  const zip=buildManagerialOrdersZip(orders,{...period,generatedAt:new Date().toISOString()});
-  const url=URL.createObjectURL(new Blob([zip],{type:'application/zip'}));
-  const link=document.createElement('a');link.href=url;
+export async function downloadManagerialOrdersXml(orders:ManagerialOrder[],period:Omit<ManagerialXmlPeriod,'generatedAt'>){
+  const archive=await buildManagerialOrdersZip(orders,{...period,generatedAt:new Date().toISOString()});
   const filename=`pedidos-gerenciais-${period.start}-a-${period.endExclusive}.zip`;
+  if(isTauri()){const path=await invoke<string>('save_managerial_export',archive,{headers:{'x-file-name':filename}});
+    return {filename,path};}
+  const url=URL.createObjectURL(new Blob([Uint8Array.from(archive)],{type:'application/zip'}));
+  const link=document.createElement('a');link.href=url;
   link.download=filename;link.click();
   setTimeout(()=>URL.revokeObjectURL(url),0);
-  return filename;
+  return {filename,path:null};
 }
-import { downloadDir,join } from '@tauri-apps/api/path';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 
 
-export async function revealManagerialOrdersXml(filename:string){
-  await revealItemInDir(await join(await downloadDir(),filename));
+export async function revealManagerialOrdersXml(path:string){
+  await revealItemInDir(path);
 }
