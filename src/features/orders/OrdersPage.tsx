@@ -12,6 +12,19 @@ type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:num
   error?:string;source?:string};
 type AgendaResult={orders:string[];dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
   shipmentSubstatus:string|null;error?:string};
+const labelStateNames={ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'Aguardando NF-e',
+  printed:'Impressa',packing:'Em separação',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
+type LabelState=keyof typeof labelStateNames;
+export function labelState(result?:AgendaResult):LabelState{
+  if(!result||result.error||!result.shipmentStatus)return 'unknown';
+  if(['shipped','delivered','returned','not_delivered'].includes(result.shipmentStatus))return 'sent';
+  if(result.shipmentSubstatus==='ready_to_print')return 'ready';
+  if(result.shipmentSubstatus==='buffered')return 'buffered';
+  if(result.shipmentSubstatus==='invoice_pending')return 'invoice_pending';
+  if(result.shipmentSubstatus==='printed')return 'printed';
+  if(result.shipmentSubstatus==='in_packing_list')return 'packing';
+  return 'other';
+}
 const invoiceLabels:Record<string,string>={authorized:'Autorizada',pending:'Em processamento',rejected:'Rejeitada',cancelled:'Cancelada'};
 function invoiceSummary(result?:InvoiceResult){
   if(result?.error)return result.error;
@@ -64,7 +77,8 @@ function OrderList({organizationId}:{organizationId:string}){
   const [selected,setSelected]=useState<string[]>([]),[invoiceResults,setInvoiceResults]=useState<Record<string,InvoiceResult>>({});
   const [agenda,setAgenda]=useState<Record<string,AgendaResult>>({}),[agendaProgress,setAgendaProgress]=useState(0);
   const [invoiceMessage,setInvoiceMessage]=useState(''),[invoiceBusy,setInvoiceBusy]=useState(false);
-  const [query,setQuery]=useState(''),[day,setDay]=useState(localDay(new Date())),[page,setPage]=useState(0);
+  const [query,setQuery]=useState(''),[labelFilter,setLabelFilter]=useState<LabelState|''>('');
+  const [day,setDay]=useState(localDay(new Date())),[page,setPage]=useState(0);
   const [today,setToday]=useState(localDay(new Date()));
   useEffect(()=>{const timer=setInterval(()=>setToday(localDay(new Date())),60_000);return()=>clearInterval(timer)},[]);
   useEffect(()=>{let active=true; async function load(){if(!supabase)return;
@@ -101,11 +115,13 @@ function OrderList({organizationId}:{organizationId:string}){
   const chosenDay=buckets.includes(day)?day:today;
   const matches=(row:Order)=>!query.trim()||`${row.external_order_id} ${row.customer_name??''}`.toLocaleLowerCase('pt-BR')
     .includes(query.trim().toLocaleLowerCase('pt-BR'));
-  const dayOrders=orders.filter(row=>agendaBucket(agenda[row.id],today)===chosenDay&&matches(row));
+  const dayOrders=orders.filter(row=>agendaBucket(agenda[row.id],today)===chosenDay&&matches(row)
+    &&(!labelFilter||labelState(agenda[row.id])===labelFilter));
   const currentPage=Math.min(page,Math.max(0,Math.ceil(dayOrders.length/50)-1));
   const visible=dayOrders.slice(currentPage*50,(currentPage+1)*50);
   const selectedRows=visible.filter(row=>selected.includes(row.id));
-  useEffect(()=>{setSelected([]);setPage(0)},[chosenDay,query]);
+  useEffect(()=>{setSelected([]);setPage(0)},[chosenDay,query,labelFilter]);
+  useEffect(()=>{setSelected(current=>current.filter(id=>visible.some(row=>row.id===id)))},[visible.map(row=>row.id).join(',')]);
   useEffect(()=>{if(!visible.length||!supabase)return;let active=true;
     async function refresh(){for(const rows of accountBatches(visible)){
       try{const {data,error}=await supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
@@ -167,26 +183,29 @@ function OrderList({organizationId}:{organizationId:string}){
         onClick={()=>setDay(value)}>{tabLabel(value)} <span>{orders.filter(row=>agendaBucket(agenda[row.id],today)===value).length}</span></button>)}
     </div>
     <div className="toolbar fiscal-toolbar"><label>Buscar pedido ou cliente<input value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/></label>
+      <label>Situação da etiqueta<select value={labelFilter} onChange={e=>setLabelFilter(e.target.value as LabelState|'')}>
+        <option value="">Todas</option>{Object.entries(labelStateNames).map(([value,name])=><option key={value} value={value}>{name}</option>)}
+      </select></label>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('csv')}>Exportar CSV</button>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
     {agendaProgress<orders.length&&<p role="status">Conferindo prazos de envio: {agendaProgress} de {orders.length} vendas. Os dias são preenchidos conforme a consulta avança.</p>}
     <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.filter(row=>row.marketplace_account_id===visible[0].marketplace_account_id).map(row=>row.id))}>
       Selecionar os 50 desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
-      <span>{selected.length} de 50 selecionados</span>
+      <span>{selectedRows.length} de 50 selecionados</span>
       <button disabled={!selectedRows.length||invoiceBusy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
       <button disabled={!selectedRows.length||invoiceBusy||selectedRows.some(row=>agenda[row.id]?.shipmentSubstatus!=='ready_to_print')}
         onClick={()=>void downloadInvoiceFile('label',selectedRows)}>Baixar etiquetas</button></div>
     {invoiceMessage&&<p role="status">{invoiceMessage}</p>}
     {message?<p role="status">{message}</p>:!dayOrders.length?<p role="status">{agendaProgress<orders.length
-      ?'Classificando os prazos de envio. Os pedidos aparecerão aqui conforme a consulta avança.':'Nenhuma venda nesta página.'}</p>:
+      ?'Classificando os prazos de envio. Os pedidos aparecerão aqui conforme a consulta avança.':
+        labelFilter?'Nenhum pedido com essa situação de etiqueta neste dia.':'Nenhuma venda nesta página.'}</p>:
       <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Pedido</th><th>Cliente</th><th>Prazo de envio</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
       <tbody>{visible.map(row=><tr key={row.id}><td><input type="checkbox" aria-label={`Selecionar pedido ${row.external_order_id}`}
         checked={selected.includes(row.id)} disabled={row.channel!=='ML'||row.status!=='paid'||invoiceBusy}
         onChange={()=>toggle(row.id)}/></td><td>{row.external_order_id}</td><td>{row.customer_name??'—'}</td>
       <td>{agenda[row.id]?.dispatchAt?new Date(agenda[row.id].dispatchAt!).toLocaleString('pt-BR',{timeZone:zone}):
         agenda[row.id]?.error?'Prazo indisponível':'A confirmar'}</td>
-      <td>{agenda[row.id]?.shipmentSubstatus==='ready_to_print'?'Pronta':agenda[row.id]?.shipmentSubstatus==='buffered'?'Aguardando liberação':
-        agenda[row.id]?.shipmentStatus==='shipped'?'Enviada':'A verificar'}</td>
+      <td>{labelStateNames[labelState(agenda[row.id])]}</td>
       <td>{row.currency&&row.total_minor!=null?`${row.currency} ${(row.total_minor/100).toFixed(2)}`:'—'}</td>
       <td>{invoiceSummary(invoiceResults[row.id])}
         {invoiceResults[row.id]?.invoice?.status==='authorized'&&<span> <button disabled={invoiceBusy}
