@@ -5,12 +5,16 @@ type Config = { clientId: string; clientSecret: string; redirect: string };
 export type MercadoPagoTransaction = {
   org: string; account: string; session: string; hash: string; verifier: string; expires: number;
 };
-export type MercadoPagoGrant = { access_token: string; refresh_token: string; expires_in: number; user_id: number };
+export type MercadoPagoGrant = {
+  access_token: string; refresh_token?: string; expires_in: number; user_id: number;
+  grant_type?: 'client_credentials';
+};
 type Identity = { actor: string; session: string };
 type Store = {
   start(value: MercadoPagoTransaction): Promise<void>;
   consume(hash: string): Promise<MercadoPagoTransaction | null>;
   connect(value: MercadoPagoTransaction, seller: string, grant: MercadoPagoGrant): Promise<void>;
+  connectOwn(org: string, account: string, actor: string, seller: string, grant: MercadoPagoGrant): Promise<void>;
   disconnect(org: string, account: string, actor: string): Promise<boolean>;
   status(org: string, account: string): Promise<{ status: string; capabilities: string[] }>;
 };
@@ -21,22 +25,22 @@ const random = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
 const digest = async (value: string) => new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value)));
 const hex = (value: Uint8Array) => Array.from(value, byte => byte.toString(16).padStart(2, '0')).join('');
 
-function parseGrant(value: unknown): MercadoPagoGrant {
+function parseGrant(value: unknown, refreshRequired = true): MercadoPagoGrant {
   const grant = value as Partial<MercadoPagoGrant>;
   if (!grant || typeof grant.access_token !== 'string' || !grant.access_token ||
-    typeof grant.refresh_token !== 'string' || !grant.refresh_token ||
+    (refreshRequired && (typeof grant.refresh_token !== 'string' || !grant.refresh_token)) ||
     !Number.isSafeInteger(grant.expires_in) || Number(grant.expires_in) <= 0 ||
     !Number.isSafeInteger(grant.user_id) || Number(grant.user_id) <= 0) throw Error('provider_error');
   return grant as MercadoPagoGrant;
 }
 
-async function exchange(config: Config, fields: Record<string, string>, http: typeof fetch) {
+async function exchange(config: Config, fields: Record<string, string>, http: typeof fetch, refreshRequired = true) {
   try {
     const response = await http('https://api.mercadopago.com/oauth/token', {
       method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ client_id: config.clientId, client_secret: config.clientSecret, ...fields }),
     });
-    if (response.ok) return parseGrant(await response.json());
+    if (response.ok) return parseGrant(await response.json(), refreshRequired);
   } catch { /* Provider diagnostics may contain credentials. */ }
   throw Error('provider_error');
 }
@@ -45,6 +49,18 @@ export function mercadoPagoOAuth(config: Config, store: Store, http: typeof fetc
   const redirect = new URL(config.redirect);
   if (redirect.protocol !== 'https:' || redirect.username || redirect.password || redirect.hash) throw Error('invalid_redirect');
   return {
+    async connectOwn(org: string, account: string, actor: string) {
+      const grant = { ...await exchange(config, { grant_type: 'client_credentials' }, http, false),
+        grant_type: 'client_credentials' as const };
+      const response = await http('https://api.mercadopago.com/users/me', {
+        redirect: 'error', headers: { Authorization: 'Bearer ' + grant.access_token },
+      });
+      if (!response.ok) throw Error('provider_error');
+      const profile = await response.json();
+      if (!Number.isSafeInteger(profile.id) || String(profile.id) !== String(grant.user_id)) throw Error('ownership');
+      await store.connectOwn(org, account, actor, String(profile.id), grant);
+      return 'connected';
+    },
     async start(org: string, account: string, session: string) {
       const state = random(), verifier = random();
       await store.start({ org, account, session, verifier, hash: hex(await digest(state)), expires: Date.now() + 600_000 });
@@ -102,8 +118,10 @@ export function mercadoPagoHandler(
       if (!config || !service) return json({ erro: 'Integração não configurada.' }, 503);
       if (input.action === 'status') return json(await service.status(input.org, input.account));
       if (input.action === 'disconnect') return json({ disconnected: await service.disconnect(input.org, input.account, identity.actor) });
+      if (input.action === 'start_oauth') return json({ url: await service.start(input.org, input.account, identity.session) });
       if (input.action && input.action !== 'start') return json({}, 400);
-      return json({ url: await service.start(input.org, input.account, identity.session) });
+      await service.connectOwn(input.org, input.account, identity.actor);
+      return json({ connected: true });
     } catch { return json({ erro: 'Não foi possível concluir a conexão.' }, 400); }
   };
 }

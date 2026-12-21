@@ -37,6 +37,13 @@ export function canAuthorizeProvider(configuration?:Pick<ProviderConfiguration,'
   return configuration?.configured===true&&(configuration.channel!=='Shopee'||configuration.approved===true);
 }
 
+export function interpretConnectionStart(value:unknown):
+  {kind:'connected'}|{kind:'authorize';url:string}|{kind:'error'} {
+  if(value&&typeof value==='object'&&(value as {connected?:unknown}).connected===true)return{kind:'connected'};
+  const url=value&&typeof value==='object'?(value as {url?:unknown}).url:null;
+  return typeof url==='string'&&url.startsWith('https://')?{kind:'authorize',url}:{kind:'error'};
+}
+
 export function ProviderCredentialsForm({ channel, configured, onSave }: {
   channel: ProviderChannel; configured: boolean;
   onSave: (value: { publicId:string;secret:string }) => void|Promise<void>;
@@ -265,9 +272,13 @@ function Accounts({ organizationId }: { organizationId: string }) {
     const { data, error: problem } = await supabase.functions.invoke(functionName, {
       body: { org: organizationId, account: account.id, action: 'start' },
     });
-    if (problem || typeof data?.url !== 'string') setError('Não foi possível iniciar a conexão.');
-    else {
-      await openUrl(data.url);
+    const result=problem?{kind:'error' as const}:interpretConnectionStart(data);
+    if(result.kind==='error')setError('Não foi possível iniciar a conexão.');
+    else if(result.kind==='connected'){
+      setMessage('Mercado Pago conectado com segurança à conta da aplicação.');
+      await load();
+    }else{
+      await openUrl(result.url);
       setMessage('Conclua a autorização no navegador. O estado será atualizado automaticamente.');
       const poll = window.setInterval(() => void load().catch(() => {}), 2500);
       window.setTimeout(() => window.clearInterval(poll), 120000);

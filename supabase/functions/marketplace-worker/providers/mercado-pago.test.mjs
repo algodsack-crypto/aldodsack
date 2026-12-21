@@ -84,6 +84,19 @@ test('refresh uses the official grant and exposes no credentials in errors', asy
     Response.json({ message: 'contains private' }, { status: 401 })), error => error.message === 'provider_error');
 });
 
+test('renews an own-account token with client credentials', async () => {
+  const { createMercadoPagoClientToken } = await import('./mercado-pago.ts');
+  let body;
+  const grant = await createMercadoPagoClientToken({ clientId: 'app', clientSecret: 'private' }, async (_url, init) => {
+    body = JSON.parse(init.body);
+    return Response.json({ access_token: 'OWNER', expires_in: 21600, user_id: 987654321 });
+  });
+  assert.deepEqual(body, { client_id: 'app', client_secret: 'private', grant_type: 'client_credentials' });
+  assert.deepEqual(grant, {
+    access_token: 'OWNER', expires_in: 21600, user_id: 987654321, grant_type: 'client_credentials',
+  });
+});
+
 test('persists normalized payment/refunds through Task 4 RPC payloads with an exact order match', async () => {
   const { ingestMercadoPagoEvents } = await import('./mercado-pago.ts');
   const api = (await import('./mercado-pago.ts')).mercadoPagoProvider(

@@ -2,7 +2,10 @@ import { providerError } from '../../_shared/integrations/helpers.ts';
 
 type Account = { seller: string; token: string };
 type OAuthConfig = { clientId: string; clientSecret: string };
-type Grant = { access_token: string; refresh_token: string; expires_in: number; user_id: number };
+type Grant = {
+  access_token: string; refresh_token?: string; expires_in: number; user_id: number;
+  grant_type?: 'client_credentials';
+};
 
 export type MercadoPagoEvent = {
   event_id: string;
@@ -52,13 +55,25 @@ export function toMinor(value: unknown) {
   return minor;
 }
 
-function grant(value: unknown): Grant {
+function grant(value: unknown, refreshRequired = true): Grant {
   const candidate = value as Partial<Grant>;
   if (!candidate || typeof candidate.access_token !== 'string' || !candidate.access_token ||
-    typeof candidate.refresh_token !== 'string' || !candidate.refresh_token ||
+    (refreshRequired && (typeof candidate.refresh_token !== 'string' || !candidate.refresh_token)) ||
     !Number.isSafeInteger(candidate.expires_in) || Number(candidate.expires_in) <= 0 ||
     !Number.isSafeInteger(candidate.user_id) || Number(candidate.user_id) <= 0) throw Error('provider_error');
   return candidate as Grant;
+}
+
+export async function createMercadoPagoClientToken(config: OAuthConfig, http: typeof fetch) {
+  try {
+    const response = await http('https://api.mercadopago.com/oauth/token', {
+      method: 'POST', redirect: 'error', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client_id: config.clientId, client_secret: config.clientSecret,
+        grant_type: 'client_credentials' }),
+    });
+    if (response.ok) return { ...grant(await response.json(), false), grant_type: 'client_credentials' as const };
+  } catch { /* Provider diagnostics and request data can contain credentials. */ }
+  throw Error('provider_error');
 }
 
 export async function refreshMercadoPagoToken(config: OAuthConfig, refreshToken: string, http: typeof fetch) {
