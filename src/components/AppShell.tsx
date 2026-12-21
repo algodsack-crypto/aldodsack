@@ -22,7 +22,7 @@ const groups: Array<{ label: string; items: NavigationItem[] }> = [
   { label: 'Operação', items: [
     { route: 'catalog', label: 'Catálogo', icon: 'catalog', module: 'catalog' },
     { route: 'inventory', label: 'Estoque', icon: 'inventory', module: 'inventory' },
-    { route: 'orders', label: 'Pedidos', icon: 'orders', module: 'orders' },
+    { route: 'orders', label: 'Emissão de NF-e', icon: 'orders', module: 'orders' },
   ] },
   { label: 'Canais', items: [
     { route: 'mappings', label: 'Vínculos', icon: 'mappings', module: 'mappings' },

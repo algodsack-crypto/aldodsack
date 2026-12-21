@@ -5,6 +5,7 @@ import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
 import { invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
+import { shipmentSchedule } from './agenda.ts';
 
 type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string };
 type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
@@ -34,7 +35,7 @@ Deno.serve(async request=>{
   try{
     const body=await request.json() as Record<string,unknown>;
     const org=body.org,action=body.action,ids=body.orderIds;
-    if(!validUuid(org)||!['status','emit','document','label'].includes(String(action))||!Array.isArray(ids)||
+    if(!validUuid(org)||!['agenda','status','emit','document','label'].includes(String(action))||!Array.isArray(ids)||
       ids.length<1||ids.length>50||ids.some(id=>!validUuid(id))||new Set(ids).size!==ids.length)return json({error:'invalid_request'},400);
     const actor=await authenticate(request,org);if(!actor)return json({error:'unauthorized'},401);
     const permission=action==='emit'?'write':'read';
@@ -64,6 +65,7 @@ Deno.serve(async request=>{
     const seller=String(stored.seller),base='https://api.mercadolibre.com';
     async function api(path:string,method='GET',payload?:unknown){
       const response=await fetch(base+path,{method,redirect:'error',headers:{Authorization:'Bearer '+token,
+        ...(path.startsWith('/shipments/')?{'X-Format-New':'true'}:{}),
         ...(payload===undefined?{}:{'Content-Type':'application/json'})},...(payload===undefined?{}:{body:JSON.stringify(payload)})});
       return response;
     }
@@ -73,6 +75,42 @@ Deno.serve(async request=>{
       if(!response.ok)throw new InvoiceLookupError(response.status);
       const value=await response.json() as Invoice|Invoice[];
       return Array.isArray(value)?value[0]??null:value;
+    }
+    if(action==='agenda'){
+      const cached=await db`select * from ml_private.fiscal_agenda where org=${org} and order_id=any(${ids}::uuid[])`;
+      const byId=new Map(cached.map(row=>[String(row.order_id),row]));
+      const results=await mapInBatches(orders,5,async order=>{
+        const row=byId.get(order.id);
+        const completed=['shipped','delivered','returned','cancelled'].includes(String(row?.shipment_status??''));
+        const oldDeadline=row?.dispatch_at&&Date.now()-new Date(row.dispatch_at).getTime()>7*24*60*60_000;
+        const maxAge=completed||oldDeadline?24*60*60_000:row?.dispatch_at?15*60_000:60*60_000;
+        const fresh=row&&Date.now()-new Date(row.checked_at).getTime()<maxAge;
+        if(fresh)return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
+          shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus};
+        try{
+          const remote=await api('/orders/'+order.external_order_id);
+          if(!remote.ok)throw Error('order_unavailable');
+          const value=await remote.json() as RemoteOrder;
+          if(String(value.id)!==order.external_order_id||String(value.seller?.id)!==seller)throw Error('order_ownership');
+          let shipmentId:string|null=null,dispatchAt:string|null=null,labelAt:string|null=null;
+          let shipmentStatus:string|null=null,shipmentSubstatus:string|null=null;
+          if(value.shipping?.id){
+            shipmentId=String(value.shipping.id);
+            const response=await api('/shipments/'+shipmentId);
+            if(!response.ok)throw Error('shipment_unavailable');
+            const shipment=shipmentSchedule(await response.json(),shipmentId,seller);
+            dispatchAt=shipment.dispatchAt;labelAt=shipment.labelAt;
+            shipmentStatus=shipment.shipmentStatus;shipmentSubstatus=shipment.shipmentSubstatus;
+          }
+          await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,checked_at)
+            values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},now())
+            on conflict(org,order_id) do update set shipment_id=excluded.shipment_id,dispatch_at=excluded.dispatch_at,
+              label_available_at=excluded.label_available_at,shipment_status=excluded.shipment_status,
+              shipment_substatus=excluded.shipment_substatus,checked_at=now()`;
+          return {orders:[order.external_order_id],dispatchAt,labelAt,shipmentStatus,shipmentSubstatus};
+        }catch{return {orders:[order.external_order_id],error:'Prazo indisponível no Mercado Livre.'}}
+      });
+      return json({results});
     }
     if(action==='document'||action==='label'){
       if(action==='label'){
@@ -101,16 +139,18 @@ Deno.serve(async request=>{
           'Cache-Control':'no-store'}});
       }
     }
+    if(action==='status')return json({results:await mapInBatches(orders,5,async order=>{
+      try{const invoice=await invoiceFor(order.external_order_id);
+        return {orders:[order.external_order_id],invoice:invoice?safeInvoice(invoice):null};
+      }catch(error){return {orders:[order.external_order_id],error:error instanceof InvoiceLookupError&&error.status===403
+        ?'Acesso à NF-e negado pelo Mercado Livre (HTTP 403).':'Não foi possível consultar a NF-e.'}}
+    })});
     const remoteOrders=await mapInBatches(orders,5,async order=>{
       const response=await api('/orders/'+order.external_order_id);if(!response.ok)throw Error('order_lookup_failed');
       const value=await response.json() as RemoteOrder;
       if(String(value.id)!==order.external_order_id||String(value.seller?.id)!==seller)throw Error('order_ownership');
       return {id:order.external_order_id,pack_id:value.pack_id,status:value.status,localStatus:order.status};
     });
-    if(action==='status')return json({results:await mapInBatches(remoteOrders,5,async order=>{
-      const invoice=await invoiceFor(order.id);
-      return {orders:[order.id],invoice:invoice?safeInvoice(invoice):null};
-    })});
     const packIds=[...new Set(remoteOrders.map(o=>o.pack_id).filter((id):id is number=>Number.isSafeInteger(id)&&Number(id)>0))];
     const packs=new Map<number,string[]>();
     for(const pack of packIds){
