@@ -27,6 +27,7 @@ async function invoiceRequestError(problem:unknown){
   if(code==='select_all_pack_orders')return 'Selecione todos os pedidos do mesmo carrinho para emitir uma única NF-e.';
   if(code==='select_one_account')return 'Selecione pedidos de uma única conta do Mercado Livre.';
   if(code==='reconnect_required')return 'Reconecte a conta do Mercado Livre em Integrações.';
+  if(code==='invoice_access_denied')return 'O Mercado Livre negou acesso à consulta fiscal (HTTP 403). Confirme a liberação da API Fiscal para esta aplicação.';
   return 'Não foi possível concluir. Confira a conexão e os pedidos selecionados.';
 }
 export function filterOrders(orders:Order[],query:string,channel:string,status:string){const term=query.trim().toLocaleLowerCase('pt-BR');

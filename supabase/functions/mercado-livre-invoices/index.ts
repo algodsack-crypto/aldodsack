@@ -3,17 +3,19 @@ import { loadProviderConfiguration } from '../_shared/integrations/provider-conf
 import { rotate } from '../mercado-livre-oauth/index.ts';
 import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
-import { invoiceGroups } from './groups.ts';
+import { invoiceGroups, mapInBatches } from './groups.ts';
+import { invoiceDocumentPath } from './documents.ts';
 
 type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string };
 type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
-type Invoice = { id?:number|string; status?:string; invoice_number?:number; invoice_series?:string;
+type Invoice = { id?:number|string; site_id?:string; status?:string; invoice_number?:number; invoice_series?:string;
   attributes?:{invoice_key?:string;danfe_location?:string;xml_location?:string}; errors?:Array<{code?:string;description?:string}> };
 const validUuid = (value:unknown):value is string => typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const validId = (value:unknown):value is string => typeof value==='string'&&/^[1-9]\d*$/.test(value);
 const safeInvoice = (value:Invoice)=>({status:value.status??'unknown',id:String(value.id??''),number:value.invoice_number??null,
   series:value.invoice_series??null,key:value.attributes?.invoice_key??null,
-  error:value.errors?.map(item=>item.description??item.code??'Erro fiscal').join('; ')??null});
+  error:value.errors?.map(item=>item.description??item.code??'Erro fiscal').join('; ')||null});
+class InvoiceLookupError extends Error { constructor(readonly status:number){super('invoice_lookup_failed')} }
 
 async function authenticate(request:Request,org:string){
   const bearer=request.headers.get('authorization');if(!bearer?.startsWith('Bearer '))return null;
@@ -68,7 +70,7 @@ Deno.serve(async request=>{
     async function invoiceFor(id:string){
       const response=await api(`/users/${seller}/invoices/orders/${id}`);
       if(response.status===404)return null;
-      if(!response.ok)throw Error('invoice_lookup_failed');
+      if(!response.ok)throw new InvoiceLookupError(response.status);
       const value=await response.json() as Invoice|Invoice[];
       return Array.isArray(value)?value[0]??null:value;
     }
@@ -91,23 +93,24 @@ Deno.serve(async request=>{
       if(action==='document'){
         if(!invoice||invoice.status!=='authorized')return json({error:'invoice_not_authorized'},409);
         const kind=body.kind==='xml'?'xml':body.kind==='danfe'?'danfe':null;
-        const path=kind==='xml'?invoice.attributes?.xml_location:invoice.attributes?.danfe_location;
-        if(!kind||!path||!path.startsWith(`/users/${seller}/invoices/`))return json({error:'document_unavailable'},404);
+        const path=kind?invoiceDocumentPath(invoice,seller,kind):null;
+        if(!path)return json({error:'document_unavailable'},404);
         const file=await api(path);if(!file.ok)return json({error:'document_unavailable'},502);
         return new Response(file.body,{headers:{...corsHeaders,'Content-Type':kind==='xml'?'application/xml':'application/pdf',
-          'Content-Disposition':`attachment; filename="NF-${order.external_order_id}.${kind==='xml'?'xml':'pdf'}"`}});
+          'Content-Disposition':`attachment; filename="NF-${order.external_order_id}.${kind==='xml'?'xml':'pdf'}"`,
+          'Cache-Control':'no-store'}});
       }
     }
-    const remoteOrders=await Promise.all(orders.map(async order=>{
+    const remoteOrders=await mapInBatches(orders,5,async order=>{
       const response=await api('/orders/'+order.external_order_id);if(!response.ok)throw Error('order_lookup_failed');
       const value=await response.json() as RemoteOrder;
       if(String(value.id)!==order.external_order_id||String(value.seller?.id)!==seller)throw Error('order_ownership');
       return {id:order.external_order_id,pack_id:value.pack_id,status:value.status,localStatus:order.status};
-    }));
-    if(action==='status')return json({results:await Promise.all(remoteOrders.map(async order=>{
+    });
+    if(action==='status')return json({results:await mapInBatches(remoteOrders,5,async order=>{
       const invoice=await invoiceFor(order.id);
       return {orders:[order.id],invoice:invoice?safeInvoice(invoice):null};
-    }))});
+    })});
     const packIds=[...new Set(remoteOrders.map(o=>o.pack_id).filter((id):id is number=>Number.isSafeInteger(id)&&Number(id)>0))];
     const packs=new Map<number,string[]>();
     for(const pack of packIds){
@@ -118,7 +121,7 @@ Deno.serve(async request=>{
     let groups;
     try{groups=invoiceGroups(remoteOrders,packs)}catch{return json({error:'select_all_pack_orders'},409)}
     async function processGroup(group:typeof groups[number]){
-      const existing=await Promise.all(group.ids.map(invoiceFor));
+      const existing=await mapInBatches(group.ids,5,invoiceFor);
       if(existing.some(Boolean)){
         return {orders:group.ids,invoice:safeInvoice(existing.find(Boolean)!),source:'existing'};
       }
@@ -136,7 +139,10 @@ Deno.serve(async request=>{
           const code=String(response.status);
           await db`update ml_private.invoice_attempts set status=${response.status>=400&&response.status<500?'rejected':'review'},
             error_code=${code},updated_at=now() where org=${org} and account=${account} and group_key=${group.key}`;
-          return {orders:group.ids,error:response.status>=400&&response.status<500
+          return {orders:group.ids,error:response.status===403
+            ?'Mercado Livre negou acesso à emissão fiscal (HTTP 403). Confira a autorização da aplicação.'
+            :response.status===401?'Autorização expirada no Mercado Livre. Reconecte a conta.'
+            :response.status>=400&&response.status<500
             ?`Mercado Livre recusou a emissão (HTTP ${code}). Confira os dados fiscais.`
             :'Resposta incerta. Confira a nota no Mercado Livre antes de tentar novamente.'};
         }
@@ -150,8 +156,12 @@ Deno.serve(async request=>{
         return {orders:group.ids,error:'Resposta incerta. Confira a nota no Mercado Livre antes de tentar novamente.'};
       }
     }
-    const results=[];
-    for(let index=0;index<groups.length;index+=3)results.push(...await Promise.all(groups.slice(index,index+3).map(processGroup)));
+    const results=await mapInBatches(groups,3,processGroup);
     return json({results});
-  }catch{return json({error:'invoice_service_unavailable'},503)}finally{await db.end()}
+  }catch(error){
+    if(error instanceof InvoiceLookupError)return json({error:error.status===403?'invoice_access_denied':
+      error.status===401?'reconnect_required':'invoice_lookup_failed',provider_status:error.status},
+      error.status===403?403:error.status===401?409:502);
+    return json({error:'invoice_service_unavailable'},503);
+  }finally{await db.end()}
 });

@@ -8,3 +8,10 @@ export function invoiceGroups(orders:Array<{id:string;pack_id?:number|null}>,pac
   for(const [key,ids] of groups)if(!ids.length||ids.some(id=>!selected.has(id)))throw Error(`incomplete_pack:${key}`);
   return [...groups].map(([key,ids])=>({key,ids}));
 }
+
+export async function mapInBatches<T,U>(items:T[],size:number,task:(item:T)=>Promise<U>){
+  const results:U[]=[];
+  for(let index=0;index<items.length;index+=size)
+    results.push(...await Promise.all(items.slice(index,index+size).map(task)));
+  return results;
+}
