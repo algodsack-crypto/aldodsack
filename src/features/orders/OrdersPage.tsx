@@ -177,7 +177,8 @@ function OrderList({organizationId}:{organizationId:string}){
       <button disabled={!selectedRows.length||invoiceBusy||selectedRows.some(row=>agenda[row.id]?.shipmentSubstatus!=='ready_to_print')}
         onClick={()=>void downloadInvoiceFile('label',selectedRows)}>Baixar etiquetas</button></div>
     {invoiceMessage&&<p role="status">{invoiceMessage}</p>}
-    {message?<p role="status">{message}</p>:!dayOrders.length?<p role="status">Nenhuma venda nesta página.</p>:
+    {message?<p role="status">{message}</p>:!dayOrders.length?<p role="status">{agendaProgress<orders.length
+      ?'Classificando os prazos de envio. Os pedidos aparecerão aqui conforme a consulta avança.':'Nenhuma venda nesta página.'}</p>:
       <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Pedido</th><th>Cliente</th><th>Prazo de envio</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
       <tbody>{visible.map(row=><tr key={row.id}><td><input type="checkbox" aria-label={`Selecionar pedido ${row.external_order_id}`}
         checked={selected.includes(row.id)} disabled={row.channel!=='ML'||row.status!=='paid'||invoiceBusy}
