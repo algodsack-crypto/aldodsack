@@ -83,7 +83,7 @@ Deno.serve(async request=>{
         const row=byId.get(order.id);
         const completed=['shipped','delivered','returned','cancelled'].includes(String(row?.shipment_status??''));
         const oldDeadline=row?.dispatch_at&&Date.now()-new Date(row.dispatch_at).getTime()>7*24*60*60_000;
-        const maxAge=completed||oldDeadline?24*60*60_000:row?.dispatch_at?15*60_000:60*60_000;
+        const maxAge=completed||oldDeadline?24*60*60_000:15*60_000;
         const fresh=row&&Date.now()-new Date(row.checked_at).getTime()<maxAge;
         if(fresh)return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
           shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus};
