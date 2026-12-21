@@ -5,7 +5,7 @@ import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
 import { invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
-import { shipmentSchedule } from './agenda.ts';
+import { shipmentSchedule, slaDeadline } from './agenda.ts';
 
 type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string };
 type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
@@ -84,7 +84,7 @@ Deno.serve(async request=>{
         const completed=['shipped','delivered','returned','cancelled'].includes(String(row?.shipment_status??''));
         const oldDeadline=row?.dispatch_at&&Date.now()-new Date(row.dispatch_at).getTime()>7*24*60*60_000;
         const maxAge=completed||oldDeadline?24*60*60_000:15*60_000;
-        const fresh=row&&Date.now()-new Date(row.checked_at).getTime()<maxAge;
+        const fresh=row&&(completed||row.sla_checked_at)&&Date.now()-new Date(row.checked_at).getTime()<maxAge;
         if(fresh)return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
           shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus};
         try{
@@ -92,21 +92,27 @@ Deno.serve(async request=>{
           if(!remote.ok)throw Error('order_unavailable');
           const value=await remote.json() as RemoteOrder;
           if(String(value.id)!==order.external_order_id||String(value.seller?.id)!==seller)throw Error('order_ownership');
-          let shipmentId:string|null=null,dispatchAt:string|null=null,labelAt:string|null=null;
+          let shipmentId:string|null=null,dispatchAt:string|null=null,labelAt:string|null=null,slaCheckedAt:string|null=null;
           let shipmentStatus:string|null=null,shipmentSubstatus:string|null=null;
           if(value.shipping?.id){
             shipmentId=String(value.shipping.id);
             const response=await api('/shipments/'+shipmentId);
             if(!response.ok)throw Error('shipment_unavailable');
             const shipment=shipmentSchedule(await response.json(),shipmentId,seller);
-            dispatchAt=shipment.dispatchAt;labelAt=shipment.labelAt;
+            labelAt=shipment.labelAt;
             shipmentStatus=shipment.shipmentStatus;shipmentSubstatus=shipment.shipmentSubstatus;
+            if(!['shipped','delivered','returned','cancelled'].includes(shipmentStatus??'')){
+              const slaResponse=await api('/shipments/'+shipmentId+'/sla');
+              if(!slaResponse.ok&&slaResponse.status!==404)throw Error('sla_unavailable');
+              if(slaResponse.ok)dispatchAt=slaDeadline(await slaResponse.json());
+              slaCheckedAt=new Date().toISOString();
+            }
           }
-          await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,checked_at)
-            values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},now())
+          await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,checked_at,sla_checked_at)
+            values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},now(),${slaCheckedAt})
             on conflict(org,order_id) do update set shipment_id=excluded.shipment_id,dispatch_at=excluded.dispatch_at,
               label_available_at=excluded.label_available_at,shipment_status=excluded.shipment_status,
-              shipment_substatus=excluded.shipment_substatus,checked_at=now()`;
+              shipment_substatus=excluded.shipment_substatus,checked_at=now(),sla_checked_at=excluded.sla_checked_at`;
           return {orders:[order.external_order_id],dispatchAt,labelAt,shipmentStatus,shipmentSubstatus};
         }catch{return {orders:[order.external_order_id],error:'Prazo indisponível no Mercado Livre.'}}
       });

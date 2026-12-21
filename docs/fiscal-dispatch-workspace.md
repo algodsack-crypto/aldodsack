@@ -1,6 +1,6 @@
 # Fila de emissão e envio
 
-A seção **Emissão de NF-e** usa o prazo de despacho `lead_time.estimated_handling_limit.date` do envio do Mercado Livre. O dia é apresentado no fuso `America/Sao_Paulo`. Os próximos sete dias começam em **Hoje**. Há visões separadas para atrasados, prazos desconhecidos, datas posteriores e envios concluídos.
+A seção **Emissão de NF-e** usa o prazo máximo de despacho `expected_date` de `/shipments/{id}/sla` do Mercado Livre. O antigo `lead_time.estimated_handling_limit.date` foi descontinuado em 2025. O dia é apresentado no fuso `America/Sao_Paulo`. Os próximos sete dias começam em **Hoje**. Há visões separadas para atrasados, prazos desconhecidos, datas posteriores e envios concluídos.
 
 O ERP consulta e armazena o prazo e o estado do envio, com atualização periódica. Um prazo indisponível fica visível em **Sem prazo** e não é substituído pela data da venda ou pela previsão de entrega. O estado da NF-e das 50 vendas exibidas é consultado automaticamente ao abrir a página e a cada minuto. **Não emitida** significa que o Mercado Livre respondeu sem nota para o pedido; falhas de consulta são apresentadas como erro.
 
