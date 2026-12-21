@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import OrdersPage, { filterOrders, type Order } from './OrdersPage';
@@ -7,7 +7,9 @@ const orders = [
   { organization_id: 'first', id: 'a', external_order_id: 'ML-43', channel: 'ML', status: 'pending' },
   { organization_id: 'first', id: 'b', external_order_id: 'ML-42', channel: 'ML', status: 'paid' },
 ];
+const invoke = vi.hoisted(() => vi.fn().mockResolvedValue({data:{results:[{orders:['ML-42'],invoice:{status:'authorized',id:'123',number:1,series:'1',key:'123',error:null}}]},error:null}));
 vi.mock('../../lib/supabase', () => ({ supabase: {
+  functions: { invoke },
   rpc: (name:string,args:Record<string,string>) => name==='search_orders'
     ? Promise.resolve({data:orders.filter(order=>order.organization_id===args.org_id),error:null})
     : Promise.resolve({data:{order:{currency:'BRL',subtotal_minor:0,discount_minor:0,fee_minor:0,freight_minor:0,tax_minor:0,total_minor:0},
@@ -43,4 +45,16 @@ it('exibe os pedidos de ambas as páginas com situação em português', async (
 it('filtra pedidos por texto, canal e situação', () => {
   expect(filterOrders(orders as Order[],'43','ML','pending')).toEqual([orders[0]]);
   expect(filterOrders(orders as Order[],'inexistente','','')).toEqual([]);
+});
+
+it('seleciona só pedidos pagos do Mercado Livre e consulta a NF-e pelo servidor', async () => {
+  cleanup();
+  render(<OrdersPage />);
+  await screen.findByRole('row', { name: /ML-42.*Mercado Livre.*Pago/ });
+  await userEvent.click(screen.getByRole('button', { name: 'Selecionar até 50 pedidos pagos ML' }));
+  expect((screen.getByLabelText('Selecionar pedido ML-42') as HTMLInputElement).checked).toBe(true);
+  expect((screen.getByLabelText('Selecionar pedido ML-43') as HTMLInputElement).checked).toBe(false);
+  await userEvent.click(screen.getByRole('button', { name: 'Consultar NF-e' }));
+  expect(await screen.findByText('Consulta concluída.')).toBeTruthy();
+  expect(invoke).toHaveBeenCalledWith('mercado-livre-invoices',{body:{org:'first',action:'status',orderIds:['b']}});
 });
