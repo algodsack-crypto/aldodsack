@@ -1,10 +1,21 @@
 import type { Database, Vault } from '../_shared/integrations/ml-server.ts';
 import { providerError } from '../_shared/integrations/helpers.ts';
 import { mercadoPagoRotationStore } from '../mercado-pago-oauth/store.ts';
-import { ingestMercadoPagoEvents, mercadoPagoProvider, refreshMercadoPagoToken } from './providers/mercado-pago.ts';
+import { createMercadoPagoClientToken, ingestMercadoPagoEvents, mercadoPagoProvider,
+  refreshMercadoPagoToken } from './providers/mercado-pago.ts';
 
 type Config = { clientId: string; clientSecret: string };
 type LinkedOrder = { channel: string; external_order_id: string };
+
+export function renewMercadoPagoGrant(
+  config: Config,
+  current: { grant_type?: string; refresh_token?: string },
+  http: typeof fetch,
+) {
+  if (current.grant_type === 'client_credentials') return createMercadoPagoClientToken(config, http);
+  if (typeof current.refresh_token !== 'string' || !current.refresh_token) throw Error('reauthorization_required');
+  return refreshMercadoPagoToken(config, current.refresh_token, http);
+}
 
 export function createOrderLinkResolver(
   query: (org: string, mpAccount: string, reference: string, channel: string, marketplaceAccount: string) =>
@@ -31,10 +42,10 @@ export async function processMercadoPago(db: Database, vault: Vault, config: Con
     if (!account) throw Error('reauthorization_required');
     if (+account.expires_at <= Date.now() + 300_000) {
       const rotation = mercadoPagoRotationStore(db, vault, event.org, account.seller);
-      const refresh = await rotation.reserve(event.account);
-      if (!refresh) throw Error('rotation_unavailable');
+      const current = await rotation.reserve(event.account);
+      if (!current) throw Error('rotation_unavailable');
       try {
-        await rotation.replace(event.account, await refreshMercadoPagoToken(config, refresh, http));
+        await rotation.replace(event.account, await renewMercadoPagoGrant(config, current, http));
       } catch {
         await rotation.recover(event.account);
         throw Error('reauthorization_required');

@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
 import IntegrationsPage, { AccountList, ProviderCredentialsForm, ShopeeApprovalControl, canAuthorizeProvider,
-  canCreateProviderAccount, providerCallbackUrl } from './IntegrationsPage';
+  canCreateProviderAccount, interpretConnectionStart, providerCallbackUrl } from './IntegrationsPage';
 
 const supabaseMock = vi.hoisted(() => ({
   from: vi.fn(),
@@ -61,6 +61,13 @@ test('Mercado Pago conectado permite desconectar sem mostrar segredos', async ()
   await userEvent.click(screen.getByRole('button', { name: 'Desconectar Mercado Pago' }));
   expect(disconnect).toHaveBeenCalledWith(expect.objectContaining({ id: 'mp' }));
   expect(container.innerHTML).not.toMatch(/access_token|refresh_token|client_secret/);
+});
+
+test('reconhece a conexão direta da própria conta Mercado Pago sem exigir URL do navegador', () => {
+  expect(interpretConnectionStart({ connected: true })).toEqual({ kind: 'connected' });
+  expect(interpretConnectionStart({ url: 'https://provider.test/authorize' }))
+    .toEqual({ kind: 'authorize', url: 'https://provider.test/authorize' });
+  expect(interpretConnectionStart({})).toEqual({ kind: 'error' });
 });
 
 test('Mercado Pago conectado permite vincular a conta de pedidos no fluxo normal', async () => {

@@ -41,6 +41,23 @@ export function mercadoPagoStore(db: Database, vault: Vault) {
         await sql`update mp_private.transactions set handoff_until=now()+interval '2 minutes' where hash=${transaction.hash}`;
       });
     },
+    async connectOwn(org: string, account: string, actor: string, seller: string, value: MercadoPagoGrant) {
+      const cipher = await vault.seal(value, org + '/' + account);
+      await db.begin(async sql => {
+        const [saved] = await sql`insert into mp_private.accounts(org,account,seller,actor,cipher,expires_at)
+          select ${org},${account},${seller},m.user_id,${cipher},now()+${value.expires_in}*interval '1 second'
+          from public.organization_members m where m.organization_id=${org} and m.user_id=${actor}
+            and m.role in ('member','owner')
+          on conflict(org,account) do update set actor=excluded.actor,cipher=excluded.cipher,
+            expires_at=excluded.expires_at,rotation=null,recovery=false
+          where mp_private.accounts.seller=excluded.seller returning token_ref`;
+        if (!saved) throw Error('ownership');
+        await sql`insert into public.integration_token_refs values(${org},'MP',${account},${saved.token_ref})
+          on conflict(organization_id,channel,account_id) do update set token_ref=excluded.token_ref`;
+        await sql`update public.marketplace_accounts set status='connected',payment_read_enabled=true,
+          refund_read_enabled=true where organization_id=${org} and channel='MP' and id=${account}`;
+      });
+    },
     async disconnect(org: string, account: string, actor: string) {
       const [row] = await db`select mp_private.disconnect_account(${org},${account},${actor}) disconnected`;
       return Boolean(row?.disconnected);
@@ -64,7 +81,9 @@ export function mercadoPagoRotationStore(db: Database, vault: Vault, org: string
       const [row] = await db`update mp_private.accounts set rotation=${nonce},recovery=true
         where org=${org} and account=${account} and seller=${seller} and not recovery and rotation is null
           and expires_at<=now()+interval '5 minutes' returning cipher`;
-      return row ? (await vault.open(row.cipher, org + '/' + account)).refresh_token as string : null;
+      if (!row) return null;
+      const grant = await vault.open(row.cipher, org + '/' + account) as MercadoPagoGrant;
+      return { grant_type: grant.grant_type, refresh_token: grant.refresh_token };
     },
     async replace(account: string, grant: MercadoPagoGrant) {
       if (String(grant.user_id) !== seller) throw Error('ownership');
