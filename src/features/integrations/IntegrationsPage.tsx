@@ -21,6 +21,7 @@ const labels = new Map(Object.entries({
 
 type ProviderChannel = 'ML'|'Shopee'|'MP';
 type ProviderConfiguration = { channel: ProviderChannel; configured: boolean; approved: boolean; redirect_uri?: string };
+type SyncJob = { channel:string;account_id:string;status:string;updated_at:string };
 
 export function providerCallbackUrl(baseUrl:string|undefined,channel:ProviderChannel){
   const slug=channel==='ML'?'mercado-livre-oauth':channel==='Shopee'?'shopee-oauth':'mercado-pago-oauth';
@@ -178,18 +179,20 @@ function Accounts({ organizationId }: { organizationId: string }) {
   async function load() {
     const client = supabase;
     if (!client) throw new Error();
-    const [accounts, syncJobs, providerResult] = await Promise.all([
-      fetchAllPages<Account>((from, to) => client.from('marketplace_accounts')
-        .select('id,channel,name,status,capabilities,payment_read_enabled,refund_read_enabled')
-        .eq('organization_id', organizationId).order('channel').order('id').range(from, to)),
-      fetchAllPages<{channel:string;account_id:string;status:string;updated_at:string}>((from,to) => client
-        .from('sync_jobs').select('channel,account_id,status,updated_at').eq('organization_id',organizationId)
-        .order('updated_at',{ascending:false}).order('id').range(from,to)),
-      client.rpc('get_provider_configuration',{org:organizationId}),
-    ]);
+    const providerResult = await client.rpc('get_provider_configuration',{org:organizationId});
     if(providerResult.error)throw providerResult.error;
     const configurations=(providerResult.data??[]) as ProviderConfiguration[];
     setProviderConfigurations(configurations);
+    const accounts = await fetchAllPages<Account>((from, to) => client.from('marketplace_accounts')
+      .select('id,channel,name,status,capabilities,payment_read_enabled,refund_read_enabled')
+      .eq('organization_id', organizationId).order('channel').order('id').range(from, to));
+    const syncJobs = (await Promise.all(accounts.map(async account => {
+      const {data,error} = await client.from('sync_jobs').select('channel,account_id,status,updated_at')
+        .eq('organization_id',organizationId).eq('channel',account.channel).eq('account_id',account.id)
+        .order('updated_at',{ascending:false}).order('id').limit(1);
+      if(error)throw error;
+      return data?.[0] as SyncJob|undefined;
+    }))).filter((job):job is SyncJob=>Boolean(job));
     const lastSync = new Map<string,{status:string;updated_at:string}>();
     for (const job of syncJobs) if (!lastSync.has(`${job.channel}:${job.account_id}`))
       lastSync.set(`${job.channel}:${job.account_id}`,job);

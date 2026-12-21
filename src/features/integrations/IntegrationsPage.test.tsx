@@ -1,8 +1,20 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, expect, test, vi } from 'vitest';
-import { AccountList, ProviderCredentialsForm, ShopeeApprovalControl, canAuthorizeProvider,
+import IntegrationsPage, { AccountList, ProviderCredentialsForm, ShopeeApprovalControl, canAuthorizeProvider,
   canCreateProviderAccount, providerCallbackUrl } from './IntegrationsPage';
+
+const supabaseMock = vi.hoisted(() => ({
+  from: vi.fn(),
+  rpc: vi.fn(async () => ({ data: [] as unknown[], error: null })),
+  functions: { invoke: vi.fn(async () => ({ data: {}, error: null })) },
+}));
+
+vi.mock('../../lib/supabase', () => ({ supabase: supabaseMock }));
+vi.mock('../organizations/OrganizationScope', () => ({
+  default: ({ children }: { children: (organizationId: string) => ReactNode }) => children('org'),
+}));
 
 afterEach(cleanup);
 
@@ -178,4 +190,39 @@ test('calcula e exibe a URL de retorno antes de salvar credenciais', () => {
     .toBe('https://project.supabase.co/functions/v1/shopee-oauth');
   expect(providerCallbackUrl('https://project.supabase.co', 'MP'))
     .toBe('https://project.supabase.co/functions/v1/mercado-pago-oauth');
+});
+
+test('libera o cadastro da conta sem percorrer todo o histórico de sincronização', async () => {
+  type PageResult = { data: unknown[] | null; error: unknown };
+  type Query = {
+    select: () => Query;
+    eq: () => Query;
+    order: () => Query;
+    range: () => Promise<PageResult>;
+  };
+  const query = (result: Promise<PageResult>): Query => {
+    const builder: Query = {
+      select: () => builder,
+      eq: () => builder,
+      order: () => builder,
+      range: () => result,
+    };
+    return builder;
+  };
+  const neverFinishes = new Promise<PageResult>(() => {});
+  supabaseMock.from.mockImplementation((table: string) => table === 'sync_jobs'
+    ? query(neverFinishes)
+    : query(Promise.resolve({ data: [], error: null })));
+  supabaseMock.rpc.mockResolvedValue({
+    data: [{ channel: 'MP', configured: true, approved: true,
+      redirect_uri: 'https://project.supabase.co/functions/v1/mercado-pago-oauth' }],
+    error: null,
+  });
+
+  render(<IntegrationsPage />);
+  await userEvent.selectOptions(screen.getByLabelText('Provedor'), 'MP');
+
+  await waitFor(() => expect((screen.getByLabelText('Nome da conta') as HTMLInputElement).disabled).toBe(false), {
+    timeout: 300,
+  });
 });
