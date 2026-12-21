@@ -18,6 +18,9 @@
     "mercado-livre-warehouses": {
       "verify_jwt": false
     },
+    "mercado-livre-invoices": {
+      "verify_jwt": false
+    },
     "mercado-livre-webhook": {
       "verify_jwt": false
     },
