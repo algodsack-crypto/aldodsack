@@ -1,6 +1,6 @@
 [package]
 name = "aldodsack"
-version = "0.2.19"
+version = "0.2.20"
 description = "Gerenciador E-commerce"
 edition = "2024"
 rust-version = "1.92"
