@@ -50,12 +50,20 @@ vi.mock('../../src/lib/supabase', () => ({supabase: {
     };
   },
   rpc(name, args) {
+    if(name === 'fiscal_queue') {
+      const rows = query('select row_to_json(r) from (select * from fiscal_queue(' + literal(args.org_id) + '::uuid,' +
+        Number(args.result_offset) + ',' + Number(args.result_limit) + ')) r');
+      return {data:rows ? rows.split('\n').map(row => JSON.parse(row)) : [],error:null};
+    }
     query('select * from ' + name + '(' + Object.entries(args).map(([k,v]) => k + ' => ' + literal(typeof v === 'object' ? JSON.stringify(v) : v)).join(',') + ')');
     if (name === 'apply_inventory_command' && ++adjustments === 1) {
       return new Promise((_resolve, reject) => { loseResponse = () => reject(Error('Resposta perdida')); });
     }
     return {error:null};
   },
+  functions:{invoke:async(_name,{body})=>({data:{results:body.orderIds.map(() => body.action==='agenda'
+    ?{orders:['ML-123'],dispatchAt:new Date().toISOString(),labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'}
+    :{orders:['ML-123'],invoice:null})},error:null})},
 }}));
 
 it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a venda', async () => {
@@ -103,6 +111,6 @@ it.skipIf(!db)('entra, cadastra SKU, ajusta, vincula dois canais e consulta a ve
     jsonb_build_array(jsonb_build_object('variation_id',variation_id,'warehouse_id',md5('shelf')::uuid,'quantity',2)))
     from listing_mappings where channel='ML'`);
   expect(query("select count(*) from listing_stock where available=3 and sku='CANECA-AZUL'")).toBe('2');
-  await click('Pedidos');
-  await screen.findByRole('row',{name:/ML-123.*Pago/});
+  await click('Emissão de NF-e');
+  await screen.findByRole('row',{name:/ML-123.*Não emitida/});
 });
