@@ -6,4 +6,6 @@ O ERP consulta e armazena o prazo e o estado do envio, com atualização periód
 
 A seleção fica limitada a 50 pedidos da página atual. A emissão mantém as regras existentes de conta única e carrinho completo. Etiquetas só podem ser baixadas quando o envio aparece como `ready_to_print`; vendas em `buffered` aguardam liberação. XML e DANFE continuam disponíveis para notas autorizadas. A impressão dos resumos dos pedidos será uma etapa posterior.
 
+O filtro **Situação da etiqueta** mostra os estados recebidos do Mercado Livre em linguagem de operação: pronta para imprimir, aguardando liberação, aguardando NF-e, impressa, em separação, enviada, outro estado e a verificar. Ele atua no dia escolhido e na busca atual; não altera o estado no marketplace.
+
 O cache privado `ml_private.fiscal_agenda` reduz consultas repetidas ao Mercado Livre. Prazos ativos ou desconhecidos são revistos a cada 15 minutos, e envios concluídos ou prazos antigos a cada 24 horas. A primeira abertura pode demorar mais enquanto os pedidos existentes são verificados. A fila do ERP é atualizada a cada cinco minutos; vendas novas são incluídas automaticamente.

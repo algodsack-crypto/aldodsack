@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import OrdersPage, { agendaBucket, localDay } from './OrdersPage';
+import OrdersPage, { agendaBucket, labelState, localDay } from './OrdersPage';
 
 const today=localDay(new Date());
 const next=new Date(`${today}T12:00:00Z`);
@@ -30,6 +30,15 @@ it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(agendaBucket({orders:['1'],dispatchAt:'2020-01-01T10:00:00Z',labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:null},today)).toBe('overdue');
 });
 
+it('traduz os estados reais da etiqueta sem confundir emissão com impressão',()=>{
+  const base={orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship'};
+  expect(labelState({...base,shipmentSubstatus:'ready_to_print'})).toBe('ready');
+  expect(labelState({...base,shipmentSubstatus:'invoice_pending'})).toBe('invoice_pending');
+  expect(labelState({...base,shipmentSubstatus:'printed'})).toBe('printed');
+  expect(labelState({...base,shipmentStatus:'delivered',shipmentSubstatus:null})).toBe('sent');
+  expect(labelState(undefined)).toBe('unknown');
+});
+
 it('mostra os dias e consulta automaticamente o status das NF-e da página ativa',async()=>{
   invoke.mockImplementation((_name:string,{body}:{body:{action:string;orderIds:string[]}})=>Promise.resolve({error:null,data:{results:
     body.action==='agenda'?body.orderIds.map(id=>({orders:[id==='a'?'101':'102'],dispatchAt:`${id==='a'?today:tomorrow}T14:00:00-03:00`,
@@ -41,6 +50,10 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
   await waitFor(()=>expect(screen.getByText(/Autorizada/)).toBeTruthy());
   expect(invoke).toHaveBeenCalledWith('mercado-livre-invoices',{body:{org:'first',action:'status',orderIds:['a']}});
+  await userEvent.selectOptions(screen.getByLabelText('Situação da etiqueta'),'printed');
+  expect(screen.queryByRole('row',{name:/101.*Ana/})).toBeNull();
+  await userEvent.selectOptions(screen.getByLabelText('Situação da etiqueta'),'ready');
+  expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
   await userEvent.click(screen.getByRole('button',{name:'Selecionar os 50 desta página'}));
   expect((screen.getByLabelText('Selecionar pedido 101') as HTMLInputElement).checked).toBe(true);
   expect(screen.getByRole('button',{name:'Baixar etiquetas'}).hasAttribute('disabled')).toBe(false);
