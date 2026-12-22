@@ -25,8 +25,8 @@ export default function OrderDetails({orderId,externalId,organizationId,initialD
   const [loaded,setLoaded]=useState(Boolean(initialDetails)); const [message,setMessage]=useState(''); const [note,setNote]=useState('');
   async function load(force=false){
     if((loaded&&!force)||!organizationId||!supabase)return;
-    setLoaded(true); const {data,error}=await supabase.rpc('get_order_details',{org_id:organizationId,ordered:orderId});
-    if(error)setMessage('Não foi possível carregar os detalhes.'); else setDetails(data as OrderDetailsData);
+    const {data,error}=await supabase.rpc('get_order_details',{org_id:organizationId,ordered:orderId});
+    if(error)setMessage('Não foi possível carregar os detalhes.'); else {setLoaded(true);setMessage('');setDetails(data as OrderDetailsData);}
   }
   async function saveNote(event:FormEvent){event.preventDefault(); if(!supabase||!organizationId||!note.trim())return;
     const {error}=await supabase.rpc('add_order_note',{org_id:organizationId,ordered:orderId,note:note.trim()});

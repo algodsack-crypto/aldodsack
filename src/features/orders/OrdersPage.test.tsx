@@ -1,16 +1,16 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import OrdersPage, { agendaBucket, labelState, localDay } from './OrdersPage';
+import OrdersPage, { agendaBucket, fiscalPages, labelState, localDay, type Order } from './OrdersPage';
 
 const today=localDay(new Date());
 const next=new Date(`${today}T12:00:00Z`);
 next.setUTCDate(next.getUTCDate()+1);
 const tomorrow=next.toISOString().slice(0,10);
 const orders=[
-  {id:'a',external_order_id:'101',channel:'ML',status:'paid',customer_name:'Ana'},
+  {id:'a',external_order_id:'101',channel:'ML',status:'paid',pack_id:'99',customer_name:'Ana'},
   {id:'b',external_order_id:'102',channel:'ML',status:'paid',customer_name:'Bia'},
-  {id:'c',external_order_id:'103',channel:'ML',status:'paid',source:'snapshot'},
+  {id:'c',external_order_id:'103',channel:'ML',status:'paid',pack_id:'99',source:'snapshot'},
 ];
 const invoke=vi.hoisted(()=>vi.fn());
 vi.mock('../../lib/supabase',()=>({supabase:{
@@ -33,6 +33,18 @@ it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(agendaBucket({orders:['1'],dispatchAt:'2020-01-01T10:00:00Z',labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:null},today)).toBe('overdue');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null},today)).toBe('completed');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'shipped',shipmentSubstatus:null},today)).toBe('completed');
+  expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'in_warehouse'},today)).toBe('full');
+});
+
+it('mantém carrinhos e contas inteiros na mesma página de até 50 pedidos',()=>{
+  const rows:Order[]=Array.from({length:48},(_,index)=>({id:`${index}`,external_order_id:`${index}`,marketplace_account_id:'a',channel:'ML',status:'paid'}));
+  rows.push({id:'48',external_order_id:'48',marketplace_account_id:'a',pack_id:'99',channel:'ML',status:'paid'},
+    {id:'49',external_order_id:'49',marketplace_account_id:'a',pack_id:'99',channel:'ML',status:'paid'},
+    {id:'50',external_order_id:'50',marketplace_account_id:'b',channel:'ML',status:'paid'});
+  const pages=fiscalPages(rows);
+  expect(pages.map(page=>page.length)).toEqual([50,1]);
+  expect(pages[0].slice(-2).map(row=>row.pack_id)).toEqual(['99','99']);
+  expect(pages[1][0].marketplace_account_id).toBe('b');
 });
 
 it('traduz os estados reais da etiqueta sem confundir emissão com impressão',()=>{
@@ -61,7 +73,9 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   expect(screen.queryByRole('row',{name:/101.*Ana/})).toBeNull();
   await userEvent.selectOptions(screen.getByLabelText('Situação da etiqueta'),'ready');
   expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
-  await userEvent.click(screen.getByRole('button',{name:'Selecionar os 50 desta página'}));
+  await userEvent.click(screen.getByLabelText('Selecionar pedido 101'));
+  expect((screen.getByLabelText('Selecionar pedido 103') as HTMLInputElement).checked).toBe(true);
+  await userEvent.click(screen.getByRole('button',{name:'Selecionar pedidos desta página'}));
   expect((screen.getByLabelText('Selecionar pedido 101') as HTMLInputElement).checked).toBe(true);
   expect(screen.getByRole('button',{name:'Baixar etiquetas'}).hasAttribute('disabled')).toBe(false);
   await userEvent.click(screen.getByRole('tab',{name:/Amanhã/}));

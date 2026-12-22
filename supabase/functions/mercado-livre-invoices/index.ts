@@ -3,7 +3,7 @@ import { loadProviderConfiguration } from '../_shared/integrations/provider-conf
 import { rotate } from '../mercado-livre-oauth/index.ts';
 import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
-import { invoiceGroups, mapInBatches } from './groups.ts';
+import { existingInvoiceState, invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
 import { shipmentSchedule, slaDeadline } from './agenda.ts';
 
@@ -12,7 +12,7 @@ type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:num
 type Invoice = { id?:number|string; site_id?:string; status?:string; invoice_number?:number; invoice_series?:string;
   attributes?:{invoice_key?:string;danfe_location?:string;xml_location?:string}; errors?:Array<{code?:string;description?:string}> };
 const validUuid = (value:unknown):value is string => typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-const validId = (value:unknown):value is string => typeof value==='string'&&/^[1-9]\d*$/.test(value);
+const validId = (value:unknown):value is string => typeof value==='string'&&/^[1-9]\d*$/.test(value)&&Number.isSafeInteger(Number(value));
 const safeInvoice = (value:Invoice)=>({status:value.status??'unknown',id:String(value.id??''),number:value.invoice_number??null,
   series:value.invoice_series??null,key:value.attributes?.invoice_key??null,
   error:value.errors?.map(item=>item.description??item.code??'Erro fiscal').join('; ')||null});
@@ -187,13 +187,14 @@ Deno.serve(async request=>{
       const value=await response.json() as {orders?:Array<{id:number}>};
       packs.set(pack,(value.orders??[]).map(o=>String(o.id)));
     }
-    let groups;
-    try{groups=invoiceGroups(remoteOrders,packs)}catch{return json({error:'select_all_pack_orders'},409)}
+    const groups=invoiceGroups(remoteOrders,packs);
     async function processGroup(group:typeof groups[number]){
       const existing=await mapInBatches(group.ids,5,invoiceFor);
-      if(existing.some(Boolean)){
-        return {orders:group.ids,invoice:safeInvoice(existing.find(Boolean)!),source:'existing'};
-      }
+      const invoiceState=existingInvoiceState(existing);
+      if(invoiceState==='partial')return {orders:group.ids,error:'NF-e encontrada apenas em parte do carrinho. Confira as notas no Mercado Livre.'};
+      if(invoiceState==='divergent')return {orders:group.ids,error:'Notas divergentes no carrinho. Confira as notas no Mercado Livre.'};
+      if(invoiceState==='complete')return {orders:group.ids,invoice:safeInvoice(existing[0]!),source:'existing'};
+      if(!group.complete)return {orders:group.ids,error:'Selecione todos os pedidos do mesmo carrinho para emitir uma única NF-e.'};
       if(group.ids.some(id=>{const value=remoteOrders.find(o=>o.id===id);return value?.status!=='paid'||value.localStatus!=='paid'})){
         return {orders:group.ids,error:'Pedido ainda não está pago.'};
       }

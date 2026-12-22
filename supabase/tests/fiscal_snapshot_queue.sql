@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(8);
+select plan(10);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -9,12 +9,13 @@ values(md5('inv-org')::uuid,'ML',md5('ml-fiscal')::uuid,'Fiscal');
 insert into ml_private.accounts(org,account,seller,actor,cipher)
 values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'71',md5('inv-user')::uuid,'fixture');
 insert into ml_private.snapshots(org,account,kind,id,updated,payload) values
- (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1001',now(),'{"status":"paid","currency":"BRL","shipmentId":"2001"}'),
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1001',now(),'{"status":"paid","currency":"BRL","shipmentId":"2001","pack":71}'),
  (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1002',now(),'{"status":"cancelled"}');
 set local role authenticated;
 select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 select is((select count(*) from fiscal_queue(md5('inv-org')::uuid)),1::bigint,'paid snapshot enters fiscal queue');
 select is((select source from fiscal_queue(md5('inv-org')::uuid)),'snapshot','snapshot marked separately from ERP order');
+select is((select pack_id from fiscal_queue(md5('inv-org')::uuid)),'71','snapshot preserves marketplace pack');
 select is((select id from fiscal_queue(md5('inv-org')::uuid)),
  md5((md5('inv-org')::uuid)::text || ':' || (md5('ml-fiscal')::uuid)::text || ':1001')::uuid,'stable snapshot identity');
 select throws_ok($$select * from fiscal_queue(md5('other-org')::uuid)$$,
@@ -28,6 +29,7 @@ values(md5('inv-org')::uuid,'ML','1001','paid',md5('ml-fiscal')::uuid);
 set local role authenticated;
 select is((select count(*) from fiscal_queue(md5('inv-org')::uuid)),1::bigint,'canonical order replaces snapshot without duplicate');
 select is((select source from fiscal_queue(md5('inv-org')::uuid)),'order','canonical source takes precedence');
+select is((select pack_id from fiscal_queue(md5('inv-org')::uuid)),'71','canonical order retains marketplace pack');
 reset role;
 insert into ml_private.snapshots(org,account,kind,id,updated,payload)
 values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1003',now(),'{"status":"paid"}');
