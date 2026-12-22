@@ -10,6 +10,7 @@ const tomorrow=next.toISOString().slice(0,10);
 const orders=[
   {id:'a',external_order_id:'101',channel:'ML',status:'paid',customer_name:'Ana'},
   {id:'b',external_order_id:'102',channel:'ML',status:'paid',customer_name:'Bia'},
+  {id:'c',external_order_id:'103',channel:'ML',status:'paid',source:'snapshot'},
 ];
 const invoke=vi.hoisted(()=>vi.fn());
 vi.mock('../../lib/supabase',()=>({supabase:{
@@ -27,6 +28,7 @@ afterEach(()=>{cleanup();invoke.mockReset()});
 it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(localDay('2026-12-22T01:00:00Z')).toBe('2026-12-21');
   expect(agendaBucket({orders:['1'],dispatchAt:`${today}T14:00:00-03:00`,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'},today)).toBe(today);
+  expect(agendaBucket({orders:['1'],dispatchAt:`${today}T15:00:00-03:00`,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'},today)).toBe(today);
   expect(agendaBucket(undefined,today)).toBe('unknown');
   expect(agendaBucket({orders:['1'],dispatchAt:'2020-01-01T10:00:00Z',labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:null},today)).toBe('overdue');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null},today)).toBe('completed');
@@ -44,16 +46,17 @@ it('traduz os estados reais da etiqueta sem confundir emissão com impressão',(
 
 it('mostra os dias e consulta automaticamente o status das NF-e da página ativa',async()=>{
   invoke.mockImplementation((_name:string,{body}:{body:{action:string;orderIds:string[]}})=>Promise.resolve({error:null,data:{results:
-    body.action==='agenda'?body.orderIds.map(id=>({orders:[id==='a'?'101':'102'],dispatchAt:`${id==='a'?today:tomorrow}T14:00:00-03:00`,
+    body.action==='agenda'?body.orderIds.map(id=>({orders:[id==='a'?'101':id==='b'?'102':'103'],dispatchAt:`${id==='b'?tomorrow:today}T15:00:00-03:00`,
       labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'})):
-      body.orderIds.map(id=>({orders:[id==='a'?'101':'102'],invoice:{status:id==='a'?'authorized':'pending',id:'1',number:1,series:'1',key:null,error:null}}))
+      body.orderIds.map(id=>({orders:[id==='a'?'101':id==='b'?'102':'103'],invoice:{status:id==='a'?'authorized':'pending',id:'1',number:1,series:'1',key:null,error:null}}))
   }}));
   render(<OrdersPage/>);
   expect(await screen.findByRole('region',{name:'Fila de emissão e envio'})).toBeTruthy();
   expect(await screen.findByText(/2 venda\(s\) paga\(s\)/)).toBeTruthy();
   expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
+  expect(await screen.findByRole('row',{name:/103.*Pendente de integração/})).toBeTruthy();
   await waitFor(()=>expect(screen.getByText(/Autorizada/)).toBeTruthy());
-  expect(invoke).toHaveBeenCalledWith('mercado-livre-invoices',{body:{org:'first',action:'status',orderIds:['a']}});
+  expect(invoke).toHaveBeenCalledWith('mercado-livre-invoices',{body:{org:'first',action:'status',orderIds:['a','c']}});
   await userEvent.selectOptions(screen.getByLabelText('Situação da etiqueta'),'printed');
   expect(screen.queryByRole('row',{name:/101.*Ana/})).toBeNull();
   await userEvent.selectOptions(screen.getByLabelText('Situação da etiqueta'),'ready');

@@ -7,7 +7,7 @@ import { invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
 import { shipmentSchedule, slaDeadline } from './agenda.ts';
 
-type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string };
+type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string; source:'order'|'snapshot' };
 type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
 type Invoice = { id?:number|string; site_id?:string; status?:string; invoice_number?:number; invoice_series?:string;
   attributes?:{invoice_key?:string;danfe_location?:string;xml_location?:string}; errors?:Array<{code?:string;description?:string}> };
@@ -43,8 +43,14 @@ Deno.serve(async request=>{
       and exists(select 1 from role_permissions p where p.role=m.business_role and (p.module='orders' or p.module='*')
         and (p.action=${permission} or p.action='*'))`;
     if(!allowed)return json({error:'forbidden'},403);
-    const orders=await db`select id,external_order_id,marketplace_account_id,status from orders
-      where organization_id=${org} and channel='ML' and id=any(${ids}::uuid[])` as unknown as Order[];
+    const orders=await db`select id,external_order_id,marketplace_account_id,status,'order'::text source from public.orders
+      where organization_id=${org} and channel='ML' and id=any(${ids}::uuid[])
+      union all
+      select ml_private.fiscal_snapshot_id(s.org,s.account,s.id),s.id,s.account,s.payload->>'status','snapshot'::text
+      from ml_private.snapshots s where s.org=${org} and s.kind='order' and s.payload->>'status'='paid'
+        and ml_private.fiscal_snapshot_id(s.org,s.account,s.id)=any(${ids}::uuid[])
+        and not exists(select 1 from public.orders o
+          where o.organization_id=s.org and o.channel='ML' and o.external_order_id=s.id)` as unknown as Order[];
     if(orders.length!==ids.length||orders.some(o=>!o.marketplace_account_id||!validId(o.external_order_id)))return json({error:'orders_unavailable'},400);
     const accountIds=[...new Set(orders.map(o=>o.marketplace_account_id))];
     if(accountIds.length!==1)return json({error:'select_one_account'},400);
@@ -77,7 +83,14 @@ Deno.serve(async request=>{
       return Array.isArray(value)?value[0]??null:value;
     }
     if(action==='agenda'){
-      const cached=await db`select * from ml_private.fiscal_agenda where org=${org} and order_id=any(${ids}::uuid[])`;
+      const snapshotIds=orders.filter(order=>order.source==='snapshot').map(order=>order.external_order_id);
+      const [canonicalCache,snapshotCache]=await Promise.all([
+        db`select * from ml_private.fiscal_agenda where org=${org} and order_id=any(${ids}::uuid[])`,
+        snapshotIds.length?db`select ml_private.fiscal_snapshot_id(org,account,external_order_id) order_id,
+          shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,checked_at,sla_checked_at
+          from ml_private.fiscal_snapshot_agenda where org=${org} and external_order_id=any(${snapshotIds}::text[])`:[],
+      ]);
+      const cached=[...canonicalCache,...snapshotCache];
       const byId=new Map(cached.map(row=>[String(row.order_id),row]));
       const results=await mapInBatches(orders,5,async order=>{
         const row=byId.get(order.id);
@@ -108,11 +121,21 @@ Deno.serve(async request=>{
               slaCheckedAt=new Date().toISOString();
             }
           }
-          await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,checked_at,sla_checked_at)
-            values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},now(),${slaCheckedAt})
-            on conflict(org,order_id) do update set shipment_id=excluded.shipment_id,dispatch_at=excluded.dispatch_at,
-              label_available_at=excluded.label_available_at,shipment_status=excluded.shipment_status,
-              shipment_substatus=excluded.shipment_substatus,checked_at=now(),sla_checked_at=excluded.sla_checked_at`;
+          if(order.source==='snapshot'){
+            await db`insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,shipment_id,dispatch_at,label_available_at,
+              shipment_status,shipment_substatus,checked_at,sla_checked_at)
+              values(${org},${account},${order.external_order_id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},now(),${slaCheckedAt})
+              on conflict(org,account,external_order_id) do update set shipment_id=excluded.shipment_id,
+                dispatch_at=excluded.dispatch_at,label_available_at=excluded.label_available_at,
+                shipment_status=excluded.shipment_status,shipment_substatus=excluded.shipment_substatus,
+                checked_at=now(),sla_checked_at=excluded.sla_checked_at`;
+          }else{
+            await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,checked_at,sla_checked_at)
+              values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},now(),${slaCheckedAt})
+              on conflict(org,order_id) do update set shipment_id=excluded.shipment_id,dispatch_at=excluded.dispatch_at,
+                label_available_at=excluded.label_available_at,shipment_status=excluded.shipment_status,
+                shipment_substatus=excluded.shipment_substatus,checked_at=now(),sla_checked_at=excluded.sla_checked_at`;
+          }
           return {orders:[order.external_order_id],dispatchAt,labelAt,shipmentStatus,shipmentSubstatus};
         }catch{return {orders:[order.external_order_id],error:'Prazo indisponível no Mercado Livre.'}}
       });

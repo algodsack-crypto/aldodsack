@@ -6,7 +6,7 @@ import OrderDetails from './OrderDetails';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
 
-export type Order={id:string;external_order_id:string;marketplace_account_id?:string;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number};
+export type Order={id:string;external_order_id:string;marketplace_account_id?:string;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number;source?:string};
 export type OrderFilters={dateFrom:string;dateTo:string;customer:string;sku:string;channel:string;status:string;limit:number};
 type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:number|null;series:string|null;key:string|null;error:string|null}|null;
   error?:string;source?:string};
@@ -120,7 +120,8 @@ function OrderList({organizationId}:{organizationId:string}){
   const matches=(row:Order)=>!query.trim()||`${row.external_order_id} ${row.customer_name??''}`.toLocaleLowerCase('pt-BR')
     .includes(query.trim().toLocaleLowerCase('pt-BR'));
   const dayOrders=orders.filter(row=>agendaBucket(agenda[row.id],today)===chosenDay&&matches(row)
-    &&(!labelFilter||labelState(agenda[row.id])===labelFilter));
+    &&(!labelFilter||labelState(agenda[row.id])===labelFilter))
+    .sort((left,right)=>(agenda[left.id]?.dispatchAt??'').localeCompare(agenda[right.id]?.dispatchAt??''));
   const currentPage=Math.min(page,Math.max(0,Math.ceil(dayOrders.length/50)-1));
   const visible=dayOrders.slice(currentPage*50,(currentPage+1)*50);
   const selectedRows=visible.filter(row=>selected.includes(row.id));
@@ -193,7 +194,7 @@ function OrderList({organizationId}:{organizationId:string}){
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('csv')}>Exportar CSV</button>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
     {agendaProgress<orders.length&&<p role="status">Conferindo prazos de envio: {agendaProgress} de {orders.length} vendas. Os dias são preenchidos conforme a consulta avança.</p>}
-    {missingPaid!==null&&missingPaid>0&&<p role="status">Atenção: {missingPaid} venda(s) paga(s) recebida(s) do Mercado Livre ainda não entraram nos pedidos do ERP. Elas não aparecem nesta fila; confira pendências de vínculo de produtos e estoque antes de usar os totais para emissão.</p>}
+    {missingPaid!==null&&missingPaid>0&&<p role="status">{missingPaid} venda(s) paga(s) ainda pendente(s) de vínculo de produto ou estoque no ERP. Elas também aparecem nesta fila e são classificadas pelo prazo de envio do Mercado Livre.</p>}
     <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.filter(row=>row.marketplace_account_id===visible[0].marketplace_account_id).map(row=>row.id))}>
       Selecionar os 50 desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de 50 selecionados</span>
@@ -204,7 +205,7 @@ function OrderList({organizationId}:{organizationId:string}){
     {message?<p role="status">{message}</p>:!dayOrders.length?<p role="status">{agendaProgress<orders.length
       ?'Classificando os prazos de envio. Os pedidos aparecerão aqui conforme a consulta avança.':
         labelFilter?'Nenhum pedido com essa situação de etiqueta neste dia.':'Nenhuma venda nesta página.'}</p>:
-      <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Pedido</th><th>Cliente</th><th>Prazo de envio</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
+      <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Pedido</th><th>Cliente</th><th>Enviar até (Brasília)</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
       <tbody>{visible.map(row=><tr key={row.id}><td><input type="checkbox" aria-label={`Selecionar pedido ${row.external_order_id}`}
         checked={selected.includes(row.id)} disabled={row.channel!=='ML'||row.status!=='paid'||invoiceBusy}
         onChange={()=>toggle(row.id)}/></td><td>{row.external_order_id}</td><td>{row.customer_name??'—'}</td>
@@ -216,7 +217,7 @@ function OrderList({organizationId}:{organizationId:string}){
         {invoiceResults[row.id]?.invoice?.status==='authorized'&&<span> <button disabled={invoiceBusy}
           onClick={()=>void downloadInvoiceFile('document',[row],'xml')}>XML</button> <button disabled={invoiceBusy}
           onClick={()=>void downloadInvoiceFile('document',[row],'danfe')}>DANFE</button></span>}</td>
-      <td><OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/></td></tr>)}</tbody></table></div>}
+      <td>{row.source==='snapshot'?'Pendente de integração':<OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/>}</td></tr>)}</tbody></table></div>}
     {dayOrders.length>50&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
       <span>Página {currentPage+1} de {Math.ceil(dayOrders.length/50)}</span><button disabled={(currentPage+1)*50>=dayOrders.length}
         onClick={()=>{setPage(currentPage+1);setSelected([])}}>Próxima</button></div>}
