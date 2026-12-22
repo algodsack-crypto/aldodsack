@@ -115,6 +115,7 @@ function OrderList({organizationId}:{organizationId:string}){
     }}void refresh();const timer=setInterval(()=>{if(active)void refresh()},15*60_000);
     return()=>{active=false;clearInterval(timer)}},[organizationId,orders]);
   const days=Array.from({length:7},(_,index)=>addDay(today,index));
+  const failedDeadlines=orders.filter(row=>agenda[row.id]?.error).length;
   const buckets=[...days,'overdue','unknown','later','completed'];
   const chosenDay=buckets.includes(day)?day:today;
   const matches=(row:Order)=>!query.trim()||`${row.external_order_id} ${row.customer_name??''}`.toLocaleLowerCase('pt-BR')
@@ -194,6 +195,7 @@ function OrderList({organizationId}:{organizationId:string}){
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('csv')}>Exportar CSV</button>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
     {agendaProgress<orders.length&&<p role="status">Conferindo prazos de envio: {agendaProgress} de {orders.length} vendas. Os dias são preenchidos conforme a consulta avança.</p>}
+    {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Elas aparecem em “Sem prazo” e serão consultadas novamente automaticamente.</p>}
     {missingPaid!==null&&missingPaid>0&&<p role="status">{missingPaid} venda(s) paga(s) ainda pendente(s) de vínculo de produto ou estoque no ERP. Elas também aparecem nesta fila e são classificadas pelo prazo de envio do Mercado Livre.</p>}
     <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.filter(row=>row.marketplace_account_id===visible[0].marketplace_account_id).map(row=>row.id))}>
       Selecionar os 50 desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
