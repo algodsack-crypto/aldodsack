@@ -139,7 +139,12 @@ Deno.serve(async request=>{
                 checked_at=now(),sla_checked_at=excluded.sla_checked_at`;
           }
           return {orders:[order.external_order_id],dispatchAt,labelAt,shipmentStatus,shipmentSubstatus,logisticType};
-        }catch{return {orders:[order.external_order_id],error:'Prazo indisponível no Mercado Livre.'}}
+        }catch{
+          if(row?.logistic_type==='fulfillment'||row?.shipment_substatus==='in_warehouse')
+            return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
+              shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus,logisticType:row.logistic_type};
+          return {orders:[order.external_order_id],error:'Prazo indisponível no Mercado Livre.'};
+        }
       });
       return json({results});
     }

@@ -59,7 +59,8 @@ export function localDay(value:Date|string){const parts=new Intl.DateTimeFormat(
 function addDay(day:string,offset:number){const [year,month,date]=day.split('-').map(Number);
   return new Date(Date.UTC(year,month-1,date+offset)).toISOString().slice(0,10);}
 export function agendaBucket(agenda:AgendaResult|undefined,today:string){
-  if(!agenda||agenda.error)return 'unknown';
+  if(!agenda)return 'checking';
+  if(agenda.error)return 'unknown';
   if(agenda.logisticType==='fulfillment'||agenda.shipmentSubstatus==='in_warehouse')return 'excluded';
   if(['shipped','delivered','returned','cancelled'].includes(agenda.shipmentStatus??''))return 'completed';
   if(!agenda.dispatchAt)return 'unknown';

@@ -30,7 +30,7 @@ it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(localDay('2026-12-22T01:00:00Z')).toBe('2026-12-21');
   expect(agendaBucket({orders:['1'],dispatchAt:`${today}T14:00:00-03:00`,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'},today)).toBe(today);
   expect(agendaBucket({orders:['1'],dispatchAt:`${today}T15:00:00-03:00`,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'},today)).toBe(today);
-  expect(agendaBucket(undefined,today)).toBe('unknown');
+  expect(agendaBucket(undefined,today)).toBe('checking');
   expect(agendaBucket({orders:['1'],dispatchAt:'2020-01-01T10:00:00Z',labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:null},today)).toBe('overdue');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null},today)).toBe('completed');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'shipped',shipmentSubstatus:null},today)).toBe('completed');
