@@ -69,3 +69,10 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   await waitFor(()=>expect(screen.getByText(/Em processamento/)).toBeTruthy());
   expect(screen.queryByRole('button',{name:'Consultar NF-e'})).toBeNull();
 });
+
+it('avisa quando a consulta dos prazos falha em vez de mostrar dias vazios sem explicação',async()=>{
+  invoke.mockResolvedValue({data:null,error:Error('agenda_unavailable')});
+  render(<OrdersPage/>);
+  expect(await screen.findByRole('alert')).toHaveProperty('textContent',expect.stringContaining('3 venda(s)'));
+  expect(screen.getByRole('tab',{name:/Sem prazo 3/})).toBeTruthy();
+});

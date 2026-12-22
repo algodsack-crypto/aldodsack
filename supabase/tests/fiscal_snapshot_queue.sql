@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(7);
+select plan(8);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -28,5 +28,14 @@ values(md5('inv-org')::uuid,'ML','1001','paid',md5('ml-fiscal')::uuid);
 set local role authenticated;
 select is((select count(*) from fiscal_queue(md5('inv-org')::uuid)),1::bigint,'canonical order replaces snapshot without duplicate');
 select is((select source from fiscal_queue(md5('inv-org')::uuid)),'order','canonical source takes precedence');
+reset role;
+insert into ml_private.snapshots(org,account,kind,id,updated,payload)
+values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1003',now(),'{"status":"paid"}');
+select is((select count(*) from (
+  select o.id,o.status::text status from public.orders o where o.organization_id=md5('inv-org')::uuid
+  union all
+  select ml_private.fiscal_snapshot_id(s.org,s.account,s.id),s.payload->>'status'
+  from ml_private.snapshots s where s.org=md5('inv-org')::uuid and s.id='1003'
+) fiscal_orders),2::bigint,'invoice lookup combines canonical status enum and snapshot text');
 select * from finish();
 rollback;

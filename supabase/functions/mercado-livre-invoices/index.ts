@@ -43,7 +43,7 @@ Deno.serve(async request=>{
       and exists(select 1 from role_permissions p where p.role=m.business_role and (p.module='orders' or p.module='*')
         and (p.action=${permission} or p.action='*'))`;
     if(!allowed)return json({error:'forbidden'},403);
-    const orders=await db`select id,external_order_id,marketplace_account_id,status,'order'::text source from public.orders
+    const orders=await db`select id,external_order_id,marketplace_account_id,status::text,'order'::text source from public.orders
       where organization_id=${org} and channel='ML' and id=any(${ids}::uuid[])
       union all
       select ml_private.fiscal_snapshot_id(s.org,s.account,s.id),s.id,s.account,s.payload->>'status','snapshot'::text
