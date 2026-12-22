@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(10);
+select plan(11);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -21,9 +21,11 @@ select is((select id from fiscal_queue(md5('inv-org')::uuid)),
 select throws_ok($$select * from fiscal_queue(md5('other-org')::uuid)$$,
   '42501','Sem permissão para consultar pedidos','other organization inaccessible');
 reset role;
-select lives_ok($$insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,shipment_status)
- values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'1001','pending')$$,
+select lives_ok($$insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,shipment_status,logistic_type)
+ values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'1001','pending','fulfillment')$$,
  'snapshot can cache shipment deadline without a canonical ERP order');
+select is((select logistic_type from ml_private.fiscal_snapshot_agenda where external_order_id='1001'),
+ 'fulfillment','snapshot caches the official logistics type');
 insert into orders(organization_id,channel,external_order_id,status,marketplace_account_id)
 values(md5('inv-org')::uuid,'ML','1001','paid',md5('ml-fiscal')::uuid);
 set local role authenticated;

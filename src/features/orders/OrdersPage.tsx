@@ -11,9 +11,9 @@ export type OrderFilters={dateFrom:string;dateTo:string;customer:string;sku:stri
 type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:number|null;series:string|null;key:string|null;error:string|null}|null;
   error?:string;source?:string};
 type AgendaResult={orders:string[];dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
-  shipmentSubstatus:string|null;error?:string};
+  shipmentSubstatus:string|null;logisticType?:string|null;error?:string};
 const labelStateNames={ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'Aguardando NF-e',
-  printed:'Impressa',packing:'Em separação',full:'No centro Full',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
+  printed:'Impressa',packing:'Em separação',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
 type LabelState=keyof typeof labelStateNames;
 export function labelState(result?:AgendaResult):LabelState{
   if(!result||result.error||!result.shipmentStatus)return 'unknown';
@@ -23,7 +23,6 @@ export function labelState(result?:AgendaResult):LabelState{
   if(result.shipmentSubstatus==='invoice_pending')return 'invoice_pending';
   if(result.shipmentSubstatus==='printed')return 'printed';
   if(result.shipmentSubstatus==='in_packing_list')return 'packing';
-  if(result.shipmentSubstatus==='in_warehouse')return 'full';
   return 'other';
 }
 const invoiceLabels:Record<string,string>={authorized:'Autorizada',pending:'Em processamento',rejected:'Rejeitada',cancelled:'Cancelada'};
@@ -61,8 +60,8 @@ function addDay(day:string,offset:number){const [year,month,date]=day.split('-')
   return new Date(Date.UTC(year,month-1,date+offset)).toISOString().slice(0,10);}
 export function agendaBucket(agenda:AgendaResult|undefined,today:string){
   if(!agenda||agenda.error)return 'unknown';
+  if(agenda.logisticType==='fulfillment'||agenda.shipmentSubstatus==='in_warehouse')return 'excluded';
   if(['shipped','delivered','returned','cancelled'].includes(agenda.shipmentStatus??''))return 'completed';
-  if(agenda.shipmentSubstatus==='in_warehouse')return 'full';
   if(!agenda.dispatchAt)return 'unknown';
   const day=localDay(agenda.dispatchAt);
   return day<today?'overdue':day>addDay(today,6)?'later':day;}
@@ -132,7 +131,7 @@ function OrderList({organizationId}:{organizationId:string}){
     return()=>{active=false;clearInterval(timer)}},[organizationId,orders]);
   const days=Array.from({length:7},(_,index)=>addDay(today,index));
   const failedDeadlines=orders.filter(row=>agenda[row.id]?.error).length;
-  const buckets=[...days,'overdue','unknown','full','later','completed'];
+  const buckets=[...days,'overdue','unknown','later','completed'];
   const chosenDay=buckets.includes(day)?day:today;
   const matches=(row:Order)=>!query.trim()||`${row.external_order_id} ${row.customer_name??''}`.toLocaleLowerCase('pt-BR')
     .includes(query.trim().toLocaleLowerCase('pt-BR'));
@@ -199,7 +198,7 @@ function OrderList({organizationId}:{organizationId:string}){
       setInvoiceMessage('Arquivo baixado.');
     }catch{setInvoiceMessage('Arquivo indisponível. Confira o status da nota ou do envio.')}finally{setInvoiceBusy(false)}
   }
-  const tabLabel=(value:string)=>value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='full'?'Centro Full':value==='later'?'Após 7 dias':
+  const tabLabel=(value:string)=>value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='later'?'Após 7 dias':
     value==='completed'?'Enviados':value===today?'Hoje':value===addDay(today,1)?'Amanhã':
     new Date(`${value}T12:00:00Z`).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',timeZone:'UTC'});
   return <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Situação da NF-e atualizada automaticamente a cada minuto. Os totais representam pedidos, não pacotes.">
@@ -215,7 +214,7 @@ function OrderList({organizationId}:{organizationId:string}){
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
     {agendaProgress<orders.length&&<p role="status">Conferindo prazos de envio: {agendaProgress} de {orders.length} vendas. Os dias são preenchidos conforme a consulta avança.</p>}
     {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Elas aparecem em “Sem prazo” e serão consultadas novamente automaticamente.</p>}
-    {missingPaid!==null&&missingPaid>0&&<p role="status">{missingPaid} venda(s) paga(s) ainda pendente(s) de vínculo de produto ou estoque no ERP. Elas também aparecem nesta fila e são classificadas pelo prazo de envio do Mercado Livre.</p>}
+    {missingPaid!==null&&missingPaid>0&&<p role="status">{missingPaid} venda(s) paga(s) ainda pendente(s) de vínculo de produto ou estoque no ERP. As que exigem despacho pelo vendedor aparecem nesta fila.</p>}
     <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.map(row=>row.id))}>
       Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de {visible.length} selecionados</span>
