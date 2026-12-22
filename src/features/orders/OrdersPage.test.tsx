@@ -18,7 +18,7 @@ vi.mock('../../lib/supabase',()=>({supabase:{
   functions:{invoke},
   rpc:(name:string,args:Record<string,unknown>)=>name==='fiscal_queue'
     ?Promise.resolve({data:args.org_id==='first'&&args.result_offset===0?orders:[],error:null})
-    :name==='fiscal_queue_coverage'?Promise.resolve({data:[{missing_paid:2}],error:null})
+    :name==='fiscal_queue_coverage'?Promise.resolve({data:[{missing_paid:2,insufficient_stock:1,unmapped_line:1}],error:null})
     :Promise.resolve({data:{order:{currency:'BRL',total_minor:0},customer:null,items:[],payments:[],shipments:[],returns:[],refunds:[],notes:[],events:[]},error:null}),
   from:(table:string)=>({select:()=>({order(){return this},range(from:number){return Promise.resolve({data:table==='organizations'
     ?[{id:'first',name:'Loja A'}].slice(from,from+1):[],error:null})}})}),
@@ -97,7 +97,7 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   }}));
   render(<OrdersPage/>);
   expect(await screen.findByRole('region',{name:'Fila de emissão e envio'})).toBeTruthy();
-  expect(await screen.findByText(/2 venda\(s\) paga\(s\)/)).toBeTruthy();
+  expect(await screen.findByText(/2 venda\(s\) paga\(s\).*1 por estoque insuficiente, 1 por produto sem vínculo/)).toBeTruthy();
   expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
   expect(await screen.findByRole('row',{name:/103.*Pendente de integração/})).toBeTruthy();
   expect(screen.queryByRole('row',{name:/104.*Full/})).toBeNull();

@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(13);
+select plan(17);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -43,6 +43,27 @@ select is((select logistic_type from fiscal_queue(md5('inv-org')::uuid)),'drop_o
 reset role;
 insert into ml_private.snapshots(org,account,kind,id,updated,payload)
 values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1003',now(),'{"status":"paid"}');
+insert into ml_private.snapshots(org,account,kind,id,updated,payload) values
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1004',now(),'{"status":"paid"}'),
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1005',now(),'{"status":"paid"}');
+insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,logistic_type) values
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'1003','xd_drop_off'),
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'1004','fulfillment'),
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'1005','xd_drop_off');
+insert into marketplace_reviews(organization_id,channel,account_id,kind,external_id,provider_status,occurred_at,payload) values
+ (md5('inv-org')::uuid,'ML',md5('ml-fiscal')::uuid,'order','1003','insufficient_stock',now(),'{}'),
+ (md5('inv-org')::uuid,'ML',md5('ml-fiscal')::uuid,'order','1004','unmapped_line',now(),'{}'),
+ (md5('inv-org')::uuid,'ML',md5('ml-fiscal')::uuid,'order','1005','unmapped_line',now(),'{}');
+set local role authenticated;
+select is((select missing_paid from fiscal_queue_coverage(md5('inv-org')::uuid)),2::bigint,
+ 'coverage excludes Full orders and already integrated orders');
+select is((select insufficient_stock from fiscal_queue_coverage(md5('inv-org')::uuid)),1::bigint,
+ 'coverage shows seller orders blocked by ERP stock');
+select is((select unmapped_line from fiscal_queue_coverage(md5('inv-org')::uuid)),1::bigint,
+ 'coverage shows seller orders without product mapping');
+select throws_ok($$select * from fiscal_queue_coverage(md5('other-org')::uuid)$$,
+  '42501','Sem permissão para consultar pedidos','coverage does not expose other organizations');
+reset role;
 select is((select count(*) from (
   select o.id,o.status::text status from public.orders o where o.organization_id=md5('inv-org')::uuid
   union all
