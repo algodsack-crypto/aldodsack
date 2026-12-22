@@ -59,8 +59,9 @@ export function localDay(value:Date|string){const parts=new Intl.DateTimeFormat(
 function addDay(day:string,offset:number){const [year,month,date]=day.split('-').map(Number);
   return new Date(Date.UTC(year,month-1,date+offset)).toISOString().slice(0,10);}
 export function agendaBucket(agenda:AgendaResult|undefined,today:string){
-  if(!agenda||agenda.error||!agenda.dispatchAt)return 'unknown';
+  if(!agenda||agenda.error)return 'unknown';
   if(['shipped','delivered','returned','cancelled'].includes(agenda.shipmentStatus??''))return 'completed';
+  if(!agenda.dispatchAt)return 'unknown';
   const day=localDay(agenda.dispatchAt);
   return day<today?'overdue':day>addDay(today,6)?'later':day;}
 const batch=<T,>(rows:T[],size:number)=>Array.from({length:Math.ceil(rows.length/size)},(_,index)=>rows.slice(index*size,(index+1)*size));
@@ -74,6 +75,7 @@ export default function OrdersPage(){return <div className="operational-page"><P
   <OrganizationScope>{organizationId=><OrderList key={organizationId} organizationId={organizationId}/>}</OrganizationScope></div>}
 function OrderList({organizationId}:{organizationId:string}){
   const [orders,setOrders]=useState<Order[]>([]); const [message,setMessage]=useState('Carregando vendas pagas…');
+  const [missingPaid,setMissingPaid]=useState<number|null>(null);
   const [selected,setSelected]=useState<string[]>([]),[invoiceResults,setInvoiceResults]=useState<Record<string,InvoiceResult>>({});
   const [agenda,setAgenda]=useState<Record<string,AgendaResult>>({}),[agendaProgress,setAgendaProgress]=useState(0);
   const [invoiceMessage,setInvoiceMessage]=useState(''),[invoiceBusy,setInvoiceBusy]=useState(false);
@@ -87,6 +89,8 @@ function OrderList({organizationId}:{organizationId:string}){
       if(error)throw error;if(!active)return;
       rows.push(...(data??[]) as Order[]);if((data??[]).length<500)break;
     }setOrders(current=>current.length===rows.length&&current.every((row,index)=>row.id===rows[index].id)?current:rows);
+      const coverage=await supabase.rpc('fiscal_queue_coverage',{org_id:organizationId});
+      if(active)setMissingPaid(coverage.error?null:Number(coverage.data?.[0]?.missing_paid??0));
       setMessage(rows.length?'':'Nenhuma venda paga do Mercado Livre.');
     }catch{if(active)setMessage('Não foi possível carregar a fila fiscal.')}}
     void load();const timer=setInterval(()=>{if(active)void load()},5*60_000);
@@ -177,7 +181,7 @@ function OrderList({organizationId}:{organizationId:string}){
   const tabLabel=(value:string)=>value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='later'?'Após 7 dias':
     value==='completed'?'Enviados':value===today?'Hoje':value===addDay(today,1)?'Amanhã':
     new Date(`${value}T12:00:00Z`).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',timeZone:'UTC'});
-  return <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Situação da NF-e atualizada automaticamente a cada minuto.">
+  return <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Situação da NF-e atualizada automaticamente a cada minuto. Os totais representam pedidos, não pacotes.">
     <div className="fiscal-days" role="tablist" aria-label="Prazo de envio">
       {buckets.map(value=><button key={value} role="tab" aria-selected={chosenDay===value} className={chosenDay===value?'active':''}
         onClick={()=>setDay(value)}>{tabLabel(value)} <span>{orders.filter(row=>agendaBucket(agenda[row.id],today)===value).length}</span></button>)}
@@ -189,6 +193,7 @@ function OrderList({organizationId}:{organizationId:string}){
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('csv')}>Exportar CSV</button>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
     {agendaProgress<orders.length&&<p role="status">Conferindo prazos de envio: {agendaProgress} de {orders.length} vendas. Os dias são preenchidos conforme a consulta avança.</p>}
+    {missingPaid!==null&&missingPaid>0&&<p role="status">Atenção: {missingPaid} venda(s) paga(s) recebida(s) do Mercado Livre ainda não entraram nos pedidos do ERP. Elas não aparecem nesta fila; confira pendências de vínculo de produtos e estoque antes de usar os totais para emissão.</p>}
     <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.filter(row=>row.marketplace_account_id===visible[0].marketplace_account_id).map(row=>row.id))}>
       Selecionar os 50 desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de 50 selecionados</span>

@@ -16,6 +16,7 @@ vi.mock('../../lib/supabase',()=>({supabase:{
   functions:{invoke},
   rpc:(name:string,args:Record<string,unknown>)=>name==='fiscal_queue'
     ?Promise.resolve({data:args.org_id==='first'&&args.result_offset===0?orders:[],error:null})
+    :name==='fiscal_queue_coverage'?Promise.resolve({data:[{missing_paid:2}],error:null})
     :Promise.resolve({data:{order:{currency:'BRL',total_minor:0},customer:null,items:[],payments:[],shipments:[],returns:[],refunds:[],notes:[],events:[]},error:null}),
   from:(table:string)=>({select:()=>({order(){return this},range(from:number){return Promise.resolve({data:table==='organizations'
     ?[{id:'first',name:'Loja A'}].slice(from,from+1):[],error:null})}})}),
@@ -28,6 +29,8 @@ it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(agendaBucket({orders:['1'],dispatchAt:`${today}T14:00:00-03:00`,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'},today)).toBe(today);
   expect(agendaBucket(undefined,today)).toBe('unknown');
   expect(agendaBucket({orders:['1'],dispatchAt:'2020-01-01T10:00:00Z',labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:null},today)).toBe('overdue');
+  expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null},today)).toBe('completed');
+  expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'shipped',shipmentSubstatus:null},today)).toBe('completed');
 });
 
 it('traduz os estados reais da etiqueta sem confundir emissão com impressão',()=>{
@@ -47,6 +50,7 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   }}));
   render(<OrdersPage/>);
   expect(await screen.findByRole('region',{name:'Fila de emissão e envio'})).toBeTruthy();
+  expect(await screen.findByText(/2 venda\(s\) paga\(s\)/)).toBeTruthy();
   expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
   await waitFor(()=>expect(screen.getByText(/Autorizada/)).toBeTruthy());
   expect(invoke).toHaveBeenCalledWith('mercado-livre-invoices',{body:{org:'first',action:'status',orderIds:['a']}});

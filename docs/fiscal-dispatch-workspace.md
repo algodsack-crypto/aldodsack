@@ -2,6 +2,8 @@
 
 A seção **Emissão de NF-e** usa o prazo máximo de despacho `expected_date` de `/shipments/{id}/sla` do Mercado Livre. O antigo `lead_time.estimated_handling_limit.date` foi descontinuado em 2025. O dia é apresentado no fuso `America/Sao_Paulo`. Os próximos sete dias começam em **Hoje**. Há visões separadas para atrasados, prazos desconhecidos, datas posteriores e envios concluídos.
 
+Os números nas abas contam **pedidos do ERP**, enquanto o Mercado Livre agrupa envios/pacotes e também mostra categorias operacionais como NF-e pendente e etiqueta. Um envio concluído é classificado como **Enviados** mesmo quando o Mercado Livre deixa de fornecer prazo. A página informa quantas vendas pagas recebidas pela integração ainda não existem como pedidos do ERP (por exemplo, pendências de vínculo de produto ou estoque). Essas vendas não entram nos números diários nem podem ser emitidas pela fila até a pendência ser resolvida.
+
 O ERP consulta e armazena o prazo e o estado do envio, com atualização periódica. Um prazo indisponível fica visível em **Sem prazo** e não é substituído pela data da venda ou pela previsão de entrega. O estado da NF-e das 50 vendas exibidas é consultado automaticamente ao abrir a página e a cada minuto. **Não emitida** significa que o Mercado Livre respondeu sem nota para o pedido; falhas de consulta são apresentadas como erro.
 
 A seleção fica limitada a 50 pedidos da página atual. A emissão mantém as regras existentes de conta única e carrinho completo. Etiquetas só podem ser baixadas quando o envio aparece como `ready_to_print`; vendas em `buffered` aguardam liberação. XML e DANFE continuam disponíveis para notas autorizadas. A impressão dos resumos dos pedidos será uma etapa posterior.
