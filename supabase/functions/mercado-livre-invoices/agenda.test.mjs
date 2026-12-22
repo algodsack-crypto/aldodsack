@@ -10,7 +10,8 @@ test('lê a liberação da etiqueta e valida o dono',()=>{
   deepStrictEqual(shipmentSchedule(shipment,'55','12'),{labelAt:'2026-12-22T13:00:00.000Z',
     shipmentStatus:'ready_to_ship',shipmentSubstatus:'buffered',logisticType:'drop_off'});
   throws(()=>shipmentSchedule(shipment,'55','13'),/ownership/);
-  deepStrictEqual(shipmentSchedule({id:56,shipping_option:{logistic_type:'fulfillment'}},'56','12').logisticType,'fulfillment');
+  deepStrictEqual(shipmentSchedule({id:56,logistic:{type:'fulfillment'}},'56','12').logisticType,'fulfillment');
+  deepStrictEqual(shipmentSchedule({id:57,shipping_option:{logistic_type:'fulfillment'}},'57','12').logisticType,'fulfillment');
 });
 
 test('usa a data prometida pelo SLA atual e rejeita datas inválidas',()=>{
