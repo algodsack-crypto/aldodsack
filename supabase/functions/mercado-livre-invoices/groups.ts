@@ -13,6 +13,13 @@ export function invoiceGroups(orders:Array<{id:string;pack_id?:number|null}>,pac
   return [...groups].map(([key,group])=>({key,...group}));
 }
 
+export function existingInvoiceState(invoices:Array<{id?:number|string}|null>){
+  const found=invoices.filter(value=>value!==null);
+  if(!found.length)return 'none';
+  if(found.length!==invoices.length)return 'partial';
+  return new Set(found.map(value=>String(value.id))).size===1?'complete':'divergent';
+}
+
 export async function mapInBatches<T,U>(items:T[],size:number,task:(item:T)=>Promise<U>){
   const results:U[]=[];
   for(let index=0;index<items.length;index+=size)

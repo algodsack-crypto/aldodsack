@@ -3,7 +3,7 @@ import { loadProviderConfiguration } from '../_shared/integrations/provider-conf
 import { rotate } from '../mercado-livre-oauth/index.ts';
 import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
-import { invoiceGroups, mapInBatches } from './groups.ts';
+import { existingInvoiceState, invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
 import { shipmentSchedule, slaDeadline } from './agenda.ts';
 
@@ -190,12 +190,10 @@ Deno.serve(async request=>{
     const groups=invoiceGroups(remoteOrders,packs);
     async function processGroup(group:typeof groups[number]){
       const existing=await mapInBatches(group.ids,5,invoiceFor);
-      const found=existing.filter((invoice):invoice is Invoice=>!!invoice);
-      if(found.length){
-        if(new Set(found.map(invoice=>String(invoice.id))).size>1)
-          return {orders:group.ids,error:'Notas divergentes no carrinho. Confira as notas no Mercado Livre.'};
-        return {orders:group.ids,invoice:safeInvoice(found[0]),source:'existing'};
-      }
+      const invoiceState=existingInvoiceState(existing);
+      if(invoiceState==='partial')return {orders:group.ids,error:'NF-e encontrada apenas em parte do carrinho. Confira as notas no Mercado Livre.'};
+      if(invoiceState==='divergent')return {orders:group.ids,error:'Notas divergentes no carrinho. Confira as notas no Mercado Livre.'};
+      if(invoiceState==='complete')return {orders:group.ids,invoice:safeInvoice(existing[0]!),source:'existing'};
       if(!group.complete)return {orders:group.ids,error:'Selecione todos os pedidos do mesmo carrinho para emitir uma única NF-e.'};
       if(group.ids.some(id=>{const value=remoteOrders.find(o=>o.id===id);return value?.status!=='paid'||value.localStatus!=='paid'})){
         return {orders:group.ids,error:'Pedido ainda não está pago.'};
