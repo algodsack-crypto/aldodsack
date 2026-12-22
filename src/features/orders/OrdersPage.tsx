@@ -14,6 +14,7 @@ type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:num
   error?:string;source?:string};
 type AgendaResult={orders:string[];dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
   shipmentSubstatus:string|null;logisticType?:string|null;error?:string};
+type FiscalCoverage={missing_paid:number;insufficient_stock:number;unmapped_line:number};
 const labelStateNames={ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'Aguardando NF-e',
   printed:'Impressa',packing:'Em separação',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
 type LabelState=keyof typeof labelStateNames;
@@ -116,7 +117,7 @@ export default function OrdersPage(){return <div className="operational-page"><P
   <OrganizationScope>{organizationId=><OrderList key={organizationId} organizationId={organizationId}/>}</OrganizationScope></div>}
 function OrderList({organizationId}:{organizationId:string}){
   const [orders,setOrders]=useState<Order[]>([]); const [message,setMessage]=useState('Carregando vendas pagas…');
-  const [missingPaid,setMissingPaid]=useState<number|null>(null);
+  const [coverage,setCoverage]=useState<FiscalCoverage|null>(null);
   const [selected,setSelected]=useState<string[]>([]),[invoiceResults,setInvoiceResults]=useState<Record<string,InvoiceResult>>({});
   const [agenda,setAgenda]=useState<Record<string,AgendaResult>>({}),[agendaProgress,setAgendaProgress]=useState(0);
   const [agendaTotal,setAgendaTotal]=useState(0);
@@ -136,8 +137,10 @@ function OrderList({organizationId}:{organizationId:string}){
       setOrders(current=>current.length===rows.length&&current.every((row,index)=>row.id===rows[index].id&&
         row.pack_id===current[index].pack_id&&row.status===current[index].status&&
         row.agenda_checked_at===current[index].agenda_checked_at)?current:rows);
-      const coverage=await supabase.rpc('fiscal_queue_coverage',{org_id:organizationId});
-      if(active)setMissingPaid(coverage.error?null:Number(coverage.data?.[0]?.missing_paid??0));
+      const result=await supabase.rpc('fiscal_queue_coverage',{org_id:organizationId});
+      if(active)setCoverage(result.error?null:{missing_paid:Number(result.data?.[0]?.missing_paid??0),
+        insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
+        unmapped_line:Number(result.data?.[0]?.unmapped_line??0)});
       setMessage(rows.length?'':'Nenhuma venda paga do Mercado Livre.');
     }catch{if(active)setMessage('Não foi possível carregar a fila fiscal.')}}
     void load();const timer=setInterval(()=>{if(active)void load()},5*60_000);
@@ -250,7 +253,11 @@ function OrderList({organizationId}:{organizationId:string}){
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
     {agendaProgress<agendaTotal&&<p role="status">Atualizando prazos em segundo plano: {agendaProgress} de {agendaTotal} vendas. Os dados já salvos permanecem disponíveis.</p>}
     {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Elas aparecem em “Sem prazo” e serão consultadas novamente automaticamente.</p>}
-    {missingPaid!==null&&missingPaid>0&&<p role="status">{missingPaid} venda(s) paga(s) ainda pendente(s) de vínculo de produto ou estoque no ERP. As que exigem despacho pelo vendedor aparecem nesta fila.</p>}
+    {coverage&&coverage.missing_paid>0&&<p role="status">{coverage.missing_paid} venda(s) paga(s) sem pedido integrado no ERP, excluindo envios Full:
+      {' '}{coverage.insufficient_stock} por estoque insuficiente, {coverage.unmapped_line} por produto sem vínculo
+      {coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line>0&&
+        ` e ${coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line} aguardando diagnóstico`}.
+      Elas continuam na fila fiscal conforme o prazo de envio.</p>}
     <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.map(row=>row.id))}>
       Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de {visible.length} selecionados</span>
