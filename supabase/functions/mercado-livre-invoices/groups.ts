@@ -1,12 +1,16 @@
 export function invoiceGroups(orders:Array<{id:string;pack_id?:number|null}>,packs:Map<number,string[]>){
   const selected=new Set(orders.map(order=>order.id));
-  const groups=new Map<string,string[]>();
+  const groups=new Map<string,{ids:string[];complete:boolean}>();
   for(const order of orders){
     const key=order.pack_id?`pack:${order.pack_id}`:`order:${order.id}`;
-    if(!groups.has(key))groups.set(key,order.pack_id?packs.get(order.pack_id)??[]:[order.id]);
+    if(groups.has(key))continue;
+    const pack=order.pack_id?packs.get(order.pack_id):null;
+    const complete=!order.pack_id||!!pack?.length&&pack.every(id=>selected.has(id));
+    const ids=complete&&pack?pack:order.pack_id?
+      orders.filter(item=>item.pack_id===order.pack_id).map(item=>item.id):[order.id];
+    groups.set(key,{ids,complete});
   }
-  for(const [key,ids] of groups)if(!ids.length||ids.some(id=>!selected.has(id)))throw Error(`incomplete_pack:${key}`);
-  return [...groups].map(([key,ids])=>({key,ids}));
+  return [...groups].map(([key,group])=>({key,...group}));
 }
 
 export async function mapInBatches<T,U>(items:T[],size:number,task:(item:T)=>Promise<U>){

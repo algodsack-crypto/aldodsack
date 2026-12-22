@@ -6,14 +6,14 @@ import OrderDetails from './OrderDetails';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
 
-export type Order={id:string;external_order_id:string;marketplace_account_id?:string;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number;source?:string};
+export type Order={id:string;external_order_id:string;marketplace_account_id?:string;pack_id?:string|null;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number;source?:string};
 export type OrderFilters={dateFrom:string;dateTo:string;customer:string;sku:string;channel:string;status:string;limit:number};
 type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:number|null;series:string|null;key:string|null;error:string|null}|null;
   error?:string;source?:string};
 type AgendaResult={orders:string[];dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
   shipmentSubstatus:string|null;error?:string};
 const labelStateNames={ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'Aguardando NF-e',
-  printed:'Impressa',packing:'Em separação',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
+  printed:'Impressa',packing:'Em separação',full:'No centro Full',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
 type LabelState=keyof typeof labelStateNames;
 export function labelState(result?:AgendaResult):LabelState{
   if(!result||result.error||!result.shipmentStatus)return 'unknown';
@@ -23,6 +23,7 @@ export function labelState(result?:AgendaResult):LabelState{
   if(result.shipmentSubstatus==='invoice_pending')return 'invoice_pending';
   if(result.shipmentSubstatus==='printed')return 'printed';
   if(result.shipmentSubstatus==='in_packing_list')return 'packing';
+  if(result.shipmentSubstatus==='in_warehouse')return 'full';
   return 'other';
 }
 const invoiceLabels:Record<string,string>={authorized:'Autorizada',pending:'Em processamento',rejected:'Rejeitada',cancelled:'Cancelada'};
@@ -61,10 +62,24 @@ function addDay(day:string,offset:number){const [year,month,date]=day.split('-')
 export function agendaBucket(agenda:AgendaResult|undefined,today:string){
   if(!agenda||agenda.error)return 'unknown';
   if(['shipped','delivered','returned','cancelled'].includes(agenda.shipmentStatus??''))return 'completed';
+  if(agenda.shipmentSubstatus==='in_warehouse')return 'full';
   if(!agenda.dispatchAt)return 'unknown';
   const day=localDay(agenda.dispatchAt);
   return day<today?'overdue':day>addDay(today,6)?'later':day;}
 const batch=<T,>(rows:T[],size:number)=>Array.from({length:Math.ceil(rows.length/size)},(_,index)=>rows.slice(index*size,(index+1)*size));
+export function fiscalPages(rows:Order[]){
+  const packs=new Map<string,Order[]>();
+  for(const row of rows){const key=`${row.marketplace_account_id}:${row.pack_id?`pack:${row.pack_id}`:`order:${row.id}`}`;
+    if(!packs.has(key))packs.set(key,[]);packs.get(key)!.push(row);}
+  const pages:Order[][]=[];let page:Order[]=[];
+  for(const pack of packs.values()){
+    if(page.length&&(page.length+pack.length>50||page[0].marketplace_account_id!==pack[0].marketplace_account_id)){
+      pages.push(page);page=[];}
+    page.push(...pack);
+  }
+  if(page.length)pages.push(page);
+  return pages;
+}
 function accountBatches(rows:Order[]){const groups=new Map<string,Order[]>();
   for(const row of rows){const account=row.marketplace_account_id??'unknown';
     if(!groups.has(account))groups.set(account,[]);groups.get(account)!.push(row);}
@@ -88,7 +103,8 @@ function OrderList({organizationId}:{organizationId:string}){
       const {data,error}=await supabase.rpc('fiscal_queue',{org_id:organizationId,result_offset:offset,result_limit:500});
       if(error)throw error;if(!active)return;
       rows.push(...(data??[]) as Order[]);if((data??[]).length<500)break;
-    }setOrders(current=>current.length===rows.length&&current.every((row,index)=>row.id===rows[index].id)?current:rows);
+    }setOrders(current=>current.length===rows.length&&current.every((row,index)=>row.id===rows[index].id&&
+      row.pack_id===current[index].pack_id&&row.status===current[index].status)?current:rows);
       const coverage=await supabase.rpc('fiscal_queue_coverage',{org_id:organizationId});
       if(active)setMissingPaid(coverage.error?null:Number(coverage.data?.[0]?.missing_paid??0));
       setMessage(rows.length?'':'Nenhuma venda paga do Mercado Livre.');
@@ -116,15 +132,16 @@ function OrderList({organizationId}:{organizationId:string}){
     return()=>{active=false;clearInterval(timer)}},[organizationId,orders]);
   const days=Array.from({length:7},(_,index)=>addDay(today,index));
   const failedDeadlines=orders.filter(row=>agenda[row.id]?.error).length;
-  const buckets=[...days,'overdue','unknown','later','completed'];
+  const buckets=[...days,'overdue','unknown','full','later','completed'];
   const chosenDay=buckets.includes(day)?day:today;
   const matches=(row:Order)=>!query.trim()||`${row.external_order_id} ${row.customer_name??''}`.toLocaleLowerCase('pt-BR')
     .includes(query.trim().toLocaleLowerCase('pt-BR'));
   const dayOrders=orders.filter(row=>agendaBucket(agenda[row.id],today)===chosenDay&&matches(row)
     &&(!labelFilter||labelState(agenda[row.id])===labelFilter))
     .sort((left,right)=>(agenda[left.id]?.dispatchAt??'').localeCompare(agenda[right.id]?.dispatchAt??''));
-  const currentPage=Math.min(page,Math.max(0,Math.ceil(dayOrders.length/50)-1));
-  const visible=dayOrders.slice(currentPage*50,(currentPage+1)*50);
+  const pages=fiscalPages(dayOrders);
+  const currentPage=Math.min(page,Math.max(0,pages.length-1));
+  const visible=pages[currentPage]??[];
   const selectedRows=visible.filter(row=>selected.includes(row.id));
   useEffect(()=>{setSelected([]);setPage(0)},[chosenDay,query,labelFilter]);
   useEffect(()=>{setSelected(current=>current.filter(id=>visible.some(row=>row.id===id)))},[visible.map(row=>row.id).join(',')]);
@@ -145,9 +162,10 @@ function OrderList({organizationId}:{organizationId:string}){
   async function exportRows(format:'csv'|'xlsx'){await downloadSpreadsheet(format,
     ['pedido','canal','situacao','cliente','moeda','total_minor','criado_em'],orderExportRows(dayOrders),'fila-fiscal');}
   function toggle(id:string){setSelected(current=>{
-    if(current.includes(id))return current.filter(value=>value!==id);
-    const first=orders.find(row=>row.id===current[0]),candidate=orders.find(row=>row.id===id);
-    return current.length<50&&(!first||first.marketplace_account_id===candidate?.marketplace_account_id)?[...current,id]:current;
+    const candidate=visible.find(row=>row.id===id);if(!candidate)return current;
+    const pack=visible.filter(row=>candidate.pack_id&&row.pack_id===candidate.pack_id||row.id===id);
+    if(current.includes(id))return current.filter(value=>!pack.some(row=>row.id===value));
+    return current.length+pack.length<=50?[...current,...pack.map(row=>row.id)]:current;
   })}
   async function invoiceAction(action:'status'|'emit'){
     if(!supabase||!selectedRows.length)return;
@@ -162,8 +180,9 @@ function OrderList({organizationId}:{organizationId:string}){
       const next:Record<string,InvoiceResult>={};
       for(const result of data.results as InvoiceResult[])for(const external of result.orders){const id=byExternal.get(external);if(id)next[id]=result}
       setInvoiceResults(current=>({...current,...next}));
-      const failures=(data.results as InvoiceResult[]).filter(result=>result.error).length;
-      setInvoiceMessage(action==='emit'?`Emissão solicitada. ${failures} grupo(s) exigem atenção.`:'Consulta concluída.');
+      const results=data.results as InvoiceResult[];
+      const failures=results.filter(result=>result.error).length;
+      setInvoiceMessage(action==='emit'?`${results.length-failures} grupo(s) encaminhado(s) ou com NF-e existente; ${failures} grupo(s) exigem atenção.`:'Consulta concluída.');
     }catch(problem){setInvoiceMessage(await invoiceRequestError(problem))}finally{setInvoiceBusy(false)}
   }
   async function downloadInvoiceFile(action:'document'|'label',rows:Order[],kind?:'xml'|'danfe'){
@@ -180,7 +199,7 @@ function OrderList({organizationId}:{organizationId:string}){
       setInvoiceMessage('Arquivo baixado.');
     }catch{setInvoiceMessage('Arquivo indisponível. Confira o status da nota ou do envio.')}finally{setInvoiceBusy(false)}
   }
-  const tabLabel=(value:string)=>value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='later'?'Após 7 dias':
+  const tabLabel=(value:string)=>value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='full'?'Centro Full':value==='later'?'Após 7 dias':
     value==='completed'?'Enviados':value===today?'Hoje':value===addDay(today,1)?'Amanhã':
     new Date(`${value}T12:00:00Z`).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',timeZone:'UTC'});
   return <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Situação da NF-e atualizada automaticamente a cada minuto. Os totais representam pedidos, não pacotes.">
@@ -197,11 +216,11 @@ function OrderList({organizationId}:{organizationId:string}){
     {agendaProgress<orders.length&&<p role="status">Conferindo prazos de envio: {agendaProgress} de {orders.length} vendas. Os dias são preenchidos conforme a consulta avança.</p>}
     {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Elas aparecem em “Sem prazo” e serão consultadas novamente automaticamente.</p>}
     {missingPaid!==null&&missingPaid>0&&<p role="status">{missingPaid} venda(s) paga(s) ainda pendente(s) de vínculo de produto ou estoque no ERP. Elas também aparecem nesta fila e são classificadas pelo prazo de envio do Mercado Livre.</p>}
-    <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.filter(row=>row.marketplace_account_id===visible[0].marketplace_account_id).map(row=>row.id))}>
-      Selecionar os 50 desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
-      <span>{selectedRows.length} de 50 selecionados</span>
+    <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.map(row=>row.id))}>
+      Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
+      <span>{selectedRows.length} de {visible.length} selecionados</span>
       <button disabled={!selectedRows.length||invoiceBusy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
-      <button disabled={!selectedRows.length||invoiceBusy||selectedRows.some(row=>agenda[row.id]?.shipmentSubstatus!=='ready_to_print')}
+      <button disabled={!selectedRows.length||invoiceBusy||selectedRows.some(row=>!['ready_to_print','printed'].includes(agenda[row.id]?.shipmentSubstatus??''))}
         onClick={()=>void downloadInvoiceFile('label',selectedRows)}>Baixar etiquetas</button></div>
     {invoiceMessage&&<p role="status">{invoiceMessage}</p>}
     {message?<p role="status">{message}</p>:!dayOrders.length?<p role="status">{agendaProgress<orders.length
@@ -210,7 +229,7 @@ function OrderList({organizationId}:{organizationId:string}){
       <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Pedido</th><th>Cliente</th><th>Enviar até (Brasília)</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
       <tbody>{visible.map(row=><tr key={row.id}><td><input type="checkbox" aria-label={`Selecionar pedido ${row.external_order_id}`}
         checked={selected.includes(row.id)} disabled={row.channel!=='ML'||row.status!=='paid'||invoiceBusy}
-        onChange={()=>toggle(row.id)}/></td><td>{row.external_order_id}</td><td>{row.customer_name??'—'}</td>
+        onChange={()=>toggle(row.id)}/></td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}</td><td>{row.customer_name??'—'}</td>
       <td>{agenda[row.id]?.dispatchAt?new Date(agenda[row.id].dispatchAt!).toLocaleString('pt-BR',{timeZone:zone}):
         agenda[row.id]?.error?'Prazo indisponível':'A confirmar'}</td>
       <td>{labelStateNames[labelState(agenda[row.id])]}</td>
@@ -220,8 +239,8 @@ function OrderList({organizationId}:{organizationId:string}){
           onClick={()=>void downloadInvoiceFile('document',[row],'xml')}>XML</button> <button disabled={invoiceBusy}
           onClick={()=>void downloadInvoiceFile('document',[row],'danfe')}>DANFE</button></span>}</td>
       <td>{row.source==='snapshot'?'Pendente de integração':<OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/>}</td></tr>)}</tbody></table></div>}
-    {dayOrders.length>50&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
-      <span>Página {currentPage+1} de {Math.ceil(dayOrders.length/50)}</span><button disabled={(currentPage+1)*50>=dayOrders.length}
+    {pages.length>1&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
+      <span>Página {currentPage+1} de {pages.length}</span><button disabled={currentPage+1>=pages.length}
         onClick={()=>{setPage(currentPage+1);setSelected([])}}>Próxima</button></div>}
     <p className="fiscal-hint">As etiquetas são liberadas pelo Mercado Livre conforme o envio. A impressão de pedidos terá espaço nesta rotina futuramente.</p>
   </Surface>;
