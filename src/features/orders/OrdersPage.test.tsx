@@ -1,7 +1,7 @@
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
-import OrdersPage, { agendaBucket, fiscalPages, labelState, localDay, type Order } from './OrdersPage';
+import OrdersPage, { agendaBucket, agendaRefreshQueue, cachedAgenda, fiscalPages, labelState, localDay, type Order } from './OrdersPage';
 
 const today=localDay(new Date());
 const next=new Date(`${today}T12:00:00Z`);
@@ -24,7 +24,8 @@ vi.mock('../../lib/supabase',()=>({supabase:{
     ?[{id:'first',name:'Loja A'}].slice(from,from+1):[],error:null})}})}),
 }}));
 
-afterEach(()=>{cleanup();invoke.mockReset()});
+afterEach(()=>{cleanup();invoke.mockReset();for(const key of ['dispatch_at','shipment_status','logistic_type','agenda_checked_at'] as const)
+  delete (orders[0] as Order)[key]});
 
 it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(localDay('2026-12-22T01:00:00Z')).toBe('2026-12-21');
@@ -37,6 +38,35 @@ it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'in_warehouse'},today)).toBe('excluded');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'in_packing_list',logisticType:'fulfillment'},today)).toBe('excluded');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null,logisticType:'fulfillment'},today)).toBe('excluded');
+});
+
+it('usa prazos salvos imediatamente e prioriza atualização de envios próximos',()=>{
+  const now=new Date();
+  const fresh=new Date(now.getTime()-60_000).toISOString();
+  const stale=new Date(now.getTime()-20*60_000).toISOString();
+  const near=new Date(now.getTime()+60*60_000).toISOString();
+  const later=new Date(now.getTime()+14*24*60*60_000).toISOString();
+  const row=(id:string,extra:Partial<Order>):Order=>({id,external_order_id:id,channel:'ML',status:'paid',...extra});
+  const cached=row('cached',{dispatch_at:near,shipment_status:'ready_to_ship',logistic_type:'drop_off',agenda_checked_at:fresh});
+  expect(agendaBucket(cachedAgenda(cached),today)).toBe(localDay(near));
+  const queue=agendaRefreshQueue([
+    row('later',{dispatch_at:later,logistic_type:'drop_off',agenda_checked_at:stale}),
+    row('new',{}),
+    row('near',{dispatch_at:near,logistic_type:'drop_off',agenda_checked_at:stale}),
+    cached,
+    row('full',{logistic_type:'fulfillment',agenda_checked_at:stale}),
+    row('sent',{shipment_status:'shipped',logistic_type:'drop_off',agenda_checked_at:stale}),
+  ],now);
+  expect(queue.map(item=>item.id)).toEqual(['near','new','later']);
+});
+
+it('mostra o prazo salvo antes da resposta do Mercado Livre',async()=>{
+  Object.assign(orders[0],{dispatch_at:`${today}T15:00:00-03:00`,shipment_status:'ready_to_ship',
+    logistic_type:'drop_off',agenda_checked_at:new Date().toISOString()});
+  invoke.mockImplementation(()=>new Promise(()=>{}));
+  render(<OrdersPage/>);
+  expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
+  expect(screen.getByRole('tab',{name:/Hoje 1/})).toBeTruthy();
 });
 
 it('mantém carrinhos e contas inteiros na mesma página de até 50 pedidos',()=>{

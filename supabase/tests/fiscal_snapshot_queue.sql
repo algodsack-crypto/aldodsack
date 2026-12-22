@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(11);
+select plan(13);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -26,12 +26,20 @@ select lives_ok($$insert into ml_private.fiscal_snapshot_agenda(org,account,exte
  'snapshot can cache shipment deadline without a canonical ERP order');
 select is((select logistic_type from ml_private.fiscal_snapshot_agenda where external_order_id='1001'),
  'fulfillment','snapshot caches the official logistics type');
+set local role authenticated;
+select is((select logistic_type from fiscal_queue(md5('inv-org')::uuid)),'fulfillment',
+ 'snapshot agenda is available on the first fiscal queue load');
+reset role;
 insert into orders(organization_id,channel,external_order_id,status,marketplace_account_id)
 values(md5('inv-org')::uuid,'ML','1001','paid',md5('ml-fiscal')::uuid);
+insert into ml_private.fiscal_agenda(org,order_id,shipment_status,logistic_type)
+select organization_id,id,'ready_to_ship','drop_off' from orders where external_order_id='1001';
 set local role authenticated;
 select is((select count(*) from fiscal_queue(md5('inv-org')::uuid)),1::bigint,'canonical order replaces snapshot without duplicate');
 select is((select source from fiscal_queue(md5('inv-org')::uuid)),'order','canonical source takes precedence');
 select is((select pack_id from fiscal_queue(md5('inv-org')::uuid)),'71','canonical order retains marketplace pack');
+select is((select logistic_type from fiscal_queue(md5('inv-org')::uuid)),'drop_off',
+ 'canonical agenda replaces snapshot cache without mixing shipments');
 reset role;
 insert into ml_private.snapshots(org,account,kind,id,updated,payload)
 values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1003',now(),'{"status":"paid"}');
