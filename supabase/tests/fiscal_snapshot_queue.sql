@@ -16,7 +16,7 @@ select set_config('request.jwt.claim.sub',md5('inv-user')::text,true);
 select is((select count(*) from fiscal_queue(md5('inv-org')::uuid)),1::bigint,'paid snapshot enters fiscal queue');
 select is((select source from fiscal_queue(md5('inv-org')::uuid)),'snapshot','snapshot marked separately from ERP order');
 select is((select id from fiscal_queue(md5('inv-org')::uuid)),
- md5(md5('inv-org')::text || ':' || md5('ml-fiscal')::text || ':1001')::uuid,'stable snapshot identity');
+ md5((md5('inv-org')::uuid)::text || ':' || (md5('ml-fiscal')::uuid)::text || ':1001')::uuid,'stable snapshot identity');
 select throws_ok($$select * from fiscal_queue(md5('other-org')::uuid)$$,
   '42501','Sem permissão para consultar pedidos','other organization inaccessible');
 reset role;
