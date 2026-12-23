@@ -2,6 +2,11 @@ type Shipment={id:number;sender_id?:number;status?:string;substatus?:string;
   logistic?:{type?:string};logistic_type?:string;shipping_option?:{logistic_type?:string};
   lead_time?:{buffering?:{date?:string}}};
 
+export function shipmentDispatched(status:string|null,substatus:string|null){
+  return ['shipped','delivered','returned','not_delivered'].includes(status??'')||
+    ['in_hub','picked_up','dropped_off'].includes(substatus??'');
+}
+
 export function shipmentSchedule(value:Shipment,shipmentId:string,seller:string){
   if(String(value.id)!==shipmentId||(value.sender_id!=null&&String(value.sender_id)!==seller))throw Error('shipment_ownership');
   const date=(input?:string)=>input&&!Number.isNaN(Date.parse(input))?new Date(input).toISOString():null;

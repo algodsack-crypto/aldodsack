@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { downloadSpreadsheet } from '../../lib/spreadsheet';
 import OrganizationScope from '../organizations/OrganizationScope';
@@ -8,19 +8,23 @@ import Surface from '../../components/Surface';
 
 export type Order={id:string;external_order_id:string;marketplace_account_id?:string;pack_id?:string|null;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number;source?:string;
   dispatch_at?:string|null;label_available_at?:string|null;shipment_status?:string|null;shipment_substatus?:string|null;
-  logistic_type?:string|null;agenda_checked_at?:string|null;sla_checked_at?:string|null};
+  logistic_type?:string|null;agenda_checked_at?:string|null;sla_checked_at?:string|null;remote_order_status?:string|null};
 export type OrderFilters={dateFrom:string;dateTo:string;customer:string;sku:string;channel:string;status:string;limit:number};
 type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:number|null;series:string|null;key:string|null;error:string|null}|null;
   error?:string;source?:string};
 type AgendaResult={orders:string[];dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
-  shipmentSubstatus:string|null;logisticType?:string|null;error?:string};
+  shipmentSubstatus:string|null;logisticType?:string|null;orderStatus?:string|null;error?:string};
+const dispatched=(status:string|null,substatus:string|null)=>
+  ['shipped','delivered','returned','not_delivered'].includes(status??'')||
+  ['in_hub','picked_up','dropped_off'].includes(substatus??'');
 type FiscalCoverage={missing_paid:number;insufficient_stock:number;unmapped_line:number};
 const labelStateNames={ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'Aguardando NF-e',
   printed:'Impressa',packing:'Em separação',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
 type LabelState=keyof typeof labelStateNames;
 export function labelState(result?:AgendaResult):LabelState{
-  if(!result||result.error||!result.shipmentStatus)return 'unknown';
-  if(['shipped','delivered','returned','not_delivered'].includes(result.shipmentStatus))return 'sent';
+  if(!result||result.error)return 'unknown';
+  if(dispatched(result.shipmentStatus,result.shipmentSubstatus))return 'sent';
+  if(!result.shipmentStatus)return 'unknown';
   if(result.shipmentSubstatus==='ready_to_print')return 'ready';
   if(result.shipmentSubstatus==='buffered')return 'buffered';
   if(result.shipmentSubstatus==='invoice_pending')return 'invoice_pending';
@@ -65,21 +69,22 @@ export function cachedAgenda(row:Order):AgendaResult|undefined{
   if(!row.agenda_checked_at)return undefined;
   return {orders:[row.external_order_id],dispatchAt:row.dispatch_at??null,labelAt:row.label_available_at??null,
     shipmentStatus:row.shipment_status??null,shipmentSubstatus:row.shipment_substatus??null,
-    logisticType:row.logistic_type??null};
+    logisticType:row.logistic_type??null,orderStatus:row.remote_order_status??null};
 }
 export function agendaRefreshQueue(rows:Order[],now:Date){
   const today=localDay(now),lastDay=addDay(today,6),time=now.getTime();
   const priority=(row:Order)=>{
-    if(['shipped','delivered','returned','cancelled'].includes(row.shipment_status??''))return 3;
+    if(row.remote_order_status==='cancelled'||row.shipment_status==='cancelled'||
+      dispatched(row.shipment_status??null,row.shipment_substatus??null))return 3;
     if(!row.dispatch_at)return 1;
     return localDay(row.dispatch_at)<=lastDay?0:2;
   };
   return rows.filter(row=>{
     if(row.logistic_type==='fulfillment'||row.shipment_substatus==='in_warehouse')return false;
+    // shortcut: posted orders no longer affect pending counts; rescan them when historical tracking is added.
+    if(priority(row)===3)return false;
     const checked=row.agenda_checked_at?Date.parse(row.agenda_checked_at):NaN;
-    const oldDeadline=row.dispatch_at&&time-Date.parse(row.dispatch_at)>7*24*60*60_000;
-    const maxAge=priority(row)===3||oldDeadline?24*60*60_000:15*60_000;
-    return !Number.isFinite(checked)||!row.logistic_type||time-checked>=maxAge;
+    return !Number.isFinite(checked)||!row.logistic_type||time-checked>=5*60_000;
   }).sort((left,right)=>priority(left)-priority(right)||
     (priority(left)===0||priority(left)===2?(left.dispatch_at??'').localeCompare(right.dispatch_at??''):
       (right.created_at??'').localeCompare(left.created_at??'')));
@@ -88,7 +93,8 @@ export function agendaBucket(agenda:AgendaResult|undefined,today:string){
   if(!agenda)return 'checking';
   if(agenda.error)return 'unknown';
   if(agenda.logisticType==='fulfillment'||agenda.shipmentSubstatus==='in_warehouse')return 'excluded';
-  if(['shipped','delivered','returned','cancelled'].includes(agenda.shipmentStatus??''))return 'completed';
+  if(agenda.orderStatus==='cancelled'||agenda.shipmentStatus==='cancelled')return 'excluded';
+  if(dispatched(agenda.shipmentStatus,agenda.shipmentSubstatus))return 'completed';
   if(!agenda.dispatchAt)return 'unknown';
   const day=localDay(agenda.dispatchAt);
   return day<today?'overdue':day>addDay(today,6)?'later':day;}
@@ -125,6 +131,7 @@ function OrderList({organizationId}:{organizationId:string}){
   const [query,setQuery]=useState(''),[labelFilter,setLabelFilter]=useState<LabelState|''>('');
   const [day,setDay]=useState(localDay(new Date())),[page,setPage]=useState(0);
   const [today,setToday]=useState(localDay(new Date()));
+  const requested=useRef(new Map<string,number>());
   useEffect(()=>{const timer=setInterval(()=>setToday(localDay(new Date())),60_000);return()=>clearInterval(timer)},[]);
   useEffect(()=>{let active=true; async function load(){if(!supabase)return;
     try{const rows:Order[]=[];for(let offset=0;;offset+=500){
@@ -136,7 +143,8 @@ function OrderList({organizationId}:{organizationId:string}){
       setAgenda(current=>({...current,...cached}));
       setOrders(current=>current.length===rows.length&&current.every((row,index)=>row.id===rows[index].id&&
         row.pack_id===current[index].pack_id&&row.status===current[index].status&&
-        row.agenda_checked_at===current[index].agenda_checked_at)?current:rows);
+        row.agenda_checked_at===current[index].agenda_checked_at&&
+        row.remote_order_status===current[index].remote_order_status)?current:rows);
       const result=await supabase.rpc('fiscal_queue_coverage',{org_id:organizationId});
       if(active)setCoverage(result.error?null:{missing_paid:Number(result.data?.[0]?.missing_paid??0),
         insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
@@ -145,13 +153,15 @@ function OrderList({organizationId}:{organizationId:string}){
     }catch{if(active)setMessage('Não foi possível carregar a fila fiscal.')}}
     void load();const timer=setInterval(()=>{if(active)void load()},5*60_000);
     return()=>{active=false;clearInterval(timer)}},[organizationId]);
-  useEffect(()=>{if(!orders.length||!supabase)return;let active=true;const refreshed=new Map<string,number>();
-    async function refresh(){let processed=0;const now=new Date();
-      const pending=agendaRefreshQueue(orders,now).filter(row=>now.getTime()-(refreshed.get(row.id)??0)>=15*60_000);
+  useEffect(()=>{if(!orders.length||!supabase)return;let active=true,running=false;
+    async function refresh(){if(running)return;running=true;let processed=0;const now=new Date();
+      const pending=agendaRefreshQueue(orders,now).filter(row=>now.getTime()-(requested.current.get(row.id)??0)>=5*60_000);
       setAgendaTotal(pending.length);setAgendaProgress(0);
+      try{
       for(const groups of batch(accountBatches(pending),3)){
       if(!active)return;
       await Promise.all(groups.map(async rows=>{
+        for(const row of rows)requested.current.set(row.id,Date.now());
         try{const {data,error}=await supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
           action:'agenda',orderIds:rows.map(row=>row.id)}});
           if(error||!data?.results)throw error??Error('agenda_unavailable');
@@ -163,10 +173,10 @@ function OrderList({organizationId}:{organizationId:string}){
           setAgenda(current=>({...current,...Object.fromEntries(Object.entries(next).filter(([id,result])=>!result.error||!current[id]||current[id].error))}));
         }catch{if(active)setAgenda(current=>({...current,...Object.fromEntries(rows.filter(row=>!current[row.id]).map(row=>[row.id,
           {orders:[row.external_order_id],dispatchAt:null,labelAt:null,shipmentStatus:null,shipmentSubstatus:null,error:'Prazo indisponível.'}]))}));}
-        for(const row of rows)refreshed.set(row.id,Date.now());
+        for(const row of rows)requested.current.set(row.id,Date.now());
         processed+=rows.length;if(active)setAgendaProgress(processed);
       }));
-    }}void refresh();const timer=setInterval(()=>{if(active)void refresh()},15*60_000);
+    }}finally{running=false}}void refresh();const timer=setInterval(()=>{if(active)void refresh()},5*60_000);
     return()=>{active=false;clearInterval(timer)}},[organizationId,orders]);
   const days=Array.from({length:7},(_,index)=>addDay(today,index));
   const failedDeadlines=orders.filter(row=>agenda[row.id]?.error).length;
@@ -240,7 +250,7 @@ function OrderList({organizationId}:{organizationId:string}){
   const tabLabel=(value:string)=>value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='later'?'Após 7 dias':
     value==='completed'?'Enviados':value===today?'Hoje':value===addDay(today,1)?'Amanhã':
     new Date(`${value}T12:00:00Z`).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',timeZone:'UTC'});
-  return <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Situação da NF-e atualizada automaticamente a cada minuto. Os totais representam pedidos, não pacotes.">
+  return <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Envios conferidos a cada cinco minutos enquanto esta página estiver aberta; NF-e atualizada a cada minuto. Os totais representam pedidos, não pacotes.">
     <div className="fiscal-days" role="tablist" aria-label="Prazo de envio">
       {buckets.map(value=><button key={value} role="tab" aria-selected={chosenDay===value} className={chosenDay===value?'active':''}
         onClick={()=>setDay(value)}>{tabLabel(value)} <span>{orders.filter(row=>agendaBucket(agenda[row.id],today)===value).length}</span></button>)}
@@ -257,7 +267,7 @@ function OrderList({organizationId}:{organizationId:string}){
       {' '}{coverage.insufficient_stock} por estoque insuficiente, {coverage.unmapped_line} por produto sem vínculo
       {coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line>0&&
         ` e ${coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line} aguardando diagnóstico`}.
-      Elas continuam na fila fiscal conforme o prazo de envio.</p>}
+      Esta é uma pendência de integração no ERP, separada da quantidade ainda a despachar em cada dia.</p>}
     <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.map(row=>row.id))}>
       Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de {visible.length} selecionados</span>

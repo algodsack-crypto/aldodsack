@@ -5,7 +5,7 @@ import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
 import { existingInvoiceState, invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
-import { shipmentSchedule, slaDeadline } from './agenda.ts';
+import { shipmentSchedule, slaDeadline, shipmentDispatched } from './agenda.ts';
 
 type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string; source:'order'|'snapshot' };
 type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
@@ -87,35 +87,40 @@ Deno.serve(async request=>{
       const [canonicalCache,snapshotCache]=await Promise.all([
         db`select * from ml_private.fiscal_agenda where org=${org} and order_id=any(${ids}::uuid[])`,
         snapshotIds.length?db`select ml_private.fiscal_snapshot_id(org,account,external_order_id) order_id,
-          shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at
+          shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,
+          remote_order_status
           from ml_private.fiscal_snapshot_agenda where org=${org} and external_order_id=any(${snapshotIds}::text[])`:[],
       ]);
       const cached=[...canonicalCache,...snapshotCache];
       const byId=new Map(cached.map(row=>[String(row.order_id),row]));
       const results=await mapInBatches(orders,5,async order=>{
         const row=byId.get(order.id);
-        const completed=['shipped','delivered','returned','cancelled'].includes(String(row?.shipment_status??''));
-        const oldDeadline=row?.dispatch_at&&Date.now()-new Date(row.dispatch_at).getTime()>7*24*60*60_000;
-        const maxAge=completed||oldDeadline?24*60*60_000:15*60_000;
-        const fresh=row&&!!row.logistic_type&&(completed||row.sla_checked_at)&&Date.now()-new Date(row.checked_at).getTime()<maxAge;
+        const completed=shipmentDispatched(row?.shipment_status??null,row?.shipment_substatus??null)||
+          row?.shipment_status==='cancelled'||row?.remote_order_status==='cancelled';
+        const maxAge=completed?24*60*60_000:5*60_000;
+        const fresh=row&&(!!row.logistic_type||row.remote_order_status==='cancelled')&&
+          (completed||row.sla_checked_at)&&Date.now()-new Date(row.checked_at).getTime()<maxAge;
         if(fresh)return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
-          shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus,logisticType:row.logistic_type};
+          shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus,logisticType:row.logistic_type,
+          orderStatus:row.remote_order_status};
         try{
           const remote=await api('/orders/'+order.external_order_id);
           if(!remote.ok)throw Error('order_unavailable');
           const value=await remote.json() as RemoteOrder;
           if(String(value.id)!==order.external_order_id||String(value.seller?.id)!==seller)throw Error('order_ownership');
+          const orderStatus=typeof value.status==='string'?value.status:null;
           let shipmentId:string|null=null,dispatchAt:string|null=null,labelAt:string|null=null,slaCheckedAt:string|null=null;
           let shipmentStatus:string|null=null,shipmentSubstatus:string|null=null,logisticType='';
-          if(value.shipping?.id){
+          if(orderStatus!=='cancelled'&&value.shipping?.id){
             shipmentId=String(value.shipping.id);
             const response=await api('/shipments/'+shipmentId);
             if(!response.ok)throw Error('shipment_unavailable');
             const shipment=shipmentSchedule(await response.json(),shipmentId,seller);
             labelAt=shipment.labelAt;
             shipmentStatus=shipment.shipmentStatus;shipmentSubstatus=shipment.shipmentSubstatus;logisticType=shipment.logisticType;
-            if(logisticType==='fulfillment'||shipmentSubstatus==='in_warehouse')slaCheckedAt=new Date().toISOString();
-            else if(!['shipped','delivered','returned','cancelled'].includes(shipmentStatus??'')){
+            if(logisticType==='fulfillment'||shipmentSubstatus==='in_warehouse'||
+              shipmentDispatched(shipmentStatus,shipmentSubstatus))slaCheckedAt=new Date().toISOString();
+            else if(shipmentStatus!=='cancelled'){
               const slaResponse=await api('/shipments/'+shipmentId+'/sla');
               if(!slaResponse.ok&&slaResponse.status!==404)throw Error('sla_unavailable');
               if(slaResponse.ok)dispatchAt=slaDeadline(await slaResponse.json());
@@ -124,25 +129,27 @@ Deno.serve(async request=>{
           }
           if(order.source==='snapshot'){
             await db`insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,shipment_id,dispatch_at,label_available_at,
-              shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at)
-              values(${org},${account},${order.external_order_id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt})
+              shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,remote_order_status)
+              values(${org},${account},${order.external_order_id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt},${orderStatus})
               on conflict(org,account,external_order_id) do update set shipment_id=excluded.shipment_id,
                 dispatch_at=excluded.dispatch_at,label_available_at=excluded.label_available_at,
                 shipment_status=excluded.shipment_status,shipment_substatus=excluded.shipment_substatus,
-                logistic_type=excluded.logistic_type,checked_at=now(),sla_checked_at=excluded.sla_checked_at`;
+                logistic_type=excluded.logistic_type,checked_at=now(),sla_checked_at=excluded.sla_checked_at,
+                remote_order_status=excluded.remote_order_status`;
           }else{
-            await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at)
-              values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt})
+            await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,remote_order_status)
+              values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt},${orderStatus})
               on conflict(org,order_id) do update set shipment_id=excluded.shipment_id,dispatch_at=excluded.dispatch_at,
                 label_available_at=excluded.label_available_at,shipment_status=excluded.shipment_status,
                 shipment_substatus=excluded.shipment_substatus,logistic_type=excluded.logistic_type,
-                checked_at=now(),sla_checked_at=excluded.sla_checked_at`;
+                checked_at=now(),sla_checked_at=excluded.sla_checked_at,remote_order_status=excluded.remote_order_status`;
           }
-          return {orders:[order.external_order_id],dispatchAt,labelAt,shipmentStatus,shipmentSubstatus,logisticType};
+          return {orders:[order.external_order_id],dispatchAt,labelAt,shipmentStatus,shipmentSubstatus,logisticType,orderStatus};
         }catch{
           if(row?.logistic_type==='fulfillment'||row?.shipment_substatus==='in_warehouse')
             return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
-              shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus,logisticType:row.logistic_type};
+              shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus,logisticType:row.logistic_type,
+              orderStatus:row.remote_order_status};
           return {orders:[order.external_order_id],error:'Prazo indisponível no Mercado Livre.'};
         }
       });
