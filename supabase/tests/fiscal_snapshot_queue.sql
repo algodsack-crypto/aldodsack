@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(17);
+select plan(20);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -21,25 +21,29 @@ select is((select id from fiscal_queue(md5('inv-org')::uuid)),
 select throws_ok($$select * from fiscal_queue(md5('other-org')::uuid)$$,
   '42501','Sem permissão para consultar pedidos','other organization inaccessible');
 reset role;
-select lives_ok($$insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,shipment_status,logistic_type)
- values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'1001','pending','fulfillment')$$,
+select lives_ok($$insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,shipment_status,logistic_type,remote_order_status)
+ values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'1001','pending','fulfillment','cancelled')$$,
  'snapshot can cache shipment deadline without a canonical ERP order');
 select is((select logistic_type from ml_private.fiscal_snapshot_agenda where external_order_id='1001'),
  'fulfillment','snapshot caches the official logistics type');
 set local role authenticated;
 select is((select logistic_type from fiscal_queue(md5('inv-org')::uuid)),'fulfillment',
  'snapshot agenda is available on the first fiscal queue load');
+select is((select remote_order_status from fiscal_queue(md5('inv-org')::uuid)),'cancelled',
+ 'snapshot cancellation is available on the first fiscal queue load');
 reset role;
 insert into orders(organization_id,channel,external_order_id,status,marketplace_account_id)
 values(md5('inv-org')::uuid,'ML','1001','paid',md5('ml-fiscal')::uuid);
-insert into ml_private.fiscal_agenda(org,order_id,shipment_status,logistic_type)
-select organization_id,id,'ready_to_ship','drop_off' from orders where external_order_id='1001';
+insert into ml_private.fiscal_agenda(org,order_id,shipment_status,logistic_type,remote_order_status)
+select organization_id,id,'ready_to_ship','drop_off','paid' from orders where external_order_id='1001';
 set local role authenticated;
 select is((select count(*) from fiscal_queue(md5('inv-org')::uuid)),1::bigint,'canonical order replaces snapshot without duplicate');
 select is((select source from fiscal_queue(md5('inv-org')::uuid)),'order','canonical source takes precedence');
 select is((select pack_id from fiscal_queue(md5('inv-org')::uuid)),'71','canonical order retains marketplace pack');
 select is((select logistic_type from fiscal_queue(md5('inv-org')::uuid)),'drop_off',
  'canonical agenda replaces snapshot cache without mixing shipments');
+select is((select remote_order_status from fiscal_queue(md5('inv-org')::uuid)),'paid',
+ 'canonical order status does not inherit stale snapshot cancellation');
 reset role;
 insert into ml_private.snapshots(org,account,kind,id,updated,payload)
 values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'order','1003',now(),'{"status":"paid"}');
@@ -63,6 +67,11 @@ select is((select unmapped_line from fiscal_queue_coverage(md5('inv-org')::uuid)
  'coverage shows seller orders without product mapping');
 select throws_ok($$select * from fiscal_queue_coverage(md5('other-org')::uuid)$$,
   '42501','Sem permissão para consultar pedidos','coverage does not expose other organizations');
+reset role;
+update ml_private.fiscal_snapshot_agenda set remote_order_status='cancelled' where external_order_id='1003';
+set local role authenticated;
+select is((select missing_paid from fiscal_queue_coverage(md5('inv-org')::uuid)),1::bigint,
+ 'cancelled marketplace order leaves the ERP backlog');
 reset role;
 select is((select count(*) from (
   select o.id,o.status::text status from public.orders o where o.organization_id=md5('inv-org')::uuid

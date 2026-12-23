@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import {deepStrictEqual,throws} from 'node:assert';
-import {shipmentSchedule,slaDeadline} from './agenda.ts';
+import {shipmentSchedule,slaDeadline,shipmentDispatched} from './agenda.ts';
 
 test('lê a liberação da etiqueta e valida o dono',()=>{
   const shipment={id:55,sender_id:12,status:'ready_to_ship',substatus:'buffered',
@@ -18,4 +18,13 @@ test('usa a data prometida pelo SLA atual e rejeita datas inválidas',()=>{
   deepStrictEqual(slaDeadline({expected_date:'2026-12-22T18:00:00-03:00'}),'2026-12-22T21:00:00.000Z');
   deepStrictEqual(slaDeadline({expected_date:null}),null);
   deepStrictEqual(slaDeadline({expected_date:'inválida'}),null);
+});
+
+test('identifica postagem na agência mesmo antes do status shipped',()=>{
+  for(const substatus of ['in_hub','picked_up','dropped_off'])
+    deepStrictEqual(shipmentDispatched('ready_to_ship',substatus),true);
+  deepStrictEqual(shipmentDispatched('ready_to_ship','printed'),false);
+  deepStrictEqual(shipmentDispatched('ready_to_ship','in_packing_list'),false);
+  deepStrictEqual(shipmentDispatched('shipped',null),true);
+  deepStrictEqual(shipmentDispatched('cancelled',null),false);
 });

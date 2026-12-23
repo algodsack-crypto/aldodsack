@@ -35,6 +35,13 @@ it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
   expect(agendaBucket({orders:['1'],dispatchAt:'2020-01-01T10:00:00Z',labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:null},today)).toBe('overdue');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null},today)).toBe('completed');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'shipped',shipmentSubstatus:null},today)).toBe('completed');
+  for(const date of [today,tomorrow,'2020-01-01'])for(const substatus of ['in_hub','picked_up','dropped_off'])
+    expect(agendaBucket({orders:['1'],dispatchAt:`${date}T15:00:00-03:00`,labelAt:null,
+      shipmentStatus:'ready_to_ship',shipmentSubstatus:substatus},today)).toBe('completed');
+  expect(agendaBucket({orders:['1'],dispatchAt:`${today}T15:00:00-03:00`,labelAt:null,
+    shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed',orderStatus:'cancelled'},today)).toBe('excluded');
+  expect(agendaBucket({orders:['1'],dispatchAt:`${tomorrow}T15:00:00-03:00`,labelAt:null,
+    shipmentStatus:'cancelled',shipmentSubstatus:null},today)).toBe('excluded');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'in_warehouse'},today)).toBe('excluded');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'in_packing_list',logisticType:'fulfillment'},today)).toBe('excluded');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null,logisticType:'fulfillment'},today)).toBe('excluded');
@@ -44,20 +51,27 @@ it('usa prazos salvos imediatamente e prioriza atualização de envios próximos
   const now=new Date();
   const fresh=new Date(now.getTime()-60_000).toISOString();
   const stale=new Date(now.getTime()-20*60_000).toISOString();
+  const due=new Date(now.getTime()-6*60_000).toISOString();
   const near=new Date(now.getTime()+60*60_000).toISOString();
   const later=new Date(now.getTime()+14*24*60*60_000).toISOString();
   const row=(id:string,extra:Partial<Order>):Order=>({id,external_order_id:id,channel:'ML',status:'paid',...extra});
   const cached=row('cached',{dispatch_at:near,shipment_status:'ready_to_ship',logistic_type:'drop_off',agenda_checked_at:fresh});
   expect(agendaBucket(cachedAgenda(cached),today)).toBe(localDay(near));
+  expect(agendaBucket(cachedAgenda(row('cancelled-cache',{dispatch_at:near,agenda_checked_at:fresh,
+    remote_order_status:'cancelled'})),today)).toBe('excluded');
   const queue=agendaRefreshQueue([
     row('later',{dispatch_at:later,logistic_type:'drop_off',agenda_checked_at:stale}),
     row('new',{}),
     row('near',{dispatch_at:near,logistic_type:'drop_off',agenda_checked_at:stale}),
+    row('tomorrow',{dispatch_at:`${tomorrow}T15:00:00-03:00`,logistic_type:'drop_off',agenda_checked_at:due}),
     cached,
     row('full',{logistic_type:'fulfillment',agenda_checked_at:stale}),
     row('sent',{shipment_status:'shipped',logistic_type:'drop_off',agenda_checked_at:stale}),
+    row('sent-old',{shipment_status:'delivered',logistic_type:'drop_off',agenda_checked_at:'2020-01-01T00:00:00Z'}),
+    row('agency',{shipment_status:'ready_to_ship',shipment_substatus:'in_hub',logistic_type:'drop_off',agenda_checked_at:stale}),
+    row('cancelled',{remote_order_status:'cancelled',agenda_checked_at:stale}),
   ],now);
-  expect(queue.map(item=>item.id)).toEqual(['near','new','later']);
+  expect(queue.map(item=>item.id)).toEqual(['near','tomorrow','new','later']);
 });
 
 it('mostra o prazo salvo antes da resposta do Mercado Livre',async()=>{
@@ -86,6 +100,7 @@ it('traduz os estados reais da etiqueta sem confundir emissão com impressão',(
   expect(labelState({...base,shipmentSubstatus:'invoice_pending'})).toBe('invoice_pending');
   expect(labelState({...base,shipmentSubstatus:'printed'})).toBe('printed');
   expect(labelState({...base,shipmentStatus:'delivered',shipmentSubstatus:null})).toBe('sent');
+  expect(labelState({...base,shipmentSubstatus:'in_hub'})).toBe('sent');
   expect(labelState(undefined)).toBe('unknown');
 });
 
