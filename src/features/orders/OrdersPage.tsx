@@ -6,32 +6,14 @@ import OrderDetails from './OrderDetails';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
 
-export type Order={id:string;external_order_id:string;marketplace_account_id?:string;pack_id?:string|null;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number;source?:string;
-  dispatch_at?:string|null;label_available_at?:string|null;shipment_status?:string|null;shipment_substatus?:string|null;
-  logistic_type?:string|null;agenda_checked_at?:string|null;sla_checked_at?:string|null;remote_order_status?:string|null};
+import { addDay, agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, labelStateNames, localDay, zone,
+  type AgendaResult, type LabelState, type Order } from './dispatchAgenda';
+export { agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, localDay, type Order } from './dispatchAgenda';
+
 export type OrderFilters={dateFrom:string;dateTo:string;customer:string;sku:string;channel:string;status:string;limit:number};
 type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:number|null;series:string|null;key:string|null;error:string|null}|null;
   error?:string;source?:string};
-type AgendaResult={orders:string[];dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
-  shipmentSubstatus:string|null;logisticType?:string|null;orderStatus?:string|null;error?:string};
-const dispatched=(status:string|null,substatus:string|null)=>
-  ['shipped','delivered','returned','not_delivered'].includes(status??'')||
-  ['in_hub','picked_up','dropped_off'].includes(substatus??'');
 type FiscalCoverage={missing_paid:number;insufficient_stock:number;unmapped_line:number};
-const labelStateNames={ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'Aguardando NF-e',
-  printed:'Impressa',packing:'Em separação',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
-type LabelState=keyof typeof labelStateNames;
-export function labelState(result?:AgendaResult):LabelState{
-  if(!result||result.error)return 'unknown';
-  if(dispatched(result.shipmentStatus,result.shipmentSubstatus))return 'sent';
-  if(!result.shipmentStatus)return 'unknown';
-  if(result.shipmentSubstatus==='ready_to_print')return 'ready';
-  if(result.shipmentSubstatus==='buffered')return 'buffered';
-  if(result.shipmentSubstatus==='invoice_pending')return 'invoice_pending';
-  if(result.shipmentSubstatus==='printed')return 'printed';
-  if(result.shipmentSubstatus==='in_packing_list')return 'packing';
-  return 'other';
-}
 const invoiceLabels:Record<string,string>={authorized:'Autorizada',pending:'Em processamento',rejected:'Rejeitada',cancelled:'Cancelada'};
 function invoiceSummary(result?:InvoiceResult){
   if(result?.error)return result.error;
@@ -58,46 +40,6 @@ export function orderExportRows(orders:Order[]){return orders.map(row=>({pedido:
   cliente:row.customer_name??'',moeda:row.currency??'',total_minor:row.total_minor??0,
   criado_em:row.created_at?new Date(row.created_at).toISOString():''}));}
 
-const zone='America/Sao_Paulo';
-export function localDay(value:Date|string){const parts=new Intl.DateTimeFormat('en-US',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit'})
-  .formatToParts(value instanceof Date?value:new Date(value));
-  const part=(kind:string)=>parts.find(item=>item.type===kind)?.value??'';
-  return `${part('year')}-${part('month')}-${part('day')}`;}
-function addDay(day:string,offset:number){const [year,month,date]=day.split('-').map(Number);
-  return new Date(Date.UTC(year,month-1,date+offset)).toISOString().slice(0,10);}
-export function cachedAgenda(row:Order):AgendaResult|undefined{
-  if(!row.agenda_checked_at)return undefined;
-  return {orders:[row.external_order_id],dispatchAt:row.dispatch_at??null,labelAt:row.label_available_at??null,
-    shipmentStatus:row.shipment_status??null,shipmentSubstatus:row.shipment_substatus??null,
-    logisticType:row.logistic_type??null,orderStatus:row.remote_order_status??null};
-}
-export function agendaRefreshQueue(rows:Order[],now:Date){
-  const today=localDay(now),lastDay=addDay(today,6),time=now.getTime();
-  const priority=(row:Order)=>{
-    if(row.remote_order_status==='cancelled'||row.shipment_status==='cancelled'||
-      dispatched(row.shipment_status??null,row.shipment_substatus??null))return 3;
-    if(!row.dispatch_at)return 1;
-    return localDay(row.dispatch_at)<=lastDay?0:2;
-  };
-  return rows.filter(row=>{
-    if(row.logistic_type==='fulfillment'||row.shipment_substatus==='in_warehouse')return false;
-    // shortcut: posted orders no longer affect pending counts; rescan them when historical tracking is added.
-    if(priority(row)===3)return false;
-    const checked=row.agenda_checked_at?Date.parse(row.agenda_checked_at):NaN;
-    return !Number.isFinite(checked)||!row.logistic_type||time-checked>=5*60_000;
-  }).sort((left,right)=>priority(left)-priority(right)||
-    (priority(left)===0||priority(left)===2?(left.dispatch_at??'').localeCompare(right.dispatch_at??''):
-      (right.created_at??'').localeCompare(left.created_at??'')));
-}
-export function agendaBucket(agenda:AgendaResult|undefined,today:string){
-  if(!agenda)return 'checking';
-  if(agenda.error)return 'unknown';
-  if(agenda.logisticType==='fulfillment'||agenda.shipmentSubstatus==='in_warehouse')return 'excluded';
-  if(agenda.orderStatus==='cancelled'||agenda.shipmentStatus==='cancelled')return 'excluded';
-  if(dispatched(agenda.shipmentStatus,agenda.shipmentSubstatus))return 'completed';
-  if(!agenda.dispatchAt)return 'unknown';
-  const day=localDay(agenda.dispatchAt);
-  return day<today?'overdue':day>addDay(today,6)?'later':day;}
 const batch=<T,>(rows:T[],size:number)=>Array.from({length:Math.ceil(rows.length/size)},(_,index)=>rows.slice(index*size,(index+1)*size));
 export function fiscalPages(rows:Order[]){
   const packs=new Map<string,Order[]>();

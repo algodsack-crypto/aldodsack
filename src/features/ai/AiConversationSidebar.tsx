@@ -1,3 +1,4 @@
+import Icon from '../../components/Icon';
 import { useEffect, useId, useRef, useState } from 'react';
 
 type Conversation = { id: string; title: string };
@@ -204,7 +205,7 @@ export default function AiConversationSidebar({
           setOpen((value) => !value);
         }}
       >
-        ☰
+        <Icon name="menu" size={16} />
       </button>
       <aside
         ref={sidebarRef}
@@ -224,19 +225,22 @@ export default function AiConversationSidebar({
         <div className="ai-sidebar-actions">
           {canCreate && (
             <button type="button" disabled={busy} onClick={onCreate}>
-              Novo chat
+              <Icon name="plus" size={18} /> Novo chat
             </button>
           )}
           <label>
-            <span>Buscar conversas</span>
+            <Icon name="search" size={16} />
             <input
               type="search"
+              placeholder="Buscar conversas"
+              aria-label="Buscar conversas"
               value={query}
               disabled={busy}
               onChange={(event) => setQuery(event.target.value)}
             />
           </label>
         </div>
+        <strong className="ai-history-heading">Conversas</strong>
         {conversations.length === 0 ? (
           <p className="ai-sidebar-empty">Nenhuma conversa ainda.</p>
         ) : filtered.length === 0 ? (
@@ -257,7 +261,7 @@ export default function AiConversationSidebar({
                       if (open && narrow) closeDrawer();
                     }}
                   >
-                    {conversation.title}
+                    <span>{conversation.title}</span>
                   </button>
                   {active && canManage && (
                     <div className="ai-conversation-actions">
@@ -271,7 +275,7 @@ export default function AiConversationSidebar({
                           setTitle(conversation.title);
                         }}
                       >
-                        ✎
+                        <Icon name="edit" size={16} />
                       </button>
                       <button
                         type="button"
@@ -279,7 +283,7 @@ export default function AiConversationSidebar({
                         disabled={busy}
                         onClick={onArchive}
                       >
-                        □
+                        <Icon name="archive" size={16} />
                       </button>
                       <button
                         type="button"
@@ -290,7 +294,7 @@ export default function AiConversationSidebar({
                           setDeleting(conversation);
                         }}
                       >
-                        ×
+                        <Icon name="trash" size={16} />
                       </button>
                     </div>
                   )}

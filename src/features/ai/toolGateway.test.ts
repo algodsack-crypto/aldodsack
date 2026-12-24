@@ -302,3 +302,36 @@ it('aceita Mercado Pago como filtro das tarefas de sincronização', async () =>
   const request = db.requests.find(({ url }) => url.pathname.endsWith('/rpc/ai_read_sync_jobs'))!;
   expect(request.url.searchParams.get('channel_filter')).toBe('MP');
 });
+
+it('separa prazos, despachos e etiquetas sem enviar dados individuais da fila fiscal', async () => {
+  const db = fixture();
+  const gateway = await db.gateway();
+  const order = { ...orderRow, agenda_checked_at: '2026-12-22', shipment_status: 'ready_to_ship' };
+  db.setRows([
+    { ...order, id: '1', logistic_type: 'fulfillment' },
+    { ...order, id: '2', shipment_substatus: 'dropped_off' },
+    { ...order, id: '3', remote_order_status: 'cancelled' },
+    { ...order, id: '4', shipment_substatus: 'invoice_pending' },
+  ]);
+  expect(await gateway.execute('read_dispatch_summary', {})).toEqual({
+    status: 'ok', trust: 'untrusted', next_offset: null,
+    rows: [{ bucket: 'completed', orders: 1, sent: 1 }, { bucket: 'unknown', orders: 1, invoice_pending: 1 }],
+  });
+  const rpc = db.requests.at(-1)!.url;
+  expect(rpc.searchParams.get('org_id')).toBe(org);
+  expect(rpc.searchParams.get('select')).not.toContain('customer_name');
+});
+
+it('limita as novas fontes às permissões do usuário e não projeta segredos das integrações', async () => {
+  const db = fixture();
+  expect(await (await db.gateway()).execute('read_integrations', {})).toEqual({ status: 'unavailable' });
+  db.grants.push({ module: '*', action: '*' });
+  const admin = await db.gateway();
+  expect(admin.tools.length).toBeLessThanOrEqual(32);
+  expect(JSON.stringify(admin.tools).length).toBeLessThan(100000);
+  db.setRows([{ organization_id: org, name: 'Loja', channel: 'ML', access_token: 'hidden' }]);
+  expect(await admin.execute('read_integrations', {})).toMatchObject({
+    status: 'ok', rows: [{ name: 'Loja', channel: 'ML' }],
+  });
+  expect(db.requests.at(-1)?.url.searchParams.get('select')).not.toContain('token');
+});

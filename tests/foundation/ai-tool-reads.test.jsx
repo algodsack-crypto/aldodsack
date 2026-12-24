@@ -82,7 +82,7 @@ function idFor(org, name) {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 }
 
-const sourceSelection = ['catalog', 'inventory', 'orders', 'listings', 'mappings', 'pricing', 'sync', 'reports', 'users'];
+const sourceSelection = ['catalog', 'inventory', 'orders', 'listings', 'mappings', 'pricing', 'sync', 'reports', 'users', 'dashboard', 'integrations', 'settings'];
 const reportDates = { start_date: '2026-11-01', end_date: '2026-12-01' };
 
 // Independent contract for every public tool. The scope fixtures differ even
@@ -99,6 +99,7 @@ const contracts = {
     f => [{ id: f.movement, quantity: f.units }]],
   read_stock_alerts: ['variation_id:s warehouse_id:s sku:s available:n minimum_stock:n reorder_point:n maximum_stock:n suggested:n',
     f => [{ variation_id: f.variation, sku: 'SKU-' + f.code, available: f.units, suggested: 10 - f.units }]],
+  read_dispatch_summary: ['bucket:s orders:n unknown:n', () => [{ bucket: 'checking', orders: 1, unknown: 1 }]],
   read_orders: ['id:s channel:s status:s currency:s total_minor:s created_at:s',
     f => [{ id: f.order, total_minor: f.amount, status: 'paid' }]],
   read_order_items: ['order_id:s variation_id:s warehouse_id:s quantity:n unit_price_minor:s total_minor:s currency:s',
@@ -120,6 +121,12 @@ const contracts = {
     f => [{ id: f.job, channel: 'ML', job_kind: 'inbox', status: 'failed' }], { channel: 'ML' }],
   read_sync_conflicts: ['id:s channel:s status:s central_quantity:n external_quantity:n source_version:n',
     f => [{ central_quantity: f.units, source_version: f.units }]],
+  read_integrations: ['id:s channel:s name:s status:s payment_read_enabled:b refund_read_enabled:b',
+    f => [{ name: 'Conta ' + f.code, channel: 'ML' }]],
+  read_activity: ['kind:s created_at:s', () => [expect.anything(), expect.anything()]],
+  read_stock_settings: ['minimum_stock:n', f => [{ minimum_stock: f.units }]],
+  read_sync_health_report: ['channel:s connection_status:s job_status:s jobs:n last_event_at:s',
+    () => [{ channel: 'ML', job_status: 'failed', jobs: 1 }], reportDates],
   read_sales_report: ['period_date:s channel:s currency:s orders:n units:n returned_units:n net_units:n gross_revenue_minor:s return_value_minor:s refunds_minor:s net_revenue_minor:s fees_minor:s freight_minor:s',
     f => [{ period_date: f.date, orders: 1, gross_revenue_minor: f.amount }], reportDates],
   read_profitability_report: ['period_date:s channel:s currency:s units:n returned_units:n net_units:n captured_revenue_minor:s refunds_minor:s return_value_minor:s captured_cost_minor:s returned_cost_minor:s net_cost_minor:s profit_minor:s margin_percent:s',
@@ -129,7 +136,7 @@ const contracts = {
   read_audit: ['action:s created_at:s', f => [{ action: 'fixture.' + f.code }]],
 };
 
-it.skipIf(!socket)('prova o catálogo completo, tipos, projeções e isolamento para as 22 ferramentas', async () => {
+it.skipIf(!socket)('prova o catálogo completo, tipos, projeções e isolamento para as ferramentas de leitura', async () => {
   sql(readFileSync('tests/foundation/ai-tool-fixtures.psql', 'utf8'));
   expect(sql(`select count(*) from sync_jobs where organization_id in ('${organization}', '${other}')
     and channel = 'ML' and account_id is not null and event_id is not null`)).toBe('2');
@@ -170,7 +177,7 @@ it.skipIf(!socket)('prova o catálogo completo, tipos, projeções e isolamento 
         expect(Object.keys(row).sort(), tool).toEqual(Object.keys(fields).sort());
         for (const [field, type] of Object.entries(fields)) {
           const value = row[field];
-          expect(value === null ? 'null' : ({ string: 's', number: 'n' })[typeof value], tool + '.' + field).toBe(type);
+          expect(value === null ? 'null' : ({ string: 's', number: 'n', boolean: 'b' })[typeof value], tool + '.' + field).toBe(type);
         }
       }
     }

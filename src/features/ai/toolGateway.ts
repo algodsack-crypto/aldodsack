@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { agendaBucket, cachedAgenda, labelState, localDay, type Order } from '../orders/dispatchAgenda';
 import credentialPattern from './credential-pattern.txt?raw';
 import { MAX_TOOL_LIMIT, MAX_TOOL_OFFSET, MAX_TOOL_OUTPUT_BYTES, readToolCatalog, type ReadSource, type ReadTool } from './toolCatalog';
 
@@ -100,6 +101,7 @@ export async function createReadToolGateway(
   const selected = readToolCatalog.filter(item => sources.includes(item.module));
   if (!selected.length) return {
     tools: [] as ReadTool[],
+    used: new Set<string>(),
     revalidate: async () => {},
     execute: async (_name: string, _raw: unknown, _namespace?: string): Promise<ReadOutput> => unavailable,
   };
@@ -154,10 +156,11 @@ export async function createReadToolGateway(
   const used = new Set<string>();
   return {
     tools: Array.from(allowed.values(), ({ tool }) => tool),
-    async revalidate() {
+    used,
+    async revalidate(previous: string[] = []) {
       const current = headersFor(await session());
       const grants = await Promise.all([
-        has('ai', 'operate', current), ...Array.from(used, module => has(module, 'read', current)),
+        has('ai', 'operate', current), ...Array.from(new Set([...used, ...previous]), module => has(module, 'read', current)),
       ]);
       if (grants.includes(false)) throw 'permissionDenied';
     },
@@ -184,6 +187,39 @@ export async function createReadToolGateway(
         if (parent.data.length !== 1 || !isRecord(ownerRow) || ownerRow.organization_id !== organizationId ||
           String(ownerRow[owner.column]) !== (owner.column === 'id' ? String(value).toLowerCase() : String(value)))
           return unavailable;
+      }
+
+      if ('rpc' in source && source.rpc === 'fiscal_queue') {
+        // Aggregate locally using the same dispatch rules as the fiscal page. No customer records leave the ERP.
+        const today = localDay(new Date());
+        const counts = new Map<string, Record<string, number>>();
+        const seen = new Set<string>();
+        const deadline = AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
+        for (let offset = 0; ; offset += 500) {
+          const page = await client.rpc('fiscal_queue', {
+            ...scope, result_offset: offset, result_limit: 500,
+          }, { get: true }).select('id,dispatch_at,agenda_checked_at,shipment_status,shipment_substatus,logistic_type,remote_order_status')
+            .setHeader('Authorization', current.authorization).abortSignal(deadline);
+          checkActive();
+          if (page.error?.code === '42501') return unavailable;
+          if (page.error || !Array.isArray(page.data) || page.data.length > 500) return temporary;
+          for (const row of page.data as Order[]) {
+            if (!row?.id || seen.has(row.id)) return temporary;
+            seen.add(row.id);
+            const agenda = cachedAgenda(row);
+            const bucket = agendaBucket(agenda, today);
+            if (bucket === 'excluded') continue;
+            const state = labelState(agenda);
+            const summary = counts.get(bucket) ?? { orders: 0 };
+            summary.orders++;
+            summary[state] = (summary[state] ?? 0) + 1;
+            counts.set(bucket, summary);
+          }
+          if (page.data.length < 500) break;
+        }
+        used.add(target.module);
+        return { status: 'ok', trust: 'untrusted', next_offset: null,
+          rows: Array.from(counts, ([bucket, summary]) => ({ bucket, ...summary })) };
       }
 
       const offset = Number(args.offset ?? 0);

@@ -15,9 +15,9 @@ function check(value: string, limit = 100_000) {
 }
 
 type Thread = { id: string; title: string; created_by: string; shared: boolean };
-type Row = ChatMessage & { id: string; device_reply: boolean };
+type Row = ChatMessage & { id: string; device_reply: boolean; created_at?: string };
 type Retry = { thread: string; question: string; context?: string; completed?: string };
-type LocalReply = { thread: string; question: string; id?: string; content: string; authorized: boolean };
+type LocalReply = { thread: string; question: string; id?: string; content: string; modules: string[] };
 const retryKey = ({ thread, question }: Pick<Retry, 'thread' | 'question'>) => `${thread}:${question}`;
 const threadsProjection = 'id,title,created_by,shared';
 const localAnalysisMarker = 'Consulta concluída. Resultado operacional disponível apenas na sessão que fez a consulta.';
@@ -77,7 +77,9 @@ export function useAiConversation(
   const [threads, setThreads] = useState<Thread[]>([]);
   const [selected, setSelected] = useState<Thread | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
-  const [localReply, setLocalReply] = useState<LocalReply | null>(null);
+  // Keep operational answers only in this workspace. Never put their contents into shared history.
+  const [localReplies, setLocalReplies] = useState<LocalReply[]>([]);
+  const [authorized, setAuthorized] = useState(false);
   const localReplyAccess = useRef<(() => Promise<void>) | null>(null);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -97,7 +99,7 @@ export function useAiConversation(
       fetchAllPages<Row>((from, to) =>
         client
           .from('ai_messages')
-          .select('id,role,content,device_reply')
+          .select('id,role,content,device_reply,created_at')
           .eq('organization_id', org)
           .eq('conversation_id', id)
           .order('created_at')
@@ -116,14 +118,13 @@ export function useAiConversation(
         try {
           await checkLocalReply();
           if (mounted.current && localReplyAccess.current === checkLocalReply)
-            setLocalReply(reply => reply && !reply.authorized ? { ...reply, authorized: true } : reply);
+            setAuthorized(true);
         } catch (problem) {
           if (mounted.current && localReplyAccess.current === checkLocalReply) {
+            setAuthorized(false);
             if (problem === 'permissionDenied' || problem === 'unauthenticated') {
               localReplyAccess.current = null;
-              setLocalReply(null);
-            } else {
-              setLocalReply(reply => reply && reply.authorized ? { ...reply, authorized: false } : reply);
+              setLocalReplies([]);
             }
           }
         }
@@ -153,12 +154,12 @@ export function useAiConversation(
         setRows(history);
         setReady(true);
         const last = history.at(-1);
-        setLocalReply(reply => {
-          if (!reply || reply.id || reply.thread !== thread?.id) return reply;
+        setLocalReplies(replies => replies.map(reply => {
+          if (reply.id || reply.thread !== thread?.id) return reply;
           const questionIndex = history.findIndex(row => row.id === reply.question);
           const next = questionIndex >= 0 ? history[questionIndex + 1] : undefined;
           return next?.device_reply && next.content === localAnalysisMarker ? { ...reply, id: next.id } : reply;
-        });
+        }));
         if (!thread || last?.role !== 'user' || last.device_reply) setRetry(null);
         else setRetry(retryMemory.current.get(retryKey({ thread: thread.id, question: last.id })) ??
           { thread: thread.id, question: last.id });
@@ -397,11 +398,15 @@ export function useAiConversation(
           await gateway.revalidate();
           if (actions) await actions.revalidate();
           if (!active()) throw 'cancelled';
+          const previous = localReplies.slice(-49);
+          const modules = previous.flatMap(reply => reply.modules);
           localReplyAccess.current = async () => {
-            await gateway.revalidate();
+            await gateway.revalidate(modules);
             if (actions) await actions.revalidate();
           };
-          setLocalReply({ thread: thread.id, question: pending.question, content: synthesis, authorized: true });
+          setLocalReplies([...previous, {
+            thread: thread.id, question: pending.question, content: synthesis, modules: [...gateway.used],
+          }]);
           pending.completed = localAnalysisMarker;
         }
         if (retryAfterLimit) onQuotaRecovered();
@@ -413,7 +418,7 @@ export function useAiConversation(
         const id = await append(thread.id, question, 'device', pending.completed);
         retryMemory.current.delete(retryKey(pending));
         if (mounted.current && pending.completed === localAnalysisMarker) {
-          setLocalReply(reply => reply?.question === question ? { ...reply, id } : reply);
+          setLocalReplies(replies => replies.map(reply => reply.question === question ? { ...reply, id } : reply));
         }
       }
       return true;
@@ -456,13 +461,13 @@ export function useAiConversation(
     setRetry(null);
     void refresh(id);
   }
+  const visible = authorized ? localReplies.filter(reply => reply.thread === selected?.id) : [];
+  const answers = new Map(visible.map(reply => [reply.id, reply.content]));
   return {
     threads,
     selected,
-    rows: localReply?.authorized
-      ? rows.map(row => row.id === localReply.id ? { ...row, content: localReply.content } : row) : rows,
-    unsavedAnalysis: localReply?.authorized && !localReply.id && rows.at(-1)?.id === localReply.question
-      ? localReply.content : null,
+    rows: rows.map(row => answers.has(row.id) ? { ...row, content: answers.get(row.id)! } : row),
+    unsavedAnalysis: visible.find(reply => !reply.id && reply.question === rows.at(-1)?.id)?.content ?? null,
     ready,
     busy,
     streaming,
