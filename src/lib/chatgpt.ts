@@ -118,7 +118,9 @@ type ActionProposalOutput = {
 };
 
 export type ResponseEvent = { type: "text"; delta: string } | ({ type: "toolCall" } & FunctionCall);
+export type ChatAttachment = { name: string; mime: string; data: string };
 export type ResponseRequest = {
+  attachments?: ChatAttachment[];
   expectedUserId?: string;
   expectedActiveProfileId: string;
   retryAfterLimit?: boolean;

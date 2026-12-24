@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { chatGptCancel, chatGptRespond, type ChatMessage, type ResponseRequest } from '../../lib/chatgpt';
+import { chatGptCancel, chatGptRespond, type ChatAttachment, type ChatMessage, type ResponseRequest } from '../../lib/chatgpt';
 import { MAX_TOOL_CALLS, type ReadSource } from './toolCatalog';
 import { createReadToolGateway, sanitizeToolArguments, sanitizeToolText } from './toolGateway';
 import { createActionExecutor } from './actionExecutor';
@@ -20,8 +20,10 @@ type Retry = { thread: string; question: string; context?: string; completed?: s
 type LocalReply = { thread: string; question: string; id?: string; content: string; modules: string[] };
 const retryKey = ({ thread, question }: Pick<Retry, 'thread' | 'question'>) => `${thread}:${question}`;
 const threadsProjection = 'id,title,created_by,shared';
+const attachmentMarker = '\n\n📎 ';
 const localAnalysisMarker = 'Consulta concluída. Resultado operacional disponível apenas na sessão que fez a consulta.';
 export const chatErrors: Record<string, string> = {
+  missingAttachment: 'Os anexos ficam nesta sessão. Anexe os arquivos novamente e envie uma nova mensagem.',
   networkOffline: 'Sem conexão com o serviço. Verifique a rede e tente novamente.',
   profileChanged: 'A conta ativa mudou. Atualize os modelos antes de continuar.',
   unsafeContent: 'Remova as credenciais antes de continuar.',
@@ -77,6 +79,8 @@ export function useAiConversation(
   const [threads, setThreads] = useState<Thread[]>([]);
   const [selected, setSelected] = useState<Thread | null>(null);
   const [rows, setRows] = useState<Row[]>([]);
+  // Retain a bounded set of previews/retries locally. Only the question and file names are synced.
+  const [localFiles, setLocalFiles] = useState(new Map<string, ChatAttachment[]>());
   // Keep operational answers only in this workspace. Never put their contents into shared history.
   const [localReplies, setLocalReplies] = useState<LocalReply[]>([]);
   const [authorized, setAuthorized] = useState(false);
@@ -278,6 +282,7 @@ export function useAiConversation(
     actionsEnabled: boolean,
     repeat = false,
     retryAfterLimit = false,
+    attachments: ChatAttachment[] = [],
   ) {
     let pending = repeat ? retry : null;
     if ((!pending?.completed && (!expectedActiveProfileId || !model)) ||
@@ -289,7 +294,10 @@ export function useAiConversation(
     setCalls([]);
     setRetry(null);
     try {
-      const content = draft.trim();
+      const question = draft.trim() || (attachments.length ? 'Analise os anexos.' : '');
+      const content = attachments.length
+        ? question + attachmentMarker + attachments.map(file => file.name).join(' · ')
+        : question;
       const operationalContext = pending?.context ?? context.trim();
       if (!pending) check(content);
       if (pending?.completed === undefined && operationalContext) check(operationalContext);
@@ -302,6 +310,16 @@ export function useAiConversation(
         const id = await append(thread.id, history.at(-1)?.id ?? null, 'user', content);
         if (!active()) return false;
         history = [...history, { id, role: 'user', content, device_reply: false }];
+        if (attachments.length) {
+          const recent = new Map([[id, attachments]]);
+          let budget = 20_000_000 - attachments.reduce((sum, file) => sum + file.data.length, 0);
+          for (const [key, files] of localFiles) {
+            budget -= files.reduce((sum, file) => sum + file.data.length, 0);
+            if (budget < 0 || recent.size >= 20) break;
+            recent.set(key, files);
+          }
+          setLocalFiles(recent);
+        }
         pending = { thread: thread.id, question: id, context: operationalContext };
         setRows(history);
       } else {
@@ -324,6 +342,8 @@ export function useAiConversation(
       pending = { ...pending, context: operationalContext };
       if (pending.completed === undefined) {
         if (!expectedActiveProfileId || !model) throw 'invalidRequest';
+        const files = repeat ? localFiles.get(pending.question) ?? [] : attachments;
+        if (repeat && !files.length && history.at(-1)?.content.includes(attachmentMarker)) throw 'missingAttachment';
         const current: NonNullable<typeof flight.current> = { controller: new AbortController() };
         const signal = current.controller.signal;
         flight.current = current;
@@ -336,6 +356,7 @@ export function useAiConversation(
           expectedActiveProfileId,
           model,
           messages: promptHistory(history),
+          ...(files.length && { attachments: files }),
           operationalContext: operationalContext || undefined,
         };
         async function respond(request: ResponseRequest) {
@@ -466,6 +487,7 @@ export function useAiConversation(
   return {
     threads,
     selected,
+    localFiles,
     rows: rows.map(row => answers.has(row.id) ? { ...row, content: answers.get(row.id)! } : row),
     unsavedAnalysis: visible.find(reply => !reply.id && reply.question === rows.at(-1)?.id)?.content ?? null,
     ready,

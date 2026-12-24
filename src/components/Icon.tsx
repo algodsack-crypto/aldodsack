@@ -1,6 +1,6 @@
 import type { ReactNode, SVGProps } from 'react';
 
-export type IconName = 'home' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right' | 'edit' | 'archive' | 'trash' | 'send' | 'plus';
+export type IconName = 'home' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right' | 'edit' | 'archive' | 'trash' | 'send' | 'plus' | 'clip';
 
 const paths: Record<IconName, ReactNode> = {
   home: <><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5M9 21v-7h6v7"/></>,
@@ -27,6 +27,7 @@ const paths: Record<IconName, ReactNode> = {
   archive: <path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>,
   trash: <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>,
   send: <path d="m3 4 19 8-19 8 3-8-3-8ZM6 12h15"/>,
+  clip: <path d="m20 11-8.5 8.5a6 6 0 0 1-8.5-8.5l9-9a4 4 0 0 1 5.7 5.7L9 16.4a2 2 0 0 1-2.8-2.8l8-8"/>,
   plus: <path d="M12 5v14M5 12h14"/>,
   'arrow-right': <path d="m9 18 6-6-6-6"/>,
 };

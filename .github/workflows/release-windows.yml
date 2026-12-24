@@ -166,3 +166,10 @@ jobs:
           $body = @{ p_version=$version; p_channel=$channel; p_arch='x86_64'; p_signature=$signature; p_artifact_path=$artifactPath; p_minimum_version=$minimumVersion; p_mandatory=$mandatory; p_notes='Atualização automática do Gerenciador E-commerce.' } | ConvertTo-Json
           $oidc = Invoke-RestMethod -Headers @{ Authorization = "Bearer $env:ACTIONS_ID_TOKEN_REQUEST_TOKEN" } -Uri "$env:ACTIONS_ID_TOKEN_REQUEST_URL&audience=aldodsack-release"
           Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/functions/v1/release-broker/promote" -Headers @{ Authorization = "Bearer $($oidc.value)"; 'User-Agent' = 'aldodsack-release-bot/1.0' } -ContentType 'application/json' -Body $body
+          # Wake up clients only after promotion. The signal never carries an artifact or credentials.
+          try {
+            $signal = @{ messages = @(@{ topic = "desktop-updates-$channel"; event = 'published'; payload = @{}; private = $false }) } | ConvertTo-Json -Depth 5
+            Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/realtime/v1/api/broadcast" -Headers @{ apikey = $env:VITE_SUPABASE_PUBLISHABLE_KEY } -ContentType 'application/json' -Body $signal -TimeoutSec 10 -MaximumRetryCount 2
+          } catch {
+            Write-Warning 'Aviso em tempo real indisponível. O aplicativo também consulta o canal a cada minuto.'
+          }

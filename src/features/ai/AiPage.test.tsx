@@ -774,3 +774,74 @@ it('consulta vendas por organização, alinha os balões e revalida as respostas
   click('Atualizar histórico');
   await waitFor(() => expect(screen.queryAllByText(/123 pedidos/)).toHaveLength(0));
 });
+
+it('anexa arquivos do computador e prints colados, permite remover e envia somente ao clicar', async () => {
+  const { tables, client } = database();
+  vi.mocked(native.chatGptRespond).mockResolvedValue('Arquivos recebidos');
+  mount(client);
+  await openAiSettings();
+  click('Fechar configurações da IA');
+  const picker = screen.getByLabelText('Escolher arquivos');
+  const pdf = new File(['%PDF-1.7'], 'relatório.pdf', { type: 'application/pdf' });
+  const csv = new File(['sku,total\\nSKU-001,198'], 'vendas.csv', { type: 'text/csv' });
+  fireEvent.change(picker, { target: { files: [pdf, csv] } });
+  await screen.findByText('vendas.csv');
+  click('Remover relatório.pdf');
+  const png = new File([Uint8Array.from([137,80,78,71,13,10,26,10,1,2])], 'print.png', { type: 'image/png' });
+  fireEvent.paste(screen.getByLabelText('Mensagem'), { clipboardData: { files: [png] } });
+  await screen.findByAltText('print.png');
+  expect(native.chatGptRespond).not.toHaveBeenCalled();
+  click('Enviar');
+  await screen.findByText('Arquivos recebidos');
+  const request = vi.mocked(native.chatGptRespond).mock.calls[0][2];
+  expect(request.attachments).toEqual([
+    { name: 'vendas.csv', mime: 'text/plain', data: 'sku,total\\nSKU-001,198' },
+    { name: 'print.png', mime: 'image/png', data: 'iVBORw0KGgoBAg==' },
+  ]);
+  expect(screen.getByAltText('print.png').closest('.is-mine')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Remover vendas.csv' })).toBeNull();
+  expect(JSON.stringify(tables.ai_messages)).not.toMatch(/iVBOR|SKU-001|relatório.pdf/);
+  change('Mensagem', 'Outra pergunta');
+  click('Enviar');
+  await waitFor(() => expect(native.chatGptRespond).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(native.chatGptRespond).mock.calls[1][2].attachments).toBeUndefined();
+});
+
+it('mantém a colagem de texto e recupera o arquivo da pergunta ao tentar novamente', async () => {
+  const { client, tables } = database();
+  vi.mocked(native.chatGptRespond).mockRejectedValueOnce('networkOffline').mockResolvedValueOnce('Relatório lido');
+  mount(client);
+  await openAiSettings();
+  click('Fechar configurações da IA');
+  const input = screen.getByLabelText('Mensagem');
+  expect(fireEvent.paste(input, { clipboardData: { files: [], items: [{ kind: 'string' }] } })).toBe(true);
+  const pdf = new File(['%PDF-1.7'], 'loja.pdf', { type: 'application/pdf' });
+  fireEvent.paste(input, { clipboardData: { items: [{ kind: 'file', getAsFile: () => pdf }] } });
+  await screen.findByText('loja.pdf');
+  change('Mensagem', 'Analise');
+  click('Enviar');
+  await screen.findByRole('button', { name: 'Tentar novamente' });
+  click('Tentar novamente');
+  await screen.findByText('Relatório lido');
+  expect(vi.mocked(native.chatGptRespond).mock.calls[1][2].attachments).toEqual([
+    { name: 'loja.pdf', mime: 'application/pdf', data: btoa('%PDF-1.7') },
+  ]);
+  expect(tables.ai_messages).toHaveLength(2);
+});
+
+it('rejeita anexos inválidos, credenciais em texto e excesso de arquivos antes da inferência', async () => {
+  const { client } = database();
+  mount(client);
+  await openAiSettings();
+  const picker = screen.getByLabelText('Escolher arquivos');
+  const attach = (files: File[]) => fireEvent.change(picker, { target: { files } });
+  attach([new File(['inválido'], 'imagem.jpg')]);
+  await screen.findByText(/não corresponde/);
+  attach([new File(['password=fixture'], 'teste.txt')]);
+  await screen.findByText(/Remova as credenciais/);
+  attach(Array(6).fill(new File(['a'], 'arquivo.csv')));
+  await screen.findByText(/máximo 5/);
+  attach([new File(['abc'], 'executar.exe')]);
+  await screen.findByText(/Formato não suportado/);
+  expect(native.chatGptRespond).not.toHaveBeenCalled();
+});

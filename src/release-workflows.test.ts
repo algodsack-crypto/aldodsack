@@ -243,6 +243,9 @@ describe('backend deployment', () => {
     expect(releaseJob).toMatch(/^    environment: production$/m);
     expect(releaseJob).toMatch(/^      id-token: write$/m);
     expect(releaseJob).toContain('/release-broker/promote');
+    expect(releaseJob.indexOf('/realtime/v1/api/broadcast')).toBeGreaterThan(releaseJob.indexOf('/release-broker/promote'));
+    expect(releaseJob).toContain('topic = "desktop-updates-$channel"');
+    expect(releaseJob).toContain("event = 'published'; payload = @{}");
     expect(releaseJob).not.toMatch(/\balways\(\)|\bcontinue-on-error:/);
   });
 
