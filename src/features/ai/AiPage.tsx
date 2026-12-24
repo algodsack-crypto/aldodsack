@@ -1,10 +1,36 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { chatGptListModels, chatGptSession, type ChatGptModel } from '../../lib/chatgpt';
 import { canPerform, type BusinessRole } from '../../lib/permissions';
 import { chatError, useAiConversation } from './useAiConversation';
 import AiConversationSidebar from './AiConversationSidebar';
+import Icon from '../../components/Icon';
+import { addDay, localDay, zone } from '../orders/dispatchAgenda';
+import { allReadSources } from './toolCatalog';
 import AiChatSettings from './AiChatSettings';
+
+export function erpCalendar(now: Date) {
+  const today = localDay(now);
+  return JSON.stringify({ fuso: zone, hoje: today, ontem: addDay(today, -1), amanha: addDay(today, 1) });
+}
+
+const clock = new Intl.DateTimeFormat('pt-BR', { timeZone: zone, hour: '2-digit', minute: '2-digit' });
+
+function Bubble({ mine = false, content, time, pending }: {
+  mine?: boolean; content: string; time?: string; pending?: boolean;
+}) {
+  return (
+    <article className={mine ? 'ai-bubble is-mine' : 'ai-bubble is-assistant'}
+      aria-label={pending ? 'Resposta em andamento' : mine ? 'Você' : 'AlgoD IA'}>
+      <header>
+        {!mine && <Icon name="ai" size={16} />}
+        <strong>{mine ? 'Você' : 'AlgoD IA'}</strong>
+        {time && <time dateTime={time}>{clock.format(new Date(time))}</time>}
+      </header>
+      <p>{content}</p>
+    </article>
+  );
+}
 
 type Props = {
   client: SupabaseClient;
@@ -117,6 +143,15 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
   }, [client, organizationId, userId, attempt, operate]);
 
   const enabled = chat.ready && !chat.busy;
+  const messages = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const [draft, setDraft] = useState('');
+  const lastId = chat.rows.at(-1)?.id;
+  useLayoutEffect(() => {
+    const panel = messages.current;
+    if (panel) panel.scrollTop = panel.scrollHeight;
+  }, [chat.selected?.id, lastId, chat.partial, chat.streaming, chat.error, chat.unsavedAnalysis]);
+  useEffect(() => { setDraft(''); }, [chat.selected?.id]);
   return (
     <section className="ai-page" aria-label="Central de IA">
       <div className="ai-workspace">
@@ -135,12 +170,16 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
         <section className="ai-conversation-pane" aria-label="Conversa atual">
           <header className="ai-conversation-header">
             <div>
-              <h1>Central de IA</h1>
+              <h1><Icon name="ai" size={17} /> AlgoD IA</h1>
               <h2>{chat.selected?.title ?? 'Nova conversa'}</h2>
             </div>
             <div className="ai-header-actions">
-              <button type="button" disabled={chat.busy} onClick={() => void chat.refresh()}>
-                Atualizar histórico
+              <span className="ai-connection" data-ready={!!model} title={connection}>
+                {models.find(item => item.slug === model)?.displayName ?? 'Verificar conexão'}
+              </span>
+              <button className="ai-settings-trigger" type="button" disabled={chat.busy}
+                aria-label="Atualizar histórico" title="Atualizar histórico" onClick={() => void chat.refresh()}>
+                <Icon name="sync" size={17} />
               </button>
               <AiChatSettings
                 authenticated={authenticated}
@@ -158,30 +197,39 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
               />
             </div>
           </header>
-          <div className="ai-messages" aria-label="Histórico">
-            {chat.rows.map((row) => (
-              <article key={row.id}>
-                <strong>
-                  {row.device_reply
-                    ? 'Resposta do dispositivo'
-                    : row.role === 'assistant'
-                      ? 'Assistente'
-                      : 'Usuário'}
-                </strong>
-                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{row.content}</p>
-              </article>
-            ))}
-            {chat.partial && (
-              <article aria-label="Resposta em andamento">
-                <strong>Resposta em andamento</strong>
-                <p style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{chat.partial}</p>
-              </article>
+          <div className="ai-messages" aria-label="Histórico" ref={messages} role="log">
+            {chat.ready && !chat.rows.length && !chat.error && (
+              <div className="ai-welcome">
+                <Icon name="ai" size={40} />
+                <h3>O que você quer consultar?</h3>
+                {chat.writable && (
+                  <div>
+                    {['Quantos pedidos tive hoje?', 'O que preciso enviar hoje?', 'Quais produtos precisam de reposição?']
+                      .map(question => (
+                        <button type="button" className="secondary" key={question} disabled={!enabled}
+                          onClick={() => { setDraft(question); input.current?.focus(); }}>
+                          {question}<Icon name="arrow-right" size={15} />
+                        </button>
+                      ))}
+                  </div>
+                )}
+              </div>
             )}
+            {chat.rows.map(row => (
+              <Bubble key={row.id} mine={row.role === 'user' && !row.device_reply}
+                content={row.content} time={row.created_at} />
+            ))}
+            {chat.streaming && (
+              <Bubble pending content={chat.partial || (chat.calls.length ? 'Consultando o ERP…' : 'Pensando…')} />
+            )}
+            {chat.unsavedAnalysis && !chat.streaming && <Bubble content={chat.unsavedAnalysis} />}
             {chat.error && <p role="alert">{chat.error}</p>}
           </div>
           {chat.writable && (
             <Composer
-              key={chat.selected?.id ?? ''}
+              input={input}
+              draft={draft}
+              setDraft={setDraft}
               chat={chat}
               profileId={profileId}
               quotaProbe={quotaProbe}
@@ -196,23 +244,32 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
 }
 
 function Composer({
+  input, draft, setDraft,
   quotaProbe,
   profileId,
   chat,
   model,
   enabled,
 }: {
+  input: React.RefObject<HTMLTextAreaElement | null>;
+  draft: string;
+  setDraft: (text: string) => void;
   chat: ReturnType<typeof useAiConversation>;
   quotaProbe: boolean;
   profileId: string | null;
   model: string;
   enabled: boolean;
 }) {
-  const [draft, setDraft] = useState('');
   const saving = chat.retry?.completed !== undefined;
+  const canSend = !saving && !quotaProbe && enabled && !!model && !!draft.trim();
+  useLayoutEffect(() => {
+    if (!input.current) return;
+    input.current.style.height = 'auto';
+    input.current.style.height = input.current.scrollHeight + 'px';
+  }, [draft, input]);
   async function submit(repeat: boolean, recover = false) {
     if (!(repeat && saving) && recover !== quotaProbe) return;
-    if (await chat.send(profileId, model, draft, '', [], false, repeat, recover)) {
+    if (await chat.send(profileId, model, draft, erpCalendar(new Date()), allReadSources, false, repeat, recover)) {
       setDraft('');
     }
   }
@@ -221,22 +278,32 @@ function Composer({
       className="ai-composer"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!saving) void submit(false);
+        if (canSend) void submit(false);
       }}
     >
-      <label>
-        Mensagem
+      <div className="ai-input">
         <textarea
+          ref={input}
+          aria-label="Mensagem"
+          placeholder="Pergunte sobre seu ERP…"
+          rows={1}
           value={draft}
-          disabled={chat.busy}
+          readOnly={chat.busy}
           maxLength={100000}
           onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              if (canSend) void submit(false);
+            }
+          }}
         />
-      </label>
-      <div className="chatgpt-account-actions">
-        <button type="submit" disabled={saving || quotaProbe || !enabled || !model || !draft.trim()}>
-          Enviar
+        <button type="submit" disabled={!canSend} aria-label="Enviar" title="Enviar (Enter)">
+          <Icon name="send" size={19} />
         </button>
+      </div>
+      <div className="ai-composer-footer">
+        <small>Enter para enviar · Shift + Enter para pular linha</small>
         {quotaProbe && !saving && (
           <button
             type="button"

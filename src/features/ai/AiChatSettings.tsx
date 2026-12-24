@@ -1,3 +1,4 @@
+import Icon from '../../components/Icon';
 import { useEffect, useRef, useState } from 'react';
 import type { ChatGptModel } from '../../lib/chatgpt';
 
@@ -51,7 +52,7 @@ export default function AiChatSettings({
       aria-expanded={open}
       onClick={() => setOpen(value => !value)}
     >
-      <span aria-hidden="true">⚙</span>
+      <Icon name="settings" size={18} />
     </button>
     {open && <section className="ai-settings-surface" role="dialog" aria-label="Configurações da IA">
       <header>

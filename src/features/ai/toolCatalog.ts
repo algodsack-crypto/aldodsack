@@ -6,15 +6,19 @@ export const MAX_TOOL_OUTPUT_BYTES = 24_000;
 export const readSources = {
   catalog: 'Catálogo',
   inventory: 'Estoque',
-  orders: 'Pedidos e pagamentos',
+  orders: 'Pedidos, expedição e pagamentos',
   listings: 'Anúncios',
   mappings: 'Vínculos',
   pricing: 'Preços',
   sync: 'Sincronização',
   reports: 'Relatórios',
   users: 'Auditoria',
+  integrations: 'Integrações',
+  dashboard: 'Painel',
+  settings: 'Configurações de estoque',
 } as const;
 export type ReadSource = keyof typeof readSources;
+export const allReadSources = Object.keys(readSources) as ReadSource[];
 
 type Parameter =
   | { type: readonly ['integer', 'null']; minimum: number; maximum: number; description: string }
@@ -61,23 +65,23 @@ type TableSource = {
 };
 
 type ReportSource = {
-  rpc: 'report_sales' | 'report_profitability' | 'report_inventory';
+  rpc: 'report_sales' | 'report_profitability' | 'report_inventory' | 'report_sync_health';
   projection: string[];
 };
 
 type ToolEntry = {
   module: ReadSource;
   tool: ReadTool;
-  source: TableSource | ReportSource | { rpc: 'ai_read_sync_jobs'; projection: string[] };
+  source: TableSource | ReportSource | { rpc: 'fiscal_queue' } | { rpc: 'ai_read_sync_jobs'; projection: string[] };
 };
 
 function entry(name: string, module: ReadSource, description: string, source: ToolEntry['source']): ToolEntry {
-  const properties = {
+  const properties: Parameters = 'rpc' in source && source.rpc === 'fiscal_queue' ? {} : {
     ...page,
     ...('table' in source ? source.filters : source.rpc === 'ai_read_sync_jobs' ? { channel: syncChannel } : {
       start_date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Início inclusivo no fuso da organização.' },
       end_date: { type: 'string', pattern: '^\\d{4}-\\d{2}-\\d{2}$', description: 'Fim exclusivo, até 366 dias após o início.' },
-      ...(source.rpc !== 'report_inventory' && { channel: choices('Canal do marketplace.', 'ML', 'Shopee') }),
+      ...(source.rpc !== 'report_inventory' && { channel: source.rpc === 'report_sync_health' ? syncChannel : channel }),
     } satisfies Parameters),
   };
   return {
@@ -107,6 +111,13 @@ const channel = choices('Canal do marketplace.', 'ML', 'Shopee');
 const syncChannel = choices('Canal da sincronização.', 'ML', 'Shopee', 'MP');
 
 export const readToolCatalog = [
+  table('read_integrations', 'integrations', 'Consulta as contas, os canais e o estado das conexões.', 'marketplace_accounts',
+    'id,channel,name,status,payment_read_enabled,refund_read_enabled', 'channel,id', { channel: syncChannel }),
+  table('read_activity', 'dashboard', 'Consulta tipos e horários das atividades recentes do painel.', 'operational_activity',
+    'kind,created_at', '-created_at,entity_key'),
+  table('read_stock_settings', 'settings', 'Consulta o estoque mínimo configurado para alertas.', 'inventory_alert_settings',
+    'minimum_stock', 'organization_id'),
+  entry('read_dispatch_summary', 'orders', 'Fila de NF-e do Mercado Livre em cache. Pedidos por dia de despacho e situação da etiqueta. Exclui Full e cancelados. Não representa vendas do dia nem autorização fiscal.', { rpc: 'fiscal_queue' }),
   table('read_catalog', 'catalog', 'Consulta produtos e variações do catálogo.', 'catalog_items',
     'product_id,variation_id,sku,produto,situacao,ean', 'sku,variation_id', { variation_id, sku: exact('SKU exato da variação.') }),
   table('read_kits', 'catalog', 'Consulta componentes e quantidades dos kits.', 'kit_components',
@@ -153,7 +164,9 @@ export const readToolCatalog = [
   table('read_sync_conflicts', 'sync', 'Consulta diferenças de estoque nas sincronizações.', 'sync_conflicts',
     'id,channel,status,central_quantity,external_quantity,source_version',
     'id', { channel }),
-  report('read_sales_report', 'Consulta vendas e receita por dia, canal e moeda.', 'report_sales',
+  report('read_sync_health_report', 'Consulta saúde das conexões, tarefas e último evento de sincronização por canal no período.', 'report_sync_health',
+    'channel,connection_status,job_status,jobs,last_event_at'),
+  report('read_sales_report', 'Use para quantos pedidos ou vendas houve hoje ou no período. Some orders (pedidos pagos) por dia, canal e moeda. Não conte linhas. Valores _minor em centavos para BRL.', 'report_sales',
     'period_date,channel,currency,orders,units,returned_units,net_units,gross_revenue_minor,return_value_minor,refunds_minor,net_revenue_minor,fees_minor,freight_minor'),
   report('read_profitability_report', 'Consulta rentabilidade por dia, canal e moeda.', 'report_profitability',
     'period_date,channel,currency,units,returned_units,net_units,captured_revenue_minor,refunds_minor,return_value_minor,captured_cost_minor,returned_cost_minor,net_cost_minor,profit_minor,margin_percent'),

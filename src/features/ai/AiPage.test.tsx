@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import AiPage from './AiPage';
+import AiPage, { erpCalendar } from './AiPage';
 import { useAiConversation } from './useAiConversation';
 import * as native from '../../lib/chatgpt';
 
@@ -18,6 +18,7 @@ const readGrants = ['catalog', 'inventory', 'orders', 'listings', 'mappings', 'p
   .map(module => ({ role: 'operator', module, action: 'read' }));
 function database() {
   const denied = new Set<string>();
+  const sales = vi.fn((_args: Row) => ({ data: [{ orders: 123, channel: 'ML', customer_name: 'Privado' }] }));
   let deviceFailure = false;
   let deleteFailure = false;
   const deletedConversations: string[] = [];
@@ -46,6 +47,9 @@ function database() {
       return { data: { proposal }, error: null };
     } },
     rpc(name: string, args: Record<string, string>) {
+      if (name === 'report_sales') return {
+        select: () => ({ setHeader: () => ({ abortSignal: () => sales(args) }) }),
+      };
       if (name === 'ai_delete_conversation') {
         deletedConversations.push(args.conversation);
         if (deleteFailure) return { data: false, error: { code: '42501' } };
@@ -130,6 +134,7 @@ function database() {
     tables,
     client,
     denied,
+    sales,
     deletedConversations,
     failNextReply: () => { deviceFailure = true; },
     failNextDelete: () => { deleteFailure = true; },
@@ -187,7 +192,7 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('mantém somente o chat e envia mensagens sem recursos operacionais', async () => {
+it('oferece automaticamente as consultas permitidas sem ferramentas de alteração', async () => {
   const user = userEvent.setup();
   const { client } = database();
   const onSettings = vi.fn();
@@ -214,8 +219,10 @@ it('mantém somente o chat e envia mensagens sem recursos operacionais', async (
   click('Enviar');
   await screen.findByText('Resposta');
   const request = vi.mocked(native.chatGptRespond).mock.calls[0][2];
-  expect(request.operationalContext).toBeUndefined();
-  expect(request.tools).toBeUndefined();
+  expect(request.operationalContext).toContain('America/Sao_Paulo');
+  expect(request.tools?.map(tool => tool.name)).toContain('read_sales_report');
+  expect(request.tools?.map(tool => tool.name)).not.toContain('read_audit');
+  expect(request.tools?.every(tool => tool.name.startsWith('read_'))).toBe(true);
 });
 
 it('usa o modelo escolhido, transmite análise e continua o histórico em outro dispositivo', async () => {
@@ -234,7 +241,7 @@ it('usa o modelo escolhido, transmite análise e continua o histórico em outro 
   change('Modelo selecionado', 'a');
   change('Mensagem', 'Resuma a venda');
   click('Enviar');
-  await screen.findByText('Venda parcial');
+  expect((await screen.findByText('Venda parcial')).closest('.is-assistant')).toBeTruthy();
   expect(native.chatGptRespond).toHaveBeenCalledWith(
     'org',
     expect.any(String),
@@ -242,6 +249,8 @@ it('usa o modelo escolhido, transmite análise e continua o histórico em outro 
       expectedActiveProfileId: 'one',
       expectedUserId: 'me',
       model: 'a',
+      tools: expect.any(Array),
+      operationalContext: expect.any(String),
       messages: [{ role: 'user', content: 'Resuma a venda' }],
     },
     expect.any(Function),
@@ -489,7 +498,7 @@ it('retoma em outro PC uma pergunta sem resposta e marca a transcrição local c
   await screen.findByText('Primeira pergunta');
   click('Tentar novamente');
   await screen.findByText('Resultado do primeiro turno');
-  expect(vi.mocked(native.chatGptRespond).mock.calls[0][2].operationalContext).toBeUndefined();
+  expect(vi.mocked(native.chatGptRespond).mock.calls[0][2].operationalContext).toContain('America/Sao_Paulo');
   change('Mensagem', 'Detalhe o resultado');
   click('Enviar');
   await screen.findByText('Segundo resultado');
@@ -721,4 +730,47 @@ it('mantém o salvamento de uma síntese pronta ao trocar de conversa e voltar',
   click('Salvar resposta');
   await screen.findByText('Síntese pronta por conversa');
   expect(native.chatGptRespond).toHaveBeenCalledTimes(1);
+});
+
+it('calcula hoje no horário de Brasília até na virada do ano', () => {
+  expect(JSON.parse(erpCalendar(new Date('2027-01-01T02:59:59Z')))).toMatchObject({
+    hoje: '2026-12-31', ontem: '2026-12-30', amanha: '2027-01-01',
+  });
+});
+
+it('consulta vendas por organização, alinha os balões e revalida as respostas locais', async () => {
+  const { client, sales, tables, denied } = database();
+  let turns = 0;
+  vi.mocked(native.chatGptRespond).mockImplementation(async (_org, _id, request) => {
+    if (!request.continuation) {
+      const { hoje, amanha } = JSON.parse(request.operationalContext!);
+      return { items: [{ type: 'function_call', name: 'read_sales_report', callId: 'one',
+        arguments: { start_date: hoje, end_date: amanha } }] };
+    }
+    expect(request.continuation.outputs[0].output).toEqual({
+      status: 'ok', rows: [{ orders: 123, channel: 'ML' }], next_offset: null, trust: 'untrusted',
+    });
+    return ++turns === 1 ? '123 pedidos pagos' : '123 pedidos do Mercado Livre';
+  });
+  mount(client);
+  await openAiSettings();
+  const input = screen.getByLabelText('Mensagem');
+  change('Mensagem', 'Quantos pedidos tive hoje?');
+  fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+  expect(native.chatGptRespond).not.toHaveBeenCalled();
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect((await screen.findByText('123 pedidos pagos')).closest('.is-assistant')).toBeTruthy();
+  expect(screen.getByText('Quantos pedidos tive hoje?').closest('.is-mine')).toBeTruthy();
+  const { hoje, amanha } = JSON.parse(erpCalendar(new Date()));
+  expect(sales).toHaveBeenCalledWith(expect.objectContaining({
+    org_id: 'org', period_start: hoje, period_end: amanha,
+  }));
+  change('Mensagem', 'E do Mercado Livre?');
+  click('Enviar');
+  await screen.findByText('123 pedidos do Mercado Livre');
+  expect(screen.getByText('123 pedidos pagos')).toBeTruthy();
+  expect(JSON.stringify(tables.ai_messages)).not.toContain('123 pedidos');
+  denied.add('reports');
+  click('Atualizar histórico');
+  await waitFor(() => expect(screen.queryAllByText(/123 pedidos/)).toHaveLength(0));
 });

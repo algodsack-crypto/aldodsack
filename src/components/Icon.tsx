@@ -1,6 +1,6 @@
 import type { ReactNode, SVGProps } from 'react';
 
-export type IconName = 'home' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right';
+export type IconName = 'home' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right' | 'edit' | 'archive' | 'trash' | 'send' | 'plus';
 
 const paths: Record<IconName, ReactNode> = {
   home: <><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5M9 21v-7h6v7"/></>,
@@ -23,6 +23,11 @@ const paths: Record<IconName, ReactNode> = {
   logout: <><path d="M10 17l5-5-5-5M15 12H3"/><path d="M14 3h7v18h-7"/></>,
   alert: <><path d="M12 3 2.5 20h19L12 3Z"/><path d="M12 9v5M12 17h.01"/></>,
   check: <path d="m5 12 4 4L19 6"/>,
+  edit: <path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5ZM14 6l4 4"/>,
+  archive: <path d="M3 4h18v4H3zM5 8v12h14V8M10 12h4"/>,
+  trash: <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/>,
+  send: <path d="m3 4 19 8-19 8 3-8-3-8ZM6 12h15"/>,
+  plus: <path d="M12 5v14M5 12h14"/>,
   'arrow-right': <path d="m9 18 6-6-6-6"/>,
 };
 

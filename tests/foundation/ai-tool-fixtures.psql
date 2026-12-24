@@ -34,6 +34,8 @@ insert into stock_movements(id,organization_id,variation_id,warehouse_id,operati
 select movement_id,organization_id,variation_id,warehouse_id,'adjust_in',units,'movement-' || code,
   actor_id,'motivo privado',units,placed_at from ai_tool_fixture;
 
+insert into inventory_alert_settings(organization_id, minimum_stock)
+select organization_id, units from ai_tool_fixture;
 insert into marketplace_accounts(organization_id,channel,id,name)
 select organization_id,'ML',account_id,'Conta ' || code from ai_tool_fixture;
 insert into listings(organization_id,channel,account_id,external_listing_id,title,price,status)
@@ -69,8 +71,8 @@ select organization_id,order_id,'ship-' || code,'delivered','TRACK-PRIVATE',1,pl
 insert into order_returns(organization_id,order_id,external_return_id,status,external_version,occurred_at)
 select organization_id,order_id,'return-' || code,'requested',1,placed_at from ai_tool_fixture;
 
-insert into webhook_inbox(id,organization_id,channel,account_id,event_key)
-select event_id,organization_id,'ML',account_id,'inbox-private-' || code from ai_tool_fixture;
+insert into webhook_inbox(id,organization_id,channel,account_id,event_key,received_at)
+select event_id,organization_id,'ML',account_id,'inbox-private-' || code,placed_at from ai_tool_fixture;
 insert into sync_jobs(id,event_id,status,available_at,updated_at)
 select job_id,event_id,'failed',placed_at,placed_at from ai_tool_fixture;
 insert into sync_conflicts(organization_id,job_id,channel,account_id,external_listing_id,external_variation_id,
