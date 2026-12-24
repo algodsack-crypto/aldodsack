@@ -9,6 +9,12 @@ type State = 'idle' | 'available' | 'downloading' | 'ready' | 'mandatory' | 'err
 type Channel = 'stable' | 'beta';
 type Metadata = { channel: Channel; minimumVersion: string; mandatory: boolean; target: string; arch: string };
 type CachedPolicy = { version: string; minimumVersion: string; currentVersion: string };
+const CHECK_INTERVAL_MS = 60_000;
+
+function release(update: Update | null) {
+  void update?.close?.().catch(() => {});
+}
+
 const REMIND_LATER_MS = 24 * 60 * 60 * 1000;
 
 const semver = /^\d+\.\d+\.\d+$/;
@@ -45,6 +51,8 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
   const [message, setMessage] = useState('');
   const updateRef = useRef<Update | null>(null);
   const mandatoryRef = useRef(false);
+  const transferRef = useRef<Update | null>(null);
+  const refreshRef = useRef<() => void>(() => {});
   const modalRef = useRef<HTMLElement | null>(null);
   const deferTimerRef = useRef<number | null>(null);
 
@@ -94,22 +102,49 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
     setMessage('');
     setProgress(0);
     onMandatoryChange?.(false);
-    void (async () => {
-      let installedVersion = '';
-      try { installedVersion = await getVersion(); } catch { /* O feed ainda pode informar a versão atual. */ }
+    let checking = false;
+    let pendingSignal = false;
+    let installedVersion = '';
+    let lastSignal = -Infinity;
+    const blocked = () => !active || !!transferRef.current;
+    async function refresh() {
+      if (blocked() || checking) return;
+      checking = true;
       try {
+        if (!installedVersion) installedVersion = await getVersion().catch(() => '');
+        if (blocked()) return;
         const session = supabase ? await supabase.auth.getSession() : null;
         const token = session?.data.session?.access_token;
         const update = await check({ target: `windows-${channel}`, headers: token ? { Authorization: `Bearer ${token}` } : {}, timeout: 15_000 });
-        if (!active || !update) return;
+        if (blocked()) {
+          if (update !== updateRef.current) release(update);
+          return;
+        }
+        const previous = updateRef.current;
+        if (!update) {
+          clearDeferredTimer();
+          release(previous);
+          updateRef.current = null;
+          setMessage('');
+          setVersion('');
+          setNotes('');
+          transition('idle', false);
+          return;
+        }
         const policy = metadata(update, channel);
         if (!policy) {
+          release(update);
+          if (previous || mandatoryRef.current) return;
           setMessage('A atualização recebida é incompatível com este computador e não será instalada.');
           transition('error', false);
           return;
         }
         const mandatory = policy.mandatory || compare(update.currentVersion, policy.minimumVersion) < 0;
+        // Refresh short-lived signed links without interrupting a download or a ready installer.
+        if (previous !== update) release(previous);
         updateRef.current = update;
+        clearDeferredTimer();
+        setMessage('');
         setVersion(update.version);
         setNotes(update.body ?? '');
         if (mandatory) {
@@ -122,6 +157,7 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
           try {
             const policy = JSON.parse(deferred) as { version?: string; remindAfter?: number };
             if (policy.version === update.version && typeof policy.remindAfter === 'number' && Date.now() < policy.remindAfter) {
+              transition('idle', false);
               scheduleDeferredUpdate(update.version, policy.remindAfter);
               return;
             }
@@ -130,7 +166,7 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
         }
         transition('available', false);
       } catch {
-        if (!active) return;
+        if (blocked() || updateRef.current) return;
         const cached = cachedMandatoryPolicy();
         const currentVersion = semver.test(installedVersion) ? installedVersion : cached?.currentVersion ?? '';
         if (cached && semver.test(currentVersion) && compare(currentVersion, cached.minimumVersion) < 0) {
@@ -142,9 +178,48 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
           setMessage('Sem conexão com o serviço de atualizações. Você pode continuar usando o aplicativo.');
           transition('error', false);
         }
+      } finally {
+        checking = false;
+        if (pendingSignal) {
+          pendingSignal = false;
+          void refresh();
+        }
       }
-    })();
-    return () => { active = false; clearDeferredTimer(); };
+    }
+    function published() {
+      // Anyone can send a public broadcast. Ignore its contents and rate-limit feed checks.
+      if (blocked() || performance.now() - lastSignal < 5_000) return;
+      lastSignal = performance.now();
+      if (checking) pendingSignal = true;
+      else void refresh();
+    }
+    function visible() {
+      if (document.visibilityState === 'visible') void refresh();
+    }
+    refreshRef.current = refresh;
+    void refresh();
+    const interval = window.setInterval(refresh, CHECK_INTERVAL_MS);
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    document.addEventListener('visibilitychange', visible);
+    let subscription: ReturnType<NonNullable<typeof supabase>['channel']> | undefined;
+    try {
+      subscription = supabase?.channel('desktop-updates-' + channel)
+        .on('broadcast', { event: 'published' }, published)
+        .subscribe();
+    } catch { /* Keep polling when WebSockets are unavailable. */ }
+    return () => {
+      active = false;
+      clearDeferredTimer();
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+      document.removeEventListener('visibilitychange', visible);
+      if (subscription) void supabase?.removeChannel(subscription).catch(() => {});
+      release(updateRef.current);
+      updateRef.current = null;
+      transferRef.current = null;
+    };
   }, [channel]);
 
   useEffect(() => {
@@ -160,29 +235,43 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
       transition(mandatoryRef.current ? 'mandatory' : 'error', mandatoryRef.current);
       return;
     }
+    if (transferRef.current) return;
+    transferRef.current = update;
+    setMessage('');
+    setProgress(0);
     let downloaded = 0, total = 0;
     try {
       transition('downloading', mandatoryRef.current);
       await update.download((event: DownloadEvent) => {
+        if (transferRef.current !== update) return;
         if (event.event === 'Started') total = event.data.contentLength ?? 0;
         if (event.event === 'Progress') downloaded += event.data.chunkLength;
         if (event.event === 'Finished') setProgress(100);
         else if (total) setProgress(Math.min(99, Math.round((downloaded / total) * 100)));
       });
+      if (transferRef.current !== update) {
+        release(update);
+        return;
+      }
       transition('ready', mandatoryRef.current);
     } catch {
+      if (transferRef.current !== update) return;
+      transferRef.current = null;
       setMessage('O download ou a assinatura do pacote falhou. Nada foi instalado. Tente novamente ou contate o suporte.');
       transition(mandatoryRef.current ? 'mandatory' : 'error', mandatoryRef.current);
     }
   }
 
   async function installAndRestart() {
+    const update = transferRef.current;
+    if (!update) return;
     try {
-      if (!updateRef.current) throw new Error('missing update');
-      await updateRef.current.install();
+      await update.install();
       localStorage.removeItem('verified-mandatory-update');
       await relaunch();
     } catch {
+      if (transferRef.current !== update) return;
+      transferRef.current = null;
       setMessage('Não foi possível instalar. O aplicativo atual permanece intacto. Reinicie e tente novamente; se persistir, use o instalador assinado mais recente.');
       transition(mandatoryRef.current ? 'mandatory' : 'error', mandatoryRef.current);
     }
@@ -207,7 +296,7 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
       {(state === 'available' || state === 'mandatory' || state === 'error') && updateRef.current && <button type="button" onClick={() => void download()}>Baixar atualização</button>}
       {state === 'ready' && <button type="button" onClick={() => void installAndRestart()}>Instalar e reiniciar</button>}
       {!mandatory && state === 'available' && <button type="button" className="secondary" onClick={defer}>Lembrar mais tarde</button>}
-      {(state === 'error' || (state === 'mandatory' && !updateRef.current)) && <button type="button" onClick={() => window.location.reload()}>Tentar novamente</button>}
+      {(state === 'error' || (state === 'mandatory' && !updateRef.current)) && <button type="button" onClick={() => refreshRef.current()}>Tentar novamente</button>}
     </div>
   </>;
   return mandatory ? createPortal(<div className="update-blocker"><section ref={modalRef} tabIndex={-1} className="update-modal" role="dialog" aria-modal="true" aria-label="Atualização obrigatória" onKeyDown={event => {

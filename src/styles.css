@@ -985,6 +985,23 @@ section > article + article { margin-top: var(--space-3); }
   border: 1px solid var(--color-border-strong);
   background: var(--color-surface-raised);
 }
+.ai-file img { width: 2.6rem; height: 2.6rem; border-radius: .4rem; object-fit: cover; }
+.ai-sent-images, .ai-files { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .4rem; }
+.ai-sent-images img { max-width: 100%; max-height: 16rem; border-radius: .6rem; object-fit: contain; }
+.ai-file {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  max-width: min(18rem, 100%);
+  padding: .35rem .5rem;
+  border: 1px solid var(--color-border);
+  border-radius: .8rem;
+  background: var(--color-surface-raised);
+  font-size: var(--font-size-sm);
+}
+.ai-file span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ai-file button { min-height: 1.75rem; flex: 0 0 1.75rem; padding: 0; font-size: 1.15rem; }
+.ai-input button.ai-attach { color: var(--color-focus); background: var(--color-surface); border-color: var(--color-border); }
 .ai-input:focus-within { border-color: var(--color-focus); }
 .ai-input textarea {
   padding: .5rem .65rem;

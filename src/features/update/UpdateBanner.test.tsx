@@ -14,13 +14,31 @@ const check = vi.fn();
 vi.mock('@tauri-apps/plugin-updater', () => ({ check }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion }));
-vi.mock('../../lib/supabase', () => ({ supabase: null }));
+const channels = vi.hoisted(() => ({
+  subscribe: vi.fn(), remove: vi.fn(async (_subscription: unknown) => 'ok'),
+  listeners: new Map<string, () => void>(),
+}));
+vi.mock('../../lib/supabase', () => ({
+  supabase: {
+    auth: { getSession: async () => ({ data: { session: { access_token: 'fixture' } } }) },
+    channel: (topic: string) => ({
+      on(type: string, filter: { event: string }, handler: () => void) {
+        if (type === 'broadcast' && filter.event === 'published') channels.listeners.set(topic, handler);
+        return { subscribe: () => { channels.subscribe(topic); return { topic }; } };
+      },
+    }),
+    removeChannel: channels.remove,
+  },
+}));
 
 afterEach(() => { cleanup(); vi.useRealTimers(); });
 
 beforeEach(() => {
   Object.defineProperty(window, '__TAURI_INTERNALS__', { value: {}, configurable: true });
   localStorage.clear();
+  channels.listeners.clear();
+  channels.subscribe.mockClear();
+  channels.remove.mockClear();
   check.mockReset();
   check.mockResolvedValue({
     currentVersion: '0.1.0', version: '0.2.0', body: 'Melhorias', download, install,
@@ -166,4 +184,104 @@ test('não aplica bloqueio offline antigo depois que o aplicativo já foi atuali
   render(<UpdateBanner />);
   expect((await screen.findByRole('status')).textContent).toMatch(/continuar usando/i);
   expect(screen.queryByRole('dialog')).toBeNull();
+});
+
+
+test('reage ao sinal de publicação sem confiar nos dados dele nem reiniciar', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  check.mockResolvedValueOnce(null);
+  const { unmount } = render(<UpdateBanner />);
+  await waitFor(() => expect(check).toHaveBeenCalledOnce());
+  expect(screen.queryByRole('status')).toBeNull();
+  const published = channels.listeners.get('desktop-updates-stable')!;
+  await act(async () => { published(); published(); });
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(check).toHaveBeenLastCalledWith(expect.objectContaining({
+    target: 'windows-stable', headers: { Authorization: 'Bearer fixture' },
+  }));
+  expect(screen.getByText(/0\.2\.0/)).toBeTruthy();
+  expect(download).not.toHaveBeenCalled();
+  expect(relaunch).not.toHaveBeenCalled();
+  unmount();
+  expect(channels.remove).toHaveBeenCalledWith({ topic: 'desktop-updates-stable' });
+  window.dispatchEvent(new Event('focus'));
+  window.dispatchEvent(new Event('online'));
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+test('descobre atualização em até um minuto mesmo sem sinal e libera o temporizador ao sair', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  vi.useFakeTimers();
+  check.mockResolvedValueOnce(null);
+  const { unmount } = render(<UpdateBanner />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(59_999); });
+  expect(check).toHaveBeenCalledOnce();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(screen.getByText(/0\.2\.0/)).toBeTruthy();
+  unmount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(check).toHaveBeenCalledTimes(2);
+});
+
+test('confere ao voltar à janela e recuperar a conexão, sem apagar aviso válido por falha transitória', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  check.mockRejectedValueOnce(new Error('offline'));
+  render(<UpdateBanner />);
+  await screen.findByText(/Sem conexão/);
+  await act(async () => { window.dispatchEvent(new Event('online')); });
+  expect(screen.getByText(/0\.2\.0/)).toBeTruthy();
+  check.mockRejectedValueOnce(new Error('offline'));
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(screen.getByText(/0\.2\.0/)).toBeTruthy();
+  check.mockResolvedValueOnce(null);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(screen.queryByRole('status')).toBeNull();
+});
+
+test('repete uma consulta pendente uma vez se a versão sair durante a verificação', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  let finish!: (value: null) => void;
+  check.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  render(<UpdateBanner />);
+  await waitFor(() => expect(check).toHaveBeenCalledOnce());
+  window.dispatchEvent(new Event('focus'));
+  channels.listeners.get('desktop-updates-stable')!();
+  expect(check).toHaveBeenCalledOnce();
+  await act(async () => { finish(null); });
+  expect(check).toHaveBeenCalledTimes(2);
+  expect(screen.getByText(/0\.2\.0/)).toBeTruthy();
+});
+
+test('preserva o download e o pacote pronto durante novas verificações', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  let finish!: () => void;
+  download.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  render(<UpdateBanner />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Baixar atualização' }));
+  await act(async () => {
+    channels.listeners.get('desktop-updates-stable')!();
+    window.dispatchEvent(new Event('online'));
+  });
+  expect(screen.getByRole('progressbar')).toBeTruthy();
+  await act(async () => { finish(); });
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  expect(check).toHaveBeenCalledOnce();
+  expect(screen.getByRole('button', { name: 'Instalar e reiniciar' })).toBeTruthy();
+});
+
+test('troca de canal descarta respostas antigas e cancela a inscrição anterior', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  let finish!: (value: unknown) => void;
+  const close = vi.fn(async () => {});
+  check.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(null);
+  render(<UpdateBanner />);
+  await waitFor(() => expect(check).toHaveBeenCalledOnce());
+  await act(async () => {
+    window.dispatchEvent(new CustomEvent('update-channel-change', { detail: 'beta' }));
+  });
+  await act(async () => { finish({ close }); });
+  expect(close).toHaveBeenCalledOnce();
+  expect(channels.remove).toHaveBeenCalledWith({ topic: 'desktop-updates-stable' });
+  expect(channels.subscribe).toHaveBeenLastCalledWith('desktop-updates-beta');
+  expect(screen.queryByRole('status')).toBeNull();
 });

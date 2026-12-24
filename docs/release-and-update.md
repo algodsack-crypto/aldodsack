@@ -21,6 +21,19 @@ Backend deployment prerequisites (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD
 4. Set `mandatory=true` only when older clients cannot safely continue.
 5. Write release notes without secrets or customer data.
 
+## Live update notices
+
+After promotion, the Windows workflow sends an empty public Realtime broadcast on
+`desktop-updates-stable` or `desktop-updates-beta`. The desktop ignores the payload
+and queries its authenticated updater feed. Only a compatible release from that feed
+can produce an update notice. Downloads and installation still require user action.
+
+Clients also check once per minute, on focus, when the window becomes visible and
+when connectivity returns. A failed broadcast does not undo a published release.
+To test delivery, keep a previous live-capable desktop version open on the same
+channel during publication. Verify the notice above IA and confirm that an active
+download or an installer awaiting restart is preserved.
+
 ## Publication
 
 Dispatch **Publicar aplicativo Windows** or merge an eligible version change to `main`. The workflow:

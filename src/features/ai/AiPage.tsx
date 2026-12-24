@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { chatGptListModels, chatGptSession, type ChatGptModel } from '../../lib/chatgpt';
+import { chatGptListModels, chatGptSession, type ChatAttachment, type ChatGptModel } from '../../lib/chatgpt';
 import { canPerform, type BusinessRole } from '../../lib/permissions';
 import { chatError, useAiConversation } from './useAiConversation';
 import AiConversationSidebar from './AiConversationSidebar';
 import Icon from '../../components/Icon';
 import { addDay, localDay, zone } from '../orders/dispatchAgenda';
 import { allReadSources } from './toolCatalog';
+import { accept, addFiles, formats, type PendingFile } from './attachments';
 import AiChatSettings from './AiChatSettings';
 
 export function erpCalendar(now: Date) {
@@ -16,7 +17,14 @@ export function erpCalendar(now: Date) {
 
 const clock = new Intl.DateTimeFormat('pt-BR', { timeZone: zone, hour: '2-digit', minute: '2-digit' });
 
-function Bubble({ mine = false, content, time, pending }: {
+function AttachmentPreview({ file }: { file: ChatAttachment }) {
+  return file.mime.startsWith('image/')
+    ? <img src={'data:' + file.mime + ';base64,' + file.data} alt={file.name} />
+    : <Icon name="orders" size={20} />;
+}
+
+function Bubble({ mine = false, content, time, pending, files }: {
+  files?: ChatAttachment[];
   mine?: boolean; content: string; time?: string; pending?: boolean;
 }) {
   return (
@@ -27,6 +35,12 @@ function Bubble({ mine = false, content, time, pending }: {
         <strong>{mine ? 'Você' : 'AlgoD IA'}</strong>
         {time && <time dateTime={time}>{clock.format(new Date(time))}</time>}
       </header>
+      {files?.some(file => file.mime.startsWith('image/')) && (
+        <div className="ai-sent-images">
+          {files.filter(file => file.mime.startsWith('image/')).map((file, index) =>
+            <AttachmentPreview file={file} key={index} />)}
+        </div>
+      )}
       <p>{content}</p>
     </article>
   );
@@ -217,7 +231,7 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
             )}
             {chat.rows.map(row => (
               <Bubble key={row.id} mine={row.role === 'user' && !row.device_reply}
-                content={row.content} time={row.created_at} />
+                content={row.content} time={row.created_at} files={chat.localFiles.get(row.id)} />
             ))}
             {chat.streaming && (
               <Bubble pending content={chat.partial || (chat.calls.length ? 'Consultando o ERP…' : 'Pensando…')} />
@@ -227,6 +241,7 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
           </div>
           {chat.writable && (
             <Composer
+              key={chat.selected?.id ?? ''}
               input={input}
               draft={draft}
               setDraft={setDraft}
@@ -260,8 +275,50 @@ function Composer({
   model: string;
   enabled: boolean;
 }) {
+  const picker = useRef<HTMLInputElement>(null);
+  const [files, setFiles] = useState<PendingFile[]>([]);
+  const [reading, setReading] = useState(false);
+  const [fileError, setFileError] = useState('');
   const saving = chat.retry?.completed !== undefined;
-  const canSend = !saving && !quotaProbe && enabled && !!model && !!draft.trim();
+  const canAttach = enabled && !saving && !reading;
+  const hasMessage = !!draft.trim() || files.length > 0;
+  const canSend = canAttach && !quotaProbe && !!model && hasMessage;
+
+  async function attach(incoming: File[]) {
+    if (!canAttach || !incoming.length) return;
+    setReading(true);
+    setFileError('');
+    try {
+      setFiles(await addFiles(files, incoming));
+      input.current?.focus();
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Não foi possível ler o arquivo.');
+    } finally {
+      setReading(false);
+    }
+  }
+
+  useEffect(() => {
+    function paste(event: ClipboardEvent) {
+      if (!canAttach || !event.clipboardData || event.defaultPrevented) return;
+      if (event.target instanceof Element && event.target !== input.current &&
+        event.target.closest('input, textarea, [contenteditable], [role="dialog"]')) return;
+      const data = event.clipboardData;
+      const incoming = Array.from(data.files ?? []);
+      if (!incoming.length) {
+        for (const item of Array.from(data.items ?? [])) {
+          const file = item.kind === 'file' && item.getAsFile();
+          if (file) incoming.push(file);
+        }
+      }
+      if (!incoming.length) return;
+      event.preventDefault();
+      void attach(incoming);
+    }
+    document.addEventListener('paste', paste);
+    return () => document.removeEventListener('paste', paste);
+  });
+
   useLayoutEffect(() => {
     if (!input.current) return;
     input.current.style.height = 'auto';
@@ -269,8 +326,11 @@ function Composer({
   }, [draft, input]);
   async function submit(repeat: boolean, recover = false) {
     if (!(repeat && saving) && recover !== quotaProbe) return;
-    if (await chat.send(profileId, model, draft, erpCalendar(new Date()), allReadSources, false, repeat, recover)) {
+    const attachments = files.map(({ name, mime, data }) => ({ name, mime, data }));
+    if (await chat.send(profileId, model, draft, erpCalendar(new Date()), allReadSources, false, repeat, recover, attachments)) {
       setDraft('');
+      setFiles([]);
+      setFileError('');
     }
   }
   return (
@@ -281,7 +341,34 @@ function Composer({
         if (canSend) void submit(false);
       }}
     >
+      <input type="file" ref={picker} hidden multiple accept={accept} aria-label="Escolher arquivos"
+        disabled={!canAttach} onChange={event => {
+          void attach(Array.from(event.target.files ?? []));
+          event.target.value = '';
+        }} />
+      {files.length > 0 && (
+        <div className="ai-files" aria-label="Anexos da mensagem">
+          {files.map((file, index) => (
+            <div className="ai-file" key={index}>
+              <AttachmentPreview file={file} />
+              <span title={file.name}>{file.name}</span>
+              <button type="button" className="secondary" aria-label={'Remover ' + file.name}
+                disabled={!canAttach} onClick={() => {
+                  setFiles(files.filter((_, i) => i !== index));
+                  setFileError('');
+                }}>×</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {reading && <small aria-live="polite">Lendo arquivos…</small>}
+      {fileError && <p role="alert">{fileError}</p>}
       <div className="ai-input">
+        <button type="button" className="ai-attach" aria-label="Anexar arquivos"
+          disabled={!canAttach} onClick={() => picker.current?.click()}
+          title={'Anexar ou colar com Ctrl + V. Até 5 arquivos e 10 MB. ' + formats}>
+          <Icon name="clip" size={20} />
+        </button>
         <textarea
           ref={input}
           aria-label="Mensagem"
@@ -303,11 +390,13 @@ function Composer({
         </button>
       </div>
       <div className="ai-composer-footer">
-        <small>Enter para enviar · Shift + Enter para pular linha</small>
+        <small>{files.length
+          ? 'Os anexos serão enviados à IA. Confira se há dados sensíveis antes de enviar.'
+          : 'Ctrl + V para colar · Enter para enviar · Shift + Enter para pular linha'}</small>
         {quotaProbe && !saving && (
           <button
             type="button"
-            disabled={!enabled || !model || (!chat.retry && !draft.trim())}
+            disabled={!enabled || !model || reading || (!chat.retry && !hasMessage)}
             onClick={() => void submit(!!chat.retry, true)}
           >
             {chat.retry ? 'Reavaliar cota com a pergunta pendente' : 'Reavaliar cota com esta pergunta'}
