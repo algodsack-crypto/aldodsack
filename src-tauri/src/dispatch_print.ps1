@@ -8,6 +8,11 @@ function Convert-PdfPage([byte[]] $bytes) {
         $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
         $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
     }
+    # PowerShell 5.1 cannot resolve AsTask on the WinRT COM proxy directly.
+    $asAction = [System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
+        $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
+        $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
+    }
     $source = $target = $page = $null
     try {
         $source = [IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream([IO.MemoryStream]::new($bytes, $false))
@@ -29,7 +34,8 @@ function Convert-PdfPage([byte[]] $bytes) {
         $stream = [IO.MemoryStream]::new()
         $target = [IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($stream)
         $render = $page.RenderToStreamAsync($target, $options)
-        [void][System.WindowsRuntimeSystemExtensions]::AsTask($render).GetAwaiter().GetResult()
+        $renderTask = $asAction.Invoke($null, @($render))
+        [void]$renderTask.GetAwaiter().GetResult()
         return ,$stream.ToArray()
     } finally {
         if ($page) { $page.Dispose() }
