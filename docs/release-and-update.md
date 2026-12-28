@@ -41,9 +41,11 @@ Dispatch **Publicar aplicativo Windows** or merge an eligible version change to 
 1. deploys migrations/functions and performs failure-safe scheduler rotation;
 2. validates release inputs and secrets;
 3. builds and signs the NSIS updater bundle;
-4. creates the GitHub release;
-5. uploads the private `.nsis.zip` and reads its `.sig`;
+4. checks installation over the previous stable version;
+5. reads the NSIS `.exe.sig` and uploads the same signed executable to the private release bucket and the public installer bucket;
 6. calls `promote_desktop_release`, which validates artifact path, version, channel, architecture, minimum version and signature before activating it.
+
+The authenticated `windows-updates` feed uses the version-specific public installer for stable Windows x64. This URL remains usable after the notification has been open for five minutes. Never use the mutable `latest.exe` link for a manifest. Beta and legacy paths still use temporary links. Tauri verifies the package signature in both cases. A registry outage returns HTTP 503 so clients can distinguish it from no newer version (204).
 
 The active feed is served by `windows-updates`; the raw service-role storage URL is never exposed. Stable/beta are independent. Release rows are retained indefinitely.
 

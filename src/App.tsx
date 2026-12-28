@@ -20,7 +20,7 @@ import SetupPage from './features/setup/SetupPage';
 import SyncPage from './features/sync/SyncPage';
 import HomePage from './features/home/HomePage';
 import UpdateBanner from './features/update/UpdateBanner';
-import { OrganizationProvider, OrganizationSelector, useOrganization } from './features/organizations/OrganizationScope';
+import { OrganizationProvider, OrganizationSelector, OrganizationStatus, useOrganization } from './features/organizations/OrganizationScope';
 import { lockChatGptAppSession } from './lib/chatgpt';
 import type { BusinessRole } from './lib/permissions';
 import { supabase } from './lib/supabase';
@@ -28,7 +28,8 @@ import { supabase } from './lib/supabase';
 function RouteContent({ route, userId, role, onNavigate }: {
   route: AppRoute; userId: string; role: BusinessRole; onNavigate: (route: AppRoute) => void;
 }) {
-  const { organizationId } = useOrganization();
+  const { organizationId, status, retry } = useOrganization();
+  if (!organizationId && (route === 'orders' || route === 'ai')) return <OrganizationStatus status={status} retry={retry} />;
   if (route === 'ai' && supabase) return <AiPage client={supabase} organizationId={organizationId}
     userId={userId} role={role} onSettings={() => onNavigate('settings')} />;
   if (route === 'home') return <HomePage role={role} onNavigate={onNavigate} overview={<DashboardPage compact />} />;
@@ -81,9 +82,9 @@ function AuthenticatedApp({ userId }: { userId: string }) {
   return <ToastProvider>
     <AuthorizedRoute route={route} role={role} onRedirect={setRoute}>{safeRoute =>
       <AppShell route={safeRoute} onNavigate={setRoute} role={role} onSignOut={() => void signOut()} blocked={mandatoryUpdate}
-        organizationControl={<OrganizationSelector />} sidebarFooter={<UpdateBanner onMandatoryChange={setMandatoryUpdate} />}>
+        organizationControl={organizationId && <OrganizationSelector />} sidebarFooter={<UpdateBanner onMandatoryChange={setMandatoryUpdate} />}>
         {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
-        <FiscalWorkspace active={safeRoute === 'orders'} userId={userId} organizationId={organizationId} role={role} />
+        {organizationId && <FiscalWorkspace active={safeRoute === 'orders'} userId={userId} organizationId={organizationId} role={role} />}
         <RouteContent route={safeRoute} userId={userId} role={role} onNavigate={setRoute} />
       </AppShell>
     }</AuthorizedRoute>
@@ -96,5 +97,5 @@ export default function App() {
   if (loading) return <AuthPanel><p role="status">Carregando sessão…</p></AuthPanel>;
   if (recoveryMode) return <AuthPanel><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void signOutLocal().catch(() => {})} /></AuthPanel>;
   if (!userId) return <AuthPanel><Login auth={supabase.auth} /></AuthPanel>;
-  return <OrganizationProvider key={userId} userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
+  return <OrganizationProvider userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
 }

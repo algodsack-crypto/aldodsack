@@ -1,0 +1,70 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import App from './App';
+
+const { rpc, memberships, filter, abortSignal } = vi.hoisted(() => ({
+  rpc: vi.fn(async () => ({ data: [], error: null })),
+  memberships: vi.fn(),
+  filter: vi.fn(),
+  abortSignal: vi.fn(),
+}));
+vi.mock('./features/auth/useSession', () => ({ useSession: () => ({ userId: 'user' }) }));
+vi.mock('./features/update/UpdateBanner', () => ({ default: () => null }));
+vi.mock('./lib/supabase', () => ({ supabase: {
+  rpc,
+  from: (table: string) => ({
+    abortSignal,
+    select() { return this; },
+    order() { return this; },
+    eq(column: string, value: string) { filter(column, value); return this; },
+    range: async (from: number) => ({
+      error: null,
+      data: from ? [] : table === 'organizations'
+        ? [{ id: 'other', name: 'Outra loja' }, { id: 'mine', name: 'Minha loja' }]
+        : await memberships(),
+    }),
+  }),
+} }));
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+it('mostra a espera e o erro na NF-e e abre a fila autorizada após nova tentativa na mesma tela', async () => {
+  vi.useFakeTimers();
+  memberships.mockReturnValueOnce(new Promise(() => {}))
+    .mockResolvedValueOnce([{ organization_id: 'mine', business_role: 'operator' }]);
+  render(<App />);
+  fireEvent.click(screen.getByRole('button', { name: 'Emissão de NF-e' }));
+  const main = within(screen.getByRole('main'));
+  expect(main.getByRole('status').textContent).toContain('Carregando organizações');
+  await act(() => vi.advanceTimersByTimeAsync(15_000));
+  expect(main.getByRole('alert').textContent).toMatch(/tempo/i);
+  expect(abortSignal.mock.calls[0][0].aborted).toBe(true);
+  expect(rpc).not.toHaveBeenCalled();
+
+  await act(async () => main.getByRole('button', { name: 'Tentar novamente' }).click());
+  expect(filter).toHaveBeenCalledWith('user_id', 'user');
+  expect(screen.queryByText('Outra loja')).toBeNull();
+  expect(screen.getByLabelText('Organização')).toHaveProperty('value', 'mine');
+  expect(rpc).toHaveBeenCalledWith('fiscal_queue', expect.objectContaining({ org_id: 'mine' }));
+  expect(main.getByText('Nenhuma venda do Mercado Livre.')).toBeTruthy();
+});
+
+it('mantém a fila bloqueada se o vínculo continuar indisponível ou o papel for inválido', async () => {
+  vi.useFakeTimers();
+  memberships.mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce([{ organization_id: 'other', business_role: 'unknown' }]);
+  render(<App />);
+  await act(async () => screen.getByRole('button', { name: 'Emissão de NF-e' }).click());
+  const main = within(screen.getByRole('main'));
+  expect(main.getByRole('alert').textContent).toContain('Não foi possível carregar');
+  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  expect(main.getByRole('alert').textContent).toContain('Não foi possível carregar');
+  await act(() => vi.advanceTimersByTimeAsync(30_000));
+  expect(main.getByRole('status').textContent).toBe('Nenhuma organização disponível.');
+  expect(screen.queryByLabelText('Organização')).toBeNull();
+  expect(rpc).not.toHaveBeenCalled();
+});

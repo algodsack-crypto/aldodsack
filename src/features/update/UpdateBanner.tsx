@@ -5,14 +5,32 @@ import { relaunch } from '@tauri-apps/plugin-process';
 import { getVersion } from '@tauri-apps/api/app';
 import { supabase } from '../../lib/supabase';
 
-type State = 'idle' | 'available' | 'downloading' | 'ready' | 'mandatory' | 'error';
+type State = 'idle' | 'available' | 'checking' | 'downloading' | 'ready' | 'mandatory' | 'error';
 type Channel = 'stable' | 'beta';
 type Metadata = { channel: Channel; minimumVersion: string; mandatory: boolean; target: string; arch: string };
 type CachedPolicy = { version: string; minimumVersion: string; currentVersion: string };
 const CHECK_INTERVAL_MS = 60_000;
+const CHECK_TIMEOUT_MS = 15_000;
 
 function release(update: Update | null) {
   void update?.close?.().catch(() => {});
+}
+
+function errorReason(error: unknown) {
+  // Tauri errors can contain the signed URL or the signature itself.
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message.replace(/https?:\/\/\S+/gi, '');
+}
+
+function downloadError(error: unknown, downloading: boolean) {
+  const reason = errorReason(error);
+  if (/timed? out|timeout/i.test(reason)) return `O tempo limite ${downloading ? 'do download' : 'da verificação'} foi atingido. Verifique sua conexão e tente novamente.`;
+  if (!downloading) return 'Não foi possível renovar o link de download. Verifique sua conexão e tente novamente.';
+  if (/signature|minisign|base64|public key/i.test(reason)) return 'A verificação da assinatura do pacote falhou. Nada foi instalado. Contate o suporte.';
+  if (/\b(400|401|403|410)\b|expired|forbidden|unauthorized/i.test(reason)) return 'O link de download pode ter expirado ou o acesso foi recusado. Tente novamente para obter um novo link.';
+  if (/\b(404|5\d\d)\b|not found/i.test(reason)) return 'O pacote está indisponível. Tente novamente mais tarde.';
+  if (/network|offline|connect|dns|sending request|fetch failed|failed to fetch/i.test(reason)) return 'Falha de conexão durante o download. Verifique sua internet e tente novamente.';
+  return 'Não foi possível baixar a atualização. Nada foi instalado. Tente novamente ou contate o suporte.';
 }
 
 const REMIND_LATER_MS = 24 * 60 * 60 * 1000;
@@ -49,10 +67,10 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
   const [notes, setNotes] = useState('');
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState('');
-  const updateRef = useRef<Update | null>(null);
+  const offerRef = useRef<{ version: string; arch: string } | null>(null);
   const mandatoryRef = useRef(false);
-  const transferRef = useRef<Update | null>(null);
-  const refreshRef = useRef<() => void>(() => {});
+  const readyRef = useRef<Update | null>(null);
+  const refreshRef = useRef<(requestedVersion?: string) => void>(() => {});
   const modalRef = useRef<HTMLElement | null>(null);
   const deferTimerRef = useRef<number | null>(null);
 
@@ -77,7 +95,7 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
         if (!policy || policy.version !== updateVersion || typeof policy.remindAfter !== 'number' || Date.now() < policy.remindAfter) return;
         localStorage.removeItem('deferred-update');
       } catch { localStorage.removeItem('deferred-update'); }
-      if (updateRef.current?.version === updateVersion && !mandatoryRef.current) transition('available', false);
+      if (offerRef.current?.version === updateVersion && !mandatoryRef.current) transition('available', false);
     }, remaining);
   }
 
@@ -94,7 +112,7 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
     if (!(window as Window & { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) return;
     let active = true;
     clearDeferredTimer();
-    updateRef.current = null;
+    offerRef.current = null;
     mandatoryRef.current = false;
     setState('idle');
     setVersion('');
@@ -102,29 +120,56 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
     setMessage('');
     setProgress(0);
     onMandatoryChange?.(false);
-    let checking = false;
+    let checking: { requestedVersion?: string } | null = null;
+    let checkTimer: number | undefined;
     let pendingSignal = false;
     let installedVersion = '';
     let lastSignal = -Infinity;
-    const blocked = () => !active || !!transferRef.current;
-    async function refresh() {
-      if (blocked() || checking) return;
-      checking = true;
+    const blocked = () => !active || !!readyRef.current;
+    function refresh() { void verify(); }
+    async function query(stale: () => boolean) {
+      if (!installedVersion) installedVersion = await getVersion().catch(() => '');
+      if (stale()) return null;
+      const session = supabase ? await supabase.auth.getSession() : null;
+      if (stale()) return null;
+      const token = session?.data.session?.access_token;
+      const result = await check({ target: `windows-${channel}`, headers: token ? { Authorization: `Bearer ${token}` } : {}, timeout: CHECK_TIMEOUT_MS });
+      if (!stale()) return result;
+      release(result);
+      return null;
+    }
+    async function verify(requestedVersion?: string) {
+      // A click supersedes an older background check, never an active transfer.
+      if (blocked() || checking?.requestedVersion || (checking && !requestedVersion)) return;
+      const request = { requestedVersion };
+      checking = request;
+      const stale = () => blocked() || checking !== request;
+      if (requestedVersion) {
+        pendingSignal = false;
+        setMessage('Verificando a atualização…');
+        setProgress(0);
+        setState('checking');
+      }
+      let update: Update | null = null;
+      let downloading = false;
       try {
-        if (!installedVersion) installedVersion = await getVersion().catch(() => '');
-        if (blocked()) return;
-        const session = supabase ? await supabase.auth.getSession() : null;
-        const token = session?.data.session?.access_token;
-        const update = await check({ target: `windows-${channel}`, headers: token ? { Authorization: `Bearer ${token}` } : {}, timeout: 15_000 });
-        if (blocked()) {
-          if (update !== updateRef.current) release(update);
-          return;
-        }
-        const previous = updateRef.current;
+        // The native timeout does not cover session retrieval or a stalled IPC call.
+        window.clearTimeout(checkTimer);
+        const deadline = new Promise<never>((_, reject) => {
+          checkTimer = window.setTimeout(() => reject(new Error('timeout')), CHECK_TIMEOUT_MS);
+        });
+        update = await Promise.race([query(stale), deadline]);
+        if (stale()) return;
+        window.clearTimeout(checkTimer);
+        const previous = offerRef.current;
         if (!update) {
+          if (requestedVersion || mandatoryRef.current) {
+            setMessage('A atualização está indisponível. Tente novamente mais tarde.');
+            transition('error');
+            return;
+          }
           clearDeferredTimer();
-          release(previous);
-          updateRef.current = null;
+          offerRef.current = null;
           setMessage('');
           setVersion('');
           setNotes('');
@@ -132,23 +177,33 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
           return;
         }
         const policy = metadata(update, channel);
-        if (!policy) {
-          release(update);
-          if (previous || mandatoryRef.current) return;
+        if (!policy || (previous && previous.arch !== policy.arch)) {
+          if (!requestedVersion && (previous || mandatoryRef.current)) return;
           setMessage('A atualização recebida é incompatível com este computador e não será instalada.');
-          transition('error', false);
+          transition('error');
           return;
         }
         const mandatory = policy.mandatory || compare(update.currentVersion, policy.minimumVersion) < 0;
         // Refresh short-lived signed links without interrupting a download or a ready installer.
-        if (previous !== update) release(previous);
-        updateRef.current = update;
+        offerRef.current = { version: update.version, arch: policy.arch };
         clearDeferredTimer();
         setMessage('');
         setVersion(update.version);
         setNotes(update.body ?? '');
         if (mandatory) {
           localStorage.setItem('verified-mandatory-update', JSON.stringify({ version: update.version, minimumVersion: policy.minimumVersion, currentVersion: update.currentVersion } satisfies CachedPolicy));
+        }
+        if (requestedVersion && requestedVersion === update.version) {
+          downloading = true;
+          transition('downloading', mandatory);
+          await download(update, stale);
+          if (stale()) return;
+          // Tauri emits Finished before verifying the signature.
+          readyRef.current = update;
+          transition('ready');
+          return;
+        }
+        if (mandatory) {
           transition('mandatory', true);
           return;
         }
@@ -165,8 +220,14 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
           } catch { localStorage.removeItem('deferred-update'); }
         }
         transition('available', false);
-      } catch {
-        if (blocked() || updateRef.current) return;
+      } catch (error) {
+        if (stale()) return;
+        if (requestedVersion) {
+          setMessage(downloadError(error, downloading));
+          transition('error');
+          return;
+        }
+        if (offerRef.current) return;
         const cached = cachedMandatoryPolicy();
         const currentVersion = semver.test(installedVersion) ? installedVersion : cached?.currentVersion ?? '';
         if (cached && semver.test(currentVersion) && compare(currentVersion, cached.minimumVersion) < 0) {
@@ -179,25 +240,29 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
           transition('error', false);
         }
       } finally {
-        checking = false;
-        if (pendingSignal) {
-          pendingSignal = false;
-          void refresh();
+        if (update !== readyRef.current) release(update);
+        if (checking === request) {
+          window.clearTimeout(checkTimer);
+          checking = null;
+          if (pendingSignal) {
+            pendingSignal = false;
+            refresh();
+          }
         }
       }
     }
     function published() {
       // Anyone can send a public broadcast. Ignore its contents and rate-limit feed checks.
-      if (blocked() || performance.now() - lastSignal < 5_000) return;
+      if (blocked() || checking?.requestedVersion || performance.now() - lastSignal < 5_000) return;
       lastSignal = performance.now();
       if (checking) pendingSignal = true;
-      else void refresh();
+      else refresh();
     }
     function visible() {
-      if (document.visibilityState === 'visible') void refresh();
+      if (document.visibilityState === 'visible') refresh();
     }
-    refreshRef.current = refresh;
-    void refresh();
+    refreshRef.current = verify;
+    refresh();
     const interval = window.setInterval(refresh, CHECK_INTERVAL_MS);
     window.addEventListener('focus', refresh);
     window.addEventListener('online', refresh);
@@ -210,15 +275,16 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
     } catch { /* Keep polling when WebSockets are unavailable. */ }
     return () => {
       active = false;
+      window.clearTimeout(checkTimer);
       clearDeferredTimer();
       window.clearInterval(interval);
       window.removeEventListener('focus', refresh);
       window.removeEventListener('online', refresh);
       document.removeEventListener('visibilitychange', visible);
       if (subscription) void supabase?.removeChannel(subscription).catch(() => {});
-      release(updateRef.current);
-      updateRef.current = null;
-      transferRef.current = null;
+      release(readyRef.current);
+      offerRef.current = null;
+      readyRef.current = null;
     };
   }, [channel]);
 
@@ -228,52 +294,30 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
     (modal?.querySelector<HTMLElement>('button:not([disabled])') ?? modal)?.focus();
   }, [state]);
 
-  async function download() {
-    const update = updateRef.current;
-    if (!update) {
-      setMessage('Conecte-se à internet e reinicie a verificação para baixar a atualização.');
-      transition(mandatoryRef.current ? 'mandatory' : 'error', mandatoryRef.current);
-      return;
-    }
-    if (transferRef.current) return;
-    transferRef.current = update;
-    setMessage('');
-    setProgress(0);
+  function download(update: Update, stale: () => boolean) {
     let downloaded = 0, total = 0;
-    try {
-      transition('downloading', mandatoryRef.current);
-      await update.download((event: DownloadEvent) => {
-        if (transferRef.current !== update) return;
-        if (event.event === 'Started') total = event.data.contentLength ?? 0;
-        if (event.event === 'Progress') downloaded += event.data.chunkLength;
-        if (event.event === 'Finished') setProgress(100);
-        else if (total) setProgress(Math.min(99, Math.round((downloaded / total) * 100)));
-      });
-      if (transferRef.current !== update) {
-        release(update);
-        return;
-      }
-      transition('ready', mandatoryRef.current);
-    } catch {
-      if (transferRef.current !== update) return;
-      transferRef.current = null;
-      setMessage('O download ou a assinatura do pacote falhou. Nada foi instalado. Tente novamente ou contate o suporte.');
-      transition(mandatoryRef.current ? 'mandatory' : 'error', mandatoryRef.current);
-    }
+    return update.download((event: DownloadEvent) => {
+      if (stale()) return;
+      if (event.event === 'Started') total = event.data.contentLength ?? 0;
+      if (event.event === 'Progress') downloaded += event.data.chunkLength;
+      if (event.event === 'Finished') setProgress(100);
+      else if (total) setProgress(Math.min(99, Math.round((downloaded / total) * 100)));
+    });
   }
 
   async function installAndRestart() {
-    const update = transferRef.current;
+    const update = readyRef.current;
     if (!update) return;
     try {
       await update.install();
       localStorage.removeItem('verified-mandatory-update');
       await relaunch();
     } catch {
-      if (transferRef.current !== update) return;
-      transferRef.current = null;
+      if (readyRef.current !== update) return;
+      readyRef.current = null;
+      release(update);
       setMessage('Não foi possível instalar. O aplicativo atual permanece intacto. Reinicie e tente novamente; se persistir, use o instalador assinado mais recente.');
-      transition(mandatoryRef.current ? 'mandatory' : 'error', mandatoryRef.current);
+      transition('error');
     }
   }
 
@@ -293,10 +337,12 @@ export default function UpdateBanner({ onMandatoryChange }: { onMandatoryChange?
     {state === 'downloading' && <><progress max="100" value={progress} aria-label="Progresso do download" /><span>{progress}%</span></>}
     {state === 'ready' && <p>Atualização pronta para instalar. O aplicativo será reiniciado sem precisar desinstalar.</p>}
     <div className="update-actions">
-      {(state === 'available' || state === 'mandatory' || state === 'error') && updateRef.current && <button type="button" onClick={() => void download()}>Baixar atualização</button>}
+      {(state === 'available' || state === 'mandatory' || state === 'error') &&
+        <button type="button" onClick={() => refreshRef.current(offerRef.current ? version : undefined)}>
+          {state === 'error' || !offerRef.current ? 'Tentar novamente' : 'Baixar atualização'}
+        </button>}
       {state === 'ready' && <button type="button" onClick={() => void installAndRestart()}>Instalar e reiniciar</button>}
       {!mandatory && state === 'available' && <button type="button" className="secondary" onClick={defer}>Lembrar mais tarde</button>}
-      {(state === 'error' || (state === 'mandatory' && !updateRef.current)) && <button type="button" onClick={() => refreshRef.current()}>Tentar novamente</button>}
     </div>
   </>;
   return mandatory ? createPortal(<div className="update-blocker"><section ref={modalRef} tabIndex={-1} className="update-modal" role="dialog" aria-modal="true" aria-label="Atualização obrigatória" onKeyDown={event => {
