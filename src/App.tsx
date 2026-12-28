@@ -3,6 +3,7 @@ import AppShell, { AuthorizedRoute, type AppRoute } from './components/AppShell'
 import BrandLogo from './components/BrandLogo';
 import { ToastProvider } from './components/ToastProvider';
 import AiPage from './features/ai/AiPage';
+import AutomationsPage from './features/automations/AutomationsPage';
 import CatalogPage from './features/catalog/CatalogPage';
 import DashboardPage from './features/dashboard/DashboardPage';
 import Login from './features/auth/Login';
@@ -38,6 +39,7 @@ function RouteContent({ route, userId, role, onNavigate }: {
   if (route === 'reports') return <ReportsPage key={userId} />;
   if (route === 'catalog') return <CatalogPage key={userId} />;
   if (route === 'orders') return null;
+  if (route === 'automations') return <AutomationsPage key={userId} />;
   if (route === 'inventory') return <InventoryPage key={userId} userId={userId} />;
   if (route === 'mappings') return <MappingPage key={userId} />;
   if (route === 'listings') return <ListingsPage key={userId} />;
