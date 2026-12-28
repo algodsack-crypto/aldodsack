@@ -353,3 +353,13 @@ test('envio já postado é encerrado mesmo se o prazo em cache for de hoje',asyn
   strictEqual(result.shipmentSubstatus,'in_hub');
   strictEqual(paths.includes('/shipments/55/sla'),false);
 });
+
+test('nenhum usuário pode forçar um ciclo automático informando pedidos ou organização',async()=>{
+  const {status,paths}=await invoke('automatic',{extra:{cycle:id}});
+  strictEqual(status,403);
+  deepStrictEqual(paths,[]);
+  globalThis.fakeDatabase=Object.assign(async()=>[],{end:async()=>{}});
+  const denied=await handler(new Request('https://local.invalid',{method:'POST',body:JSON.stringify({action:'automatic',cycle:id})}));
+  strictEqual(denied.status,403);
+  deepStrictEqual(paths,[]);
+});

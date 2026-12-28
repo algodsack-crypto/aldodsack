@@ -1,3 +1,5 @@
+import { issue, safeInvoice, type Invoice } from './issuance.ts';
+import { runAutomatic } from './automatic.ts';
 import { dispatchLines, pickingDetails, labelPage, type DispatchFields } from './dispatch.ts';
 import { database, encryption, required } from '../_shared/integrations/ml-server.ts';
 import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
@@ -17,13 +19,8 @@ type Order = { id:string; external_order_id:string; marketplace_account_id:strin
 const locallyCancelled=(order:Order)=>order.status==='cancelled'||order.snapshot_status==='cancelled';
 const cachedCancellation=(row:AgendaCache|null)=>row?.remote_order_status==='cancelled'||row?.shipment_status==='cancelled';
 type RemoteOrder = DispatchFields & { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
-type Invoice = { id?:number|string; site_id?:string; status?:string; invoice_number?:number; invoice_series?:string;
-  attributes?:{invoice_key?:string;danfe_location?:string;xml_location?:string}; errors?:Array<{code?:string;description?:string}> };
 const validUuid = (value:unknown):value is string => typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const validId = (value:unknown):value is string => typeof value==='string'&&/^[1-9]\d*$/.test(value)&&Number.isSafeInteger(Number(value));
-const safeInvoice = (value:Invoice)=>({status:value.status??'unknown',id:String(value.id??''),number:value.invoice_number??null,
-  series:value.invoice_series??null,key:value.attributes?.invoice_key??null,
-  error:value.errors?.map(item=>item.description??item.code??'Erro fiscal').join('; ')||null});
 class InvoiceLookupError extends Error {
   readonly status:number;
   constructor(status:number){super('invoice_lookup_failed');this.status=status}
@@ -45,8 +42,16 @@ Deno.serve(async request=>{
   const db=database();
   try{
     const body=await request.json() as Record<string,unknown>;
-    const org=body.org,action=body.action,ids=Array.isArray(body.orderIds)?body.orderIds:[];
-    const scan=action==='discover';
+    const action=body.action,ids=Array.isArray(body.orderIds)?body.orderIds:[],scan=action==='discover';
+    if(body.action==='automatic'){
+      if(!validUuid(body.cycle)||Object.keys(body).length!==2)return json({},403);
+      const [run]=await db`update ml_private.invoice_automation set started_at=now()
+        where cycle=${body.cycle} and enabled and started_at is null and queued_at>now()-interval '2 minutes'
+        returning org,account`;
+      if(!run)return json({},403);
+      return await processAccount(run.org,run.account,[],body.cycle);
+    }
+    const org=body.org;
     if(!validUuid(org)||typeof action!=='string'||!['accounts','discover','agenda','status','emit','document','label','dispatch','dispatch_items'].includes(action))
       return json({error:'invalid_request'},400);
     if(scan&&(!validUuid(body.account)||typeof body.part!=='number'||!Number.isInteger(body.part)||body.part<0||body.part>=30||
@@ -93,7 +98,10 @@ Deno.serve(async request=>{
     if(new Set(orders.map(o=>o.external_order_id)).size!==orders.length)return json({error:'invalid_request'},400);
     if((action==='emit'||action==='label'||action==='dispatch')&&orders.some(o=>locallyCancelled(o)||cachedCancellation(o.agenda)))
       return json({error:'order_cancelled'},409);
-    const account=accountIds[0],configuration=await loadProviderConfiguration(db,org,'ML');
+    return await processAccount(org,accountIds[0],orders);
+
+    async function processAccount(org:string,account:string,orders:Order[],cycle?:string){
+    const configuration=await loadProviderConfiguration(db,org,'ML');
     if(!configuration?.clientId||!configuration.clientSecret)return json({error:'integration_unavailable'},503);
     let [stored]=await db`select m.* from ml_private.accounts m join marketplace_accounts a
       on(a.organization_id,a.channel,a.id)=(m.org,'ML',m.account)
@@ -109,7 +117,7 @@ Deno.serve(async request=>{
     const token=(await vault.open(stored.cipher,org+'/'+account)).access_token as string;
     const seller=String(stored.seller),base='https://api.mercadolibre.com';
     async function api(path:string,method='GET',payload?:unknown){
-      const response=await fetch(base+path,{method,redirect:'error',headers:{Authorization:'Bearer '+token,
+      const response=await fetch(base+path,{method,redirect:'error',...(cycle?{signal:AbortSignal.timeout(10000)}:{}),headers:{Authorization:'Bearer '+token,
         ...(path.startsWith('/shipments/')?{'X-Format-New':'true'}:{}),
         ...(payload===undefined?{}:{'Content-Type':'application/json'})},...(payload===undefined?{}:{body:JSON.stringify(payload)})});
       return response;
@@ -131,7 +139,12 @@ Deno.serve(async request=>{
       if(response.status===404)return null;
       if(!response.ok)throw new InvoiceLookupError(response.status);
       const value=await response.json() as Invoice|Invoice[];
-      return Array.isArray(value)?value[0]??null:value;
+      if(Array.isArray(value)){
+        if(value.length>1&&cycle)throw Error('multiple_invoices');
+        return value[0]??null;
+      }
+      if(!value||typeof value!=='object')throw Error('invalid_invoice');
+      return value;
     }
     async function orderFor(id:string){
       const response=await api('/orders/'+id);
@@ -148,6 +161,20 @@ Deno.serve(async request=>{
       const schedule=shipmentSchedule(payload,id,seller);
       const limit=payload.lead_time?.estimated_handling_limit?.date;
       return {...schedule,handlingLimit:typeof limit==='string'&&Number.isFinite(Date.parse(limit))?new Date(limit).toISOString():null};
+    }
+    const post=(orders:number[])=>api('/users/'+seller+'/invoices/orders','POST',{orders});
+    if(cycle){
+      const summary=await runAutomatic({db,org,account},cycle,{orderFor,shipmentFor,invoiceFor,post,
+        packFor:async id=>{
+          const response=await api('/packs/'+id);
+          if(!response.ok)throw Error('pack_lookup_failed');
+          const value=await response.json();
+          if(String(value.id)!==id||!Array.isArray(value.orders))throw Error('pack_mismatch');
+          return value.orders.map((row:{id:number})=>String(row.id)) as string[];
+        }});
+      await db`update ml_private.invoice_automation set finished_at=now(),summary=${db.json(summary)}
+        where org=${org} and account=${account} and cycle=${cycle}`;
+      return json(summary);
     }
     if(action==='agenda'){
       const force=body.force===true;
@@ -247,12 +274,23 @@ Deno.serve(async request=>{
         'Content-Disposition':`attachment; filename="NF-${order.external_order_id}.${kind==='xml'?'xml':'pdf'}"`,
         'Cache-Control':'no-store'}});
     }
-    if(action==='status')return json({results:await mapInBatches(orders,5,async order=>{
+    if(action==='status'){
+      const attempts=await db`select order_ids,status,error_code from ml_private.invoice_attempts
+        where org=${org} and account=${account} and order_ids ?| ${orders.map(o=>o.external_order_id)}::text[]`;
+      const messages=new Map<string,string>();
+      for(const attempt of attempts)for(const id of attempt.order_ids??[]){
+        messages.set(id,attempt.status==='review'?'Emissão em conferência no Mercado Livre':
+          attempt.status!=='rejected'?'Emissão solicitada. Aguardando o Mercado Livre.':
+          ['temporary','429'].includes(attempt.error_code)?'Falha temporária. Aguardando nova tentativa.':'Emissão recusada. Confira os dados fiscais.');
+      }
+      return json({results:await mapInBatches(orders,5,async order=>{
       try{const invoice=await invoiceFor(order.external_order_id);
-        return {orders:[order.external_order_id],invoice:invoice?safeInvoice(invoice):null};
+        return {orders:[order.external_order_id],invoice:invoice?safeInvoice(invoice):null,
+          error:invoice?undefined:messages.get(order.external_order_id)};
       }catch(error){return {orders:[order.external_order_id],error:error instanceof InvoiceLookupError&&error.status===403
         ?'Acesso à NF-e negado pelo Mercado Livre (HTTP 403).':'Não foi possível consultar a NF-e.'}}
-    })});
+      })});
+    }
     if(action==='dispatch_items'){
       // Only header-only sales need this fallback. Resolve mappings just like the local queue.
       const rows=await mapInBatches(orders,5,async order=>{
@@ -289,7 +327,7 @@ Deno.serve(async request=>{
       });
       const results=await mapInBatches(shipments,4,async shipment=>{
         const state=await shipmentFor(shipment);
-        if(state.logisticType==='fulfillment'||state.shipmentStatus!=='ready_to_ship'||
+        if(!state||state.logisticType==='fulfillment'||state.shipmentStatus!=='ready_to_ship'||
           !['ready_to_print','printed'].includes(state.shipmentSubstatus??''))throw Error('dispatch_changed');
         const rows=remote.filter(line=>line.shipment===shipment);
         for(const pack of new Set(rows.map(row=>row.value.pack_id))){
@@ -351,36 +389,11 @@ Deno.serve(async request=>{
       if(invoiceState==='divergent')return {orders:group.ids,error:'Notas divergentes no carrinho. Confira as notas no Mercado Livre.'};
       if(invoiceState==='complete')return {orders:group.ids,invoice:safeInvoice(existing[0]!),source:'existing'};
       if(!group.complete)return {orders:group.ids,error:'Selecione todos os pedidos do mesmo carrinho para emitir uma única NF-e.'};
-      const [reserved]=await db`insert into ml_private.invoice_attempts(org,account,group_key,order_ids,status)
-        values(${org},${account},${group.key},${db.json(group.ids)},'started')
-        on conflict(org,account,group_key) do update set status='started',updated_at=now(),error_code=null
-          where ml_private.invoice_attempts.status='rejected' returning status`;
-      if(!reserved)return {orders:group.ids,error:'Emissão anterior em análise. Confira a nota no Mercado Livre.'};
-      try{
-        const response=await api(`/users/${seller}/invoices/orders`,'POST',{orders:group.ids.map(Number)});
-        if(!response.ok){
-          const code=String(response.status);
-          await db`update ml_private.invoice_attempts set status=${response.status>=400&&response.status<500?'rejected':'review'},
-            error_code=${code},updated_at=now() where org=${org} and account=${account} and group_key=${group.key}`;
-          return {orders:group.ids,error:response.status===403
-            ?'Mercado Livre negou acesso à emissão fiscal (HTTP 403). Confira a autorização da aplicação.'
-            :response.status===401?'Autorização expirada no Mercado Livre. Reconecte a conta.'
-            :response.status>=400&&response.status<500
-            ?`Mercado Livre recusou a emissão (HTTP ${code}). Confira os dados fiscais.`
-            :'Resposta incerta. Confira a nota no Mercado Livre antes de tentar novamente.'};
-        }
-        const invoice=await response.json() as Invoice;
-        await db`update ml_private.invoice_attempts set status='confirmed',invoice_id=${String(invoice.id??'')},updated_at=now()
-          where org=${org} and account=${account} and group_key=${group.key}`;
-        return {orders:group.ids,invoice:safeInvoice(invoice),source:'created'};
-      }catch{
-        await db`update ml_private.invoice_attempts set status='review',updated_at=now()
-          where org=${org} and account=${account} and group_key=${group.key}`;
-        return {orders:group.ids,error:'Resposta incerta. Confira a nota no Mercado Livre antes de tentar novamente.'};
-      }
+      return issue({db,org,account},group,post);
     }
     const results=await mapInBatches(groups,3,processGroup);
     return json({results});
+    }
   }catch(error){
     if(error instanceof InvoiceLookupError)return json({error:error.status===403?'invoice_access_denied':
       error.status===401?'reconnect_required':'invoice_lookup_failed',provider_status:error.status},
