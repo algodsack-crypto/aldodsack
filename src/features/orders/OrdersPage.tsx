@@ -8,6 +8,7 @@ import OrderDetails from './OrderDetails';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
 
+import DispatchPreview from './DispatchPreview';
 import { useDispatchPrint } from './useDispatchPrint';
 import { discoverOrders, readFiscalQueue } from './fiscalSync';
 import { dispatchWindow, pendingDay, dispatchGroups, dispatchSummary, searchSales, isCancelled, saleKey, addDay, agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, labelStateNames, localDay, zone,
@@ -210,7 +211,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   const chosenDay=buckets.includes(day)?day:today;
   const {byDay,totals,failedDeadlines}=useMemo(()=>dispatchGroups(orders,agenda,today),[orders,agenda,today]);
   const globalSearch=/^#?\d{8,}$/.test(query.trim());
-  const printing=useDispatchPrint(organizationId,chosenDay,byDay.get(chosenDay)??[],agenda,query,labelFilter,selected,orders);
+  const printing=useDispatchPrint(organizationId,chosenDay,byDay.get(chosenDay)??[],agenda,query,labelFilter,selected,orders,active&&!queueError);
   const dayOrders=searchSales(byDay.get(globalSearch?'all':chosenDay)??[],agenda,query,labelFilter)
     .sort((left,right)=>!globalSearch&&printing.loaded?
       (printing.index.get(left.id)?.number??0)-(printing.index.get(right.id)?.number??0):
@@ -331,6 +332,8 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         <label><input type="checkbox" disabled={printing.busy} checked={printing.reverse}
           onChange={event=>printing.setReverse(event.target.checked)}/> Inverter páginas da Brother</label>}
     </div>}
+    {active&&printing.preview&&<DispatchPreview preview={printing.preview}
+      onCancel={printing.cancelPreview} onConfirm={()=>void printing.confirmPrint()}/>}
     {printing.message&&<p role="status">{printing.message}</p>}
     {invoiceMessage&&<p role="status">{invoiceMessage}</p>}
     {queueError&&<p role="alert">{orders.length?'Falha ao atualizar a fila fiscal. Exibindo os últimos pedidos carregados.':'Não foi possível carregar a fila fiscal.'}</p>}

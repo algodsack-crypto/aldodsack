@@ -8,6 +8,11 @@ type PrintResult={shipment:string;pdf?:string;orders:{
   id:string;buyer?:string;pack:string|null;items?:PickingBlock['items'];
 }[]};
 
+export async function labelPreview(page:string){
+  if(!isTauri())throw Error('Abra o aplicativo no Windows para visualizar a etiqueta.');
+  return invoke<string>('dispatch_label_preview',{page});
+}
+
 export async function printer(kind:PrintKind,pages:string[]){
   if(!isTauri())throw Error('Abra o aplicativo no Windows para imprimir.');
   await invoke('dispatch_print',{kind,pages});

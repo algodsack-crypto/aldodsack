@@ -1,0 +1,96 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { afterEach, expect, it, vi } from 'vitest';
+import DispatchPreview, { type DispatchPreviewData } from './DispatchPreview';
+
+afterEach(cleanup);
+
+const preview: DispatchPreviewData = {
+  kind: 'label', printer: 'Zebra ZD220', day: '2026-12-28', count: 12,
+  reprint: false, progress: 'Conferindo envios no Mercado Livre',
+};
+const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
+const confirmButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /Confirmar/ });
+
+it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => {
+  const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
+  const { rerender } = render(<DispatchPreview preview={preview} {...actions} />);
+  expect(screen.getByRole('dialog', { name: /etiquetas/i }).getAttribute('aria-modal')).toBe('true');
+  expect(screen.getByRole('status').textContent).toContain(preview.progress);
+  expect(screen.getByText('Zebra ZD220')).toBeTruthy();
+  expect(screen.getByText(/Mercado Livre pode marcar a primeira etiqueta como impressa/)).toBeTruthy();
+  expect(screen.getByText('28/12/2026')).toBeTruthy();
+  expect(screen.getByText('12 envios')).toBeTruthy();
+  expect(screen.queryByRole('img')).toBeNull();
+  expect(confirmButton().disabled).toBe(true);
+
+  rerender(<DispatchPreview preview={{ ...preview, image, from: 0, total: 12 }} {...actions} />);
+  const page = screen.getByRole('img', { name: /etiqueta/i });
+  expect(page.getAttribute('src')).toBe('data:image/png;base64,' + image);
+  expect(screen.getByText('Página 1 de 12')).toBeTruthy();
+  fireEvent.click(confirmButton());
+  expect(actions.onConfirm).not.toHaveBeenCalled();
+  fireEvent.load(page);
+  expect(confirmButton().disabled).toBe(false);
+
+  rerender(<DispatchPreview preview={{ ...preview, image: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==' }} {...actions} />);
+  expect(confirmButton().disabled).toBe(true);
+  fireEvent.load(screen.getByRole('img'));
+  fireEvent.click(confirmButton());
+  expect(actions.onConfirm).toHaveBeenCalledTimes(1);
+  expect(actions.onCancel).not.toHaveBeenCalled();
+});
+
+it('destaca a reimpressão, mostra a primeira página restante e permite ampliar e ajustar a folha', async () => {
+  const user = userEvent.setup();
+  render(<DispatchPreview preview={{ ...preview, kind: 'sheet', printer: 'Brother DCP-T530DW',
+    reprint: true, image, from: 2, total: 5 }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  expect(screen.getByRole('alert').textContent).toMatch(/reimpressão.*fila do Windows/i);
+  expect(screen.getByText('Brother DCP-T530DW')).toBeTruthy();
+  expect(screen.queryByText(/Mercado Livre pode marcar/)).toBeNull();
+  expect(screen.getByText('Página 3 de 5')).toBeTruthy();
+  expect(screen.getByText('3 páginas')).toBeTruthy();
+  const page = screen.getByRole('img', { name: /folha A4/i });
+  fireEvent.load(page);
+  await user.click(screen.getByRole('button', { name: /Ampliar/ }));
+  expect(page.classList.contains('is-zoomed')).toBe(true);
+  await user.click(screen.getByRole('button', { name: /Ajustar/ }));
+  expect(page.classList.contains('is-zoomed')).toBe(false);
+  expect(confirmButton().textContent).toMatch(/reimpressão/i);
+});
+
+it('bloqueia a impressão se a imagem falhar ou houver erro de preparação', () => {
+  const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
+  const { rerender } = render(<DispatchPreview preview={{ ...preview, image }} {...actions} />);
+  fireEvent.error(screen.getByRole('img'));
+  expect(screen.getByRole('alert').textContent).toMatch(/imagem/i);
+  expect(confirmButton().disabled).toBe(true);
+
+  const error = 'Falha ao conferir o lote.';
+  rerender(<DispatchPreview preview={{ ...preview, error }} {...actions} />);
+  expect(screen.getByRole('alert').textContent).toBe(error);
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(confirmButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+  expect(actions.onCancel).toHaveBeenCalledTimes(1);
+  expect(actions.onConfirm).not.toHaveBeenCalled();
+});
+
+it('mantém o foco no diálogo, cancela com Escape durante a preparação e devolve o foco', async () => {
+  const user = userEvent.setup();
+  const onCancel = vi.fn();
+  render(<button>Imprimir etiquetas</button>);
+  const trigger = screen.getByRole('button');
+  trigger.focus();
+  const { unmount } = render(<DispatchPreview preview={preview} onCancel={onCancel} onConfirm={vi.fn()} />);
+  const close = screen.getByRole('button', { name: /Fechar/ });
+  expect(document.activeElement).toBe(close);
+  await user.tab({ shift: true });
+  expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancelar' }));
+  await user.tab();
+  expect(document.activeElement).toBe(close);
+  await user.keyboard('{Escape}');
+  expect(onCancel).toHaveBeenCalledTimes(1);
+  unmount();
+  expect(document.activeElement).toBe(trigger);
+});

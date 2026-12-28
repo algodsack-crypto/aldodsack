@@ -4,6 +4,13 @@ const MAX_PAGES: usize = 20;
 const PAGE_BASE64_LIMIT: usize = 8 * 1024 * 1024;
 const BATCH_BASE64_LIMIT: usize = 48 * 1024 * 1024;
 
+#[derive(serde::Serialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+enum Request<'a> {
+    Print { kind: &'a str, pages: &'a [String] },
+    Preview { page: &'a str },
+}
+
 fn valid_png(bytes: &[u8]) -> bool {
     if !bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") || bytes.len() < 24 {
         return false;
@@ -12,6 +19,15 @@ fn valid_png(bytes: &[u8]) -> bool {
     let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
     let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
     (1..=8192).contains(&width) && (1..=8192).contains(&height) && width * height <= 5_000_000
+}
+
+fn decode_page(page: &str, number: usize) -> Result<Vec<u8>, String> {
+    if page.len() > PAGE_BASE64_LIMIT {
+        return Err(format!("A página {number} excede 8 MiB em base64."));
+    }
+    STANDARD
+        .decode(page)
+        .map_err(|_| format!("Base64 inválido na página {number}."))
 }
 
 fn validate(kind: &str, pages: &[String]) -> Result<(), String> {
@@ -26,12 +42,7 @@ fn validate(kind: &str, pages: &[String]) -> Result<(), String> {
     }
     for (index, page) in pages.iter().enumerate() {
         let number = index + 1;
-        if page.len() > PAGE_BASE64_LIMIT {
-            return Err(format!("A página {number} excede 8 MiB em base64."));
-        }
-        let bytes = STANDARD
-            .decode(page)
-            .map_err(|_| format!("Base64 inválido na página {number}."))?;
+        let bytes = decode_page(page, number)?;
         if !bytes.starts_with(b"%PDF-") && !valid_png(&bytes) {
             return Err(format!(
                 "Página {number} inválida. Use PDF de uma página ou PNG de até 5 megapixels e 8192 pixels por lado."
@@ -43,25 +54,53 @@ fn validate(kind: &str, pages: &[String]) -> Result<(), String> {
 
 pub fn send(kind: &str, pages: &[String]) -> Result<(), String> {
     validate(kind, pages)?;
-    #[cfg(windows)]
-    return run_windows(kind, pages);
-    #[cfg(not(windows))]
-    Err("A impressão direta está disponível apenas no Windows.".into())
+    run(Request::Print { kind, pages }).map(|_| ())
+}
+
+pub fn preview(page: &str) -> Result<String, String> {
+    if !decode_page(page, 1)?.starts_with(b"%PDF-") {
+        return Err("Etiqueta inválida. Use PDF de uma página.".into());
+    }
+    run(Request::Preview { page })
+}
+
+#[cfg(not(windows))]
+fn run(request: Request<'_>) -> Result<String, String> {
+    Err(match request {
+        Request::Print { .. } => "A impressão direta está disponível apenas no Windows.",
+        Request::Preview { .. } => "A prévia da etiqueta está disponível apenas no Windows.",
+    }
+    .into())
+}
+
+#[cfg(any(windows, test))]
+fn parse_response(request: &Request<'_>, success: bool, response: &str) -> Result<String, String> {
+    let response = response.trim();
+    if let Some(error) = response.strip_prefix("ERRO ") {
+        return Err(error.into());
+    }
+    match request {
+        Request::Print { .. } if success && response == "OK" => Ok(String::new()),
+        Request::Print { .. } => {
+            Err("Falha no serviço de impressão. Confira a fila antes de repetir.".into())
+        }
+        Request::Preview { .. } => {
+            if success && STANDARD.decode(response).is_ok_and(|png| valid_png(&png)) {
+                Ok(response.into())
+            } else {
+                Err("Não foi possível gerar a prévia da etiqueta.".into())
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
-fn run_windows(kind: &str, pages: &[String]) -> Result<(), String> {
+fn run(request: Request<'_>) -> Result<String, String> {
     use std::{
         os::windows::process::CommandExt,
         path::PathBuf,
         process::{Command, Stdio},
     };
-
-    #[derive(serde::Serialize)]
-    struct Request<'a> {
-        kind: &'a str,
-        pages: &'a [String],
-    }
 
     let shell = PathBuf::from(std::env::var_os("SystemRoot").ok_or("Windows não localizado.")?)
         .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
@@ -82,23 +121,95 @@ fn run_windows(kind: &str, pages: &[String]) -> Result<(), String> {
         .map_err(|_| "Não foi possível iniciar o Windows PowerShell.")?;
 
     // Close stdin before waiting. Even a broken pipe must reap the child.
-    let sent = serde_json::to_writer(child.stdin.take().unwrap(), &Request { kind, pages });
-    let output = child
-        .wait_with_output()
-        .map_err(|_| "Não foi possível confirmar o envio. Confira a fila antes de repetir.")?;
-    let response = String::from_utf8_lossy(&output.stdout);
-    match response.trim() {
-        "OK" if sent.is_ok() && output.status.success() => Ok(()),
-        message => Err(message
-            .strip_prefix("ERRO ")
-            .unwrap_or("Falha no serviço de impressão. Confira a fila antes de repetir.")
-            .into()),
-    }
+    let sent = serde_json::to_writer(child.stdin.take().unwrap(), &request);
+    let output = child.wait_with_output().map_err(|_| match request {
+        Request::Print { .. } => {
+            "Não foi possível confirmar o envio. Confira a fila antes de repetir."
+        }
+        Request::Preview { .. } => "Não foi possível gerar a prévia da etiqueta.",
+    })?;
+    parse_response(
+        &request,
+        sent.is_ok() && output.status.success(),
+        &String::from_utf8_lossy(&output.stdout),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+    #[test]
+    fn preview_accepts_only_raw_pdf_base64_within_the_page_limit() {
+        assert!(validate("label", &[PNG.into()]).is_ok());
+        for page in ["", PNG, "R0lGODlh"] {
+            assert!(preview(page).unwrap_err().contains("PDF"));
+        }
+        for page in ["data:application/pdf;base64,JVBERi0=", "JVBERi0=\n"] {
+            assert_eq!(preview(page).unwrap_err(), "Base64 inválido na página 1.");
+        }
+        assert!(
+            preview(&"A".repeat(PAGE_BASE64_LIMIT + 1))
+                .unwrap_err()
+                .contains("8 MiB")
+        );
+        #[cfg(not(windows))]
+        assert!(preview("JVBERi0=").unwrap_err().contains("Windows"));
+    }
+
+    #[test]
+    fn preview_and_print_have_distinct_requests_and_responses() {
+        let preview = Request::Preview { page: "JVBERi0=" };
+        let preflight = Request::Print {
+            kind: "label",
+            pages: &[],
+        };
+        assert_eq!(
+            serde_json::to_value(&preview).unwrap(),
+            serde_json::json!({"mode": "preview", "page": "JVBERi0="})
+        );
+        assert_eq!(
+            serde_json::to_value(&preflight).unwrap(),
+            serde_json::json!({"mode": "print", "kind": "label", "pages": []})
+        );
+        assert_eq!(
+            parse_response(&preview, true, &format!("{PNG}\r\n")).unwrap(),
+            PNG
+        );
+        for invalid in ["OK", "", "JVBERi0=", "data:image/png;base64,invalid"] {
+            assert!(parse_response(&preview, true, invalid).is_err());
+        }
+        assert!(parse_response(&preview, false, PNG).is_err());
+        assert!(parse_response(&preflight, true, "OK\r\n").is_ok());
+        assert!(parse_response(&preflight, false, "OK").is_err());
+        assert!(parse_response(&preflight, true, PNG).is_err());
+        assert_eq!(
+            parse_response(&preview, false, "ERRO PDF inválido\r\n").unwrap_err(),
+            "PDF inválido"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn preview_renders_a_single_page_at_zebra_resolution_without_a_printer() {
+        // One by two inches. Explicit LF keeps xref offsets stable on Windows.
+        let pdf = concat!(
+            "%PDF-1.4\n",
+            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 72 144] /Resources << >> >> endobj\n",
+            "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n",
+            "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n202\n%%EOF\n",
+        );
+        let encoded = preview(&STANDARD.encode(pdf)).unwrap();
+        let png = STANDARD.decode(encoded).unwrap();
+        assert!(valid_png(&png));
+        assert_eq!(&png[16..20], &203_u32.to_be_bytes());
+        assert_eq!(&png[20..24], &406_u32.to_be_bytes());
+        assert!(png.ends_with(b"IEND\xaeB\x60\x82"));
+    }
 
     #[test]
     fn preflight_only_accepts_known_devices() {

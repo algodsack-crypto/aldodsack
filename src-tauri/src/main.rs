@@ -44,6 +44,13 @@ async fn dispatch_print(kind: String, pages: Vec<String>) -> Result<(), String> 
         .map_err(|_| "Não foi possível concluir o envio à fila de impressão.".to_string())?
 }
 
+#[tauri::command]
+async fn dispatch_label_preview(page: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || dispatch_print::preview(&page))
+        .await
+        .map_err(|_| "Não foi possível gerar a prévia da etiqueta.".to_string())?
+}
+
 fn main() {
     let builder = tauri::Builder::default();
     #[cfg(windows)]
@@ -81,6 +88,7 @@ fn main() {
             chatgpt_inference::chatgpt_cancel,
             save_managerial_export,
             dispatch_print,
+            dispatch_label_preview,
         ])
         .run(tauri::generate_context!())
         .expect("Não foi possível iniciar o Gerenciador E-commerce");

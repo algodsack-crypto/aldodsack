@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { labelState, type Order, type AgendaResult, type LabelState } from './dispatchAgenda';
 import { rankDispatch, type DispatchItem, type PrintKind, type PrintLot } from './dispatchPlan';
-import { printPages, printer } from './dispatchPrint';
+import type { DispatchPreviewData } from './DispatchPreview';
+import { labelPreview, printPages, printer } from './dispatchPrint';
 import { fiscalRead } from './useFiscalPoll';
 
+type Preview = DispatchPreviewData & { id:number; snapshot:string; pages?:string[] };
 const printers={label:'Zebra ZD220',sheet:'Brother DCP-T530DW'};
 const storageKey=(org:string,day:string)=>'dispatch-v1/'+org+'/'+day;
 function savedLot(key:string):PrintLot|undefined{
@@ -16,12 +18,15 @@ function savedLot(key:string):PrintLot|undefined{
 }
 
 export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Record<string,AgendaResult>,
-  query:string,filter:LabelState|'',selected:string[],revision:Order[]){
+  query:string,filter:LabelState|'',selected:string[],revision:Order[],active=true){
   const key=storageKey(org,day);
   const [lots,setLots]=useState<Record<string,PrintLot|undefined>>({});
   const lot=useMemo(()=>lots[key]??savedLot(key),[lots,key]);
   const [reverse,setReverse]=useState(false);
-  const [busy,setBusy]=useState(false);
+  const [sending,setSending]=useState(false);
+  const [preview,setPreview]=useState<Preview>();
+  const generation=useRef(0);
+  const busy=sending||!!preview;
   const [message,setMessage]=useState('');
   const running=useRef(false),mounted=useRef(false);
   const [products,setProducts]=useState<{scope:string;items:DispatchItem[];failed?:boolean}>();
@@ -84,43 +89,91 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     setLots(previous=>({...previous,[key]:next}));
   }
   function clear(){
-    if(running.current||!window.confirm('Encerrar o lote fixo? Confira as filas das impressoras antes de imprimir novamente.'))return;
+    if(busy||running.current||!window.confirm('Encerrar o lote fixo? Confira as filas das impressoras antes de imprimir novamente.'))return;
     localStorage.removeItem(key);
     setLots(previous=>({...previous,[key]:undefined}));
     setMessage('');
   }
+  // Keep the confirmed order and the displayed page together, including after a partial job.
+  function fingerprint(){return JSON.stringify([key,lot,reverse,printable.map(p=>[
+    p.key,p.shipment,p.ready,p.units,p.product,p.rows.map(row=>row.id),
+  ])])}
+  const snapshot=preview?fingerprint():undefined;
+  function cancelPreview(){
+    if(running.current)return;
+    generation.current++;
+    setPreview(undefined);
+  }
+  useEffect(()=>{
+    if(preview&&(!active||preview.snapshot!==snapshot)){
+      cancelPreview();
+      if(active)setMessage('A fila mudou. Confira os envios e abra uma nova prévia.');
+    }
+  },[preview,snapshot,active]);
+
   async function print(kind:PrintKind){
     if(running.current||disabled)return;
+    const id=++generation.current;
+    const current=()=>mounted.current&&id===generation.current;
     const reprint=!!lot?.[kind]||lot?.uncertain===kind||kind==='label'&&!lot&&
       printable.some(p=>p.rows.some(r=>labelState(agenda[r.id])==='printed'));
-    if(!window.confirm((reprint?'Possível reimpressão. Confira a fila do Windows. ':'')+
-      'Enviar '+printable.length+' envio(s) de '+day.split('-').reverse().join('/')+' para '+printers[kind]+'?'))return;
+    const base={id,kind,day,printer:printers[kind],count:printable.length,reprint,snapshot:fingerprint()};
+    setMessage('');
+    const progress=(value:string)=>{if(current())setPreview({...base,progress:value})};
+    progress('Preparando prévia…');
+    try{
+      const numbered=printable.map((parcel,i)=>({...parcel,number:i+1}));
+      const offset=lot?.[kind]??0;
+      const first=offset===numbered.length?0:offset;
+      // Downloading labels can affect marketplace status. Fetch only the one being previewed.
+      const requested=kind==='label'?numbered.slice(first,first+1):numbered;
+      const pages=await printPages(org,kind,requested,current,progress);
+      if(!current())return;
+      const total=kind==='label'?numbered.length:pages.length;
+      const from=offset===total?0:offset;
+      if(!pages.length||from>=total)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
+      if(kind==='sheet'&&(lot?.reverse??reverse))pages.reverse();
+      const image=kind==='label'?await labelPreview(pages[0]):pages[from];
+      if(!image)throw Error('Não foi possível gerar a prévia.');
+      if(current())setPreview({...base,from,total,image,pages,progress:''});
+    }catch(error){
+      if(current())setPreview({...base,progress:'',error:typeof error==='string'?error:
+        error instanceof Error?error.message:'Não foi possível preparar a prévia.'});
+    }
+  }
+
+  async function confirmPrint(){
+    if(!active||running.current||!preview?.image||preview.id!==generation.current||!preview.pages||preview.from===undefined||
+      !preview.total||preview.snapshot!==snapshot)return;
+    const {kind,from,total,pages}=preview;
     running.current=true;
-    setBusy(true);
+    generation.current++;
+    setPreview(undefined);
+    setSending(true);
     setMessage('Verificando '+printers[kind]+'…');
     try{
       await printer(kind,[]);
       let next:PrintLot=lot??{keys:printable.map(p=>p.key),label:0,sheet:0,reverse};
       if(!mounted.current)return;
-      const numbered=printable.map((parcel,i)=>({...parcel,number:i+1}));
-      const pages=await printPages(org,kind,numbered,()=>mounted.current,setMessage);
-      if(!pages.length||!mounted.current)return;
-      if(kind==='sheet'&&next.reverse)pages.reverse();
-      const from=next[kind]===pages.length?0:next[kind];
-      if(from>pages.length)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
-      for(let i=from;i<pages.length&&mounted.current;i+=20){
-        const chunk=pages.slice(i,i+20);
+      const pending=kind==='sheet'?pages.slice(from):[pages[0]];
+      if(kind==='label'&&from+1<total){
+        const remaining=printable.slice(from+1).map((parcel,i)=>({...parcel,number:from+2+i}));
+        pending.push(...await printPages(org,kind,remaining,()=>mounted.current,setMessage));
+      }
+      if(pending.length!==total-from)throw Error('Lote incompleto. Confira os envios antes de imprimir.');
+      for(let i=from;i<total&&mounted.current;i+=20){
+        const chunk=pending.slice(i-from,i-from+20);
         next={...next,[kind]:i,uncertain:kind};
         save(next);
-        setMessage(printers[kind]+' · enviando páginas '+(i+1)+' a '+(i+chunk.length)+' de '+pages.length);
+        setMessage(printers[kind]+' · enviando páginas '+(i+1)+' a '+(i+chunk.length)+' de '+total);
         await printer(kind,chunk);
         next={...next,[kind]:i+chunk.length,uncertain:undefined};
         save(next);
       }
-      setMessage(pages.length+' página(s) encaminhada(s) à fila da '+printers[kind]+'.');
+      setMessage(pending.length+' página(s) encaminhada(s) à fila da '+printers[kind]+'.');
     }catch(error){
       setMessage(typeof error==='string'?error:error instanceof Error?error.message:'Falha ao imprimir. Confira a fila do Windows.');
-    }finally{running.current=false;setBusy(false)}
+    }finally{running.current=false;setSending(false)}
   }
-  return {...plan,lot,reverse:lot?.reverse??reverse,setReverse,hint,disabled,busy,message,print,clear,loaded};
+  return {...plan,lot,reverse:lot?.reverse??reverse,setReverse,hint,disabled,busy,message,print,preview,cancelPreview,confirmPrint,clear,loaded};
 }
