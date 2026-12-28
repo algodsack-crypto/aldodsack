@@ -25,6 +25,9 @@ user32.GetWindowThreadProcessId.argtypes = [win.HWND, ctypes.POINTER(win.DWORD)]
 user32.IsWindowVisible.argtypes = [win.HWND]
 user32.IsIconic.argtypes = [win.HWND]
 user32.PostMessageW.argtypes = [win.HWND, win.UINT, win.WPARAM, win.LPARAM]
+user32.SendMessageTimeoutW.argtypes = [
+    win.HWND, win.UINT, win.WPARAM, win.LPARAM, win.UINT, win.UINT, ctypes.POINTER(ctypes.c_size_t)
+]
 
 
 @contextmanager
@@ -54,7 +57,12 @@ def find_window(pid, *, title=None, class_name=None):
 def post(app, hwnd, message, command):
     if app.poll() is not None or owner(hwnd) != app.pid:
         raise RuntimeError("A janela de destino não pertence mais ao processo original")
-    if not user32.PostMessageW(hwnd, message, command, 0):
+    if message == WM_SYSCOMMAND:
+        # Windows sends SC_CLOSE synchronously. The keyboard form has lParam = -1.
+        result = ctypes.c_size_t()
+        if not user32.SendMessageTimeoutW(hwnd, message, command, -1, 0, 15000, ctypes.byref(result)):
+            raise ctypes.WinError(ctypes.get_last_error())
+    elif not user32.PostMessageW(hwnd, message, command, 0):
         raise ctypes.WinError(ctypes.get_last_error())
 
 
