@@ -1,7 +1,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-const MAX_PAGES: usize = 20;
-const PAGE_BASE64_LIMIT: usize = 8 * 1024 * 1024;
+const MAX_FILES: usize = 20;
+const FILE_BASE64_LIMIT: usize = 8 * 1024 * 1024;
 const BATCH_BASE64_LIMIT: usize = 48 * 1024 * 1024;
 
 #[derive(serde::Serialize)]
@@ -22,20 +22,20 @@ fn valid_png(bytes: &[u8]) -> bool {
 }
 
 fn decode_page(page: &str, number: usize) -> Result<Vec<u8>, String> {
-    if page.len() > PAGE_BASE64_LIMIT {
-        return Err(format!("A página {number} excede 8 MiB em base64."));
+    if page.len() > FILE_BASE64_LIMIT {
+        return Err(format!("O arquivo {number} excede 8 MiB em base64."));
     }
     STANDARD
         .decode(page)
-        .map_err(|_| format!("Base64 inválido na página {number}."))
+        .map_err(|_| format!("Base64 inválido no arquivo {number}."))
 }
 
 fn validate(kind: &str, pages: &[String]) -> Result<(), String> {
     if !matches!(kind, "label" | "sheet") {
         return Err("Tipo de impressão inválido. Use label ou sheet.".into());
     }
-    if pages.len() > MAX_PAGES {
-        return Err("O lote de impressão aceita até 20 páginas.".into());
+    if pages.len() > MAX_FILES {
+        return Err("O lote de impressão aceita até 20 arquivos.".into());
     }
     if pages.iter().map(String::len).sum::<usize>() > BATCH_BASE64_LIMIT {
         return Err("O lote excede 48 MiB em base64.".into());
@@ -45,7 +45,7 @@ fn validate(kind: &str, pages: &[String]) -> Result<(), String> {
         let bytes = decode_page(page, number)?;
         if !bytes.starts_with(b"%PDF-") && !valid_png(&bytes) {
             return Err(format!(
-                "Página {number} inválida. Use PDF de uma página ou PNG de até 5 megapixels e 8192 pixels por lado."
+                "Arquivo {number} inválido. Use PDF sem senha ou PNG de até 5 megapixels e 8192 pixels por lado."
             ));
         }
     }
@@ -59,7 +59,7 @@ pub fn send(kind: &str, pages: &[String]) -> Result<(), String> {
 
 pub fn preview(page: &str) -> Result<String, String> {
     if !decode_page(page, 1)?.starts_with(b"%PDF-") {
-        return Err("Etiqueta inválida. Use PDF de uma página.".into());
+        return Err("Etiqueta inválida. Use PDF sem senha.".into());
     }
     run(Request::Preview { page })
 }
@@ -142,16 +142,16 @@ mod tests {
     const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
     #[test]
-    fn preview_accepts_only_raw_pdf_base64_within_the_page_limit() {
+    fn preview_accepts_only_raw_pdf_base64_within_the_file_limit() {
         assert!(validate("label", &[PNG.into()]).is_ok());
         for page in ["", PNG, "R0lGODlh"] {
             assert!(preview(page).unwrap_err().contains("PDF"));
         }
         for page in ["data:application/pdf;base64,JVBERi0=", "JVBERi0=\n"] {
-            assert_eq!(preview(page).unwrap_err(), "Base64 inválido na página 1.");
+            assert_eq!(preview(page).unwrap_err(), "Base64 inválido no arquivo 1.");
         }
         assert!(
-            preview(&"A".repeat(PAGE_BASE64_LIMIT + 1))
+            preview(&"A".repeat(FILE_BASE64_LIMIT + 1))
                 .unwrap_err()
                 .contains("8 MiB")
         );
@@ -211,6 +211,16 @@ mod tests {
         assert!(png.ends_with(b"IEND\xaeB\x60\x82"));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn preview_reports_the_failed_stage_without_echoing_document_data() {
+        let invalid = STANDARD.encode(b"%PDF-1.7\nprivate document data");
+        assert_eq!(
+            preview(&invalid).unwrap_err(),
+            "Não foi possível abrir o PDF 1. Use um PDF válido sem senha."
+        );
+    }
+
     #[test]
     fn preflight_only_accepts_known_devices() {
         for kind in ["label", "sheet"] {
@@ -236,7 +246,10 @@ mod tests {
         let a4 = STANDARD.encode(&png);
         assert!(validate("sheet", &vec![a4.clone(); 20]).is_ok());
         assert!(validate("label", &vec![pdf.clone(); 20]).is_ok());
-        assert!(validate("label", &vec![pdf.clone(); 21]).is_err());
+        assert_eq!(
+            validate("label", &vec![pdf.clone(); 21]).unwrap_err(),
+            "O lote de impressão aceita até 20 arquivos."
+        );
         assert!(validate("sheet", &[pdf.clone(), a4]).is_ok());
 
         png[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
@@ -246,7 +259,7 @@ mod tests {
             "JVBERi0=\n".into(),
             STANDARD.encode(b"GIF89a"),
             STANDARD.encode(png),
-            "A".repeat(PAGE_BASE64_LIMIT + 1),
+            "A".repeat(FILE_BASE64_LIMIT + 1),
         ] {
             let error = validate("label", &[pdf.clone(), invalid]).unwrap_err();
             assert!(error.contains('2'));

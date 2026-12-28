@@ -92,6 +92,8 @@ export default function OrdersPage(){
 }
 function OrderList({organizationId,active}:{organizationId:string;active:boolean}){
   const [orders,setOrders]=useState<Order[]>([]); const [message,setMessage]=useState('Carregando vendas pagas…');
+  const [countScope,setCountScope]=useState<Order[]>();
+  const [dispatched,setDispatched]=useState<Map<string,number>>();
   const [queueError,setQueueError]=useState(false);
   const [coverage,setCoverage]=useState<FiscalCoverage|null>(null);
   const [selected,setSelected]=useState<string[]>([]),[invoiceResults,setInvoiceResults]=useState<Record<string,InvoiceResult>>({});
@@ -171,7 +173,9 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         }
         return next;
       });
+      setDispatched(undefined);
       setOrders(rows);
+      if(!rows.length)setCountScope(rows);
       setMessage(rows.length?'':'Nenhuma venda do Mercado Livre.');
       setQueueError(false);
       if(force)setRefreshText('Conferindo prazos, etiquetas e notas do período…');
@@ -248,10 +252,24 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         setAgendaProgress(processed);
       }));
     }
+    if(current())setCountScope(list);
   }
+
+  // Read only daily totals, after the agenda has saved newly dropped-off shipments.
+  useFiscalPoll(active&&countScope===orders,orders,0,async current=>{
+    if(!supabase)return;
+    try{
+      const {data,error}=await fiscalRead(supabase.rpc('fiscal_dispatched_counts',{org_id:organizationId}));
+      if(error||!Array.isArray(data))return 'retry';
+      if(current())setDispatched(new Map(data.map(row=>[row.dispatch_day,Number(row.dispatched)])));
+    }catch{return 'retry'}
+  });
   const buckets=dispatchWindow(today);
   const chosenDay=buckets.includes(day)?day:today;
   const {byDay,totals,failedDeadlines}=useMemo(()=>dispatchGroups(orders,agenda,today),[orders,agenda,today]);
+  const pendingCount=totals.get(chosenDay)?.size??0;
+  const dispatchedCount=dispatched?.get(chosenDay)??0;
+  const dayCount=dispatchedCount+pendingCount;
   const globalSearch=/^#?\d{8,}$/.test(query.trim());
   const printing=useDispatchPrint(organizationId,chosenDay,byDay.get(chosenDay)??[],agenda,query,labelFilter,selected,orders,active&&!queueError);
   const dayOrders=searchSales(byDay.get(globalSearch?'all':chosenDay)??[],agenda,query,labelFilter)
@@ -346,6 +364,9 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       {buckets.map(value=><button key={value} role="tab" aria-selected={chosenDay===value} className={chosenDay===value?'active':''}
         disabled={printing.busy} onClick={()=>setDay(value===today?'':value)}>{tabLabel(value)} <span>{totals.get(value)?.size??0}</span></button>)}
     </div>
+    {!globalSearch&&dispatched&&!queueError&&!partial&&!failedDeadlines&&
+      <p className="fiscal-breakdown"><strong>{tabLabel(chosenDay)} · {dayCount} {dayCount===1?'envio':'envios'} no total · {dispatchedCount} já {dispatchedCount===1?'despachado':'despachados'} · {pendingCount} {pendingCount===1?'pendente':'pendentes'}</strong>
+        {dispatchedCount>0&&<><br/>Os números nas abas mostram as pendências. Envios já despachados ficam fora da impressão em massa.</>}</p>}
     {!globalSearch&&summary&&<p className="fiscal-breakdown">{summary}</p>}
     <div className="toolbar fiscal-toolbar"><label>Buscar pedido ou cliente<input placeholder="Pedido, carrinho, envio ou cliente" disabled={printing.busy} value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/></label>
       <label>Situação da etiqueta<select disabled={printing.busy} value={labelFilter} onChange={e=>setLabelFilter(e.target.value as LabelState|'')}>

@@ -36,8 +36,9 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
   const zoomed = view === 'zoomed';
   const ready = !!image && (view === 'ready' || zoomed);
   const failure = error || (view === 'failed' && 'Não foi possível carregar a imagem. Cancele e tente novamente.');
-  const page = 'Página ' + (from + 1) + (total === undefined ? '' : ' de ' + total);
+  const position = (label ? 'Envio ' : 'Página ') + (from + 1) + (total === undefined ? '' : ' de ' + total);
   const remaining = total === undefined ? undefined : total - from;
+  const unit = label ? (remaining === 1 ? 'PDF' : 'PDFs') : (remaining === 1 ? 'página' : 'páginas');
 
   return createPortal(
     <Dialog open title={label ? 'Impressão de etiquetas' : 'Impressão de folhas A4'} onClose={onCancel}>
@@ -47,8 +48,13 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
             <div><dt>Impressora</dt><dd>{printer}</dd></div>
             <div><dt>Dia de envio</dt><dd><time dateTime={day}>{day.split('-').reverse().join('/')}</time></dd></div>
             <div><dt>Lote</dt><dd>{count} {count === 1 ? 'envio' : 'envios'}</dd></div>
-            {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {remaining === 1 ? 'página' : 'páginas'}</dd></div>}
+            {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {unit}</dd></div>}
           </dl>
+          {image && <div className="dispatch-scope">
+            <p>A prévia mostra apenas a primeira página a imprimir.</p>
+            {label && <p><strong>Todas as páginas</strong> de cada PDF{from > 0 ? ' restante' : ''} estão selecionadas.</p>}
+            {!label && total === 1 && count > 1 && <p>Os {count} envios cabem em uma única página A4.</p>}
+          </div>}
           {label && <p className="dispatch-label-note">Ao gerar a prévia, o Mercado Livre pode marcar a primeira etiqueta como impressa.</p>}
           {reprint && <div className="dispatch-warning" role="alert" id={warningId}>
             <strong><Icon name="alert" />Possível reimpressão</strong>
@@ -58,7 +64,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
 
         <div className="dispatch-viewer">
           <div className="dispatch-viewer-bar">
-            <strong>{image ? page : 'Prévia da impressão'}</strong>
+            <strong>{image ? position : 'Prévia da impressão'}</strong>
             <button type="button" className="secondary" disabled={!ready}
               onClick={() => setView(zoomed ? 'ready' : 'zoomed')}>
               <Icon name="search" size={16} />{zoomed ? 'Ajustar' : 'Ampliar'}
@@ -71,7 +77,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
                 {image ? 'Carregando imagem…' : progress || 'Preparando impressão…'}
               </div>}
               {image && <img key={image} src={'data:image/png;base64,' + image}
-                alt={(label ? 'Etiqueta' : 'Folha A4') + ' · ' + page}
+                alt={(label ? 'Etiqueta · Primeira página' : 'Folha A4') + ' · ' + position}
                 className={zoomed ? 'is-zoomed' : undefined}
                 onLoad={() => setView('ready')} onError={() => setView('failed')} />}
             </>}
@@ -81,7 +87,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
         <div className="dispatch-actions">
           <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>
           <button type="button" disabled={!ready} onClick={onConfirm} aria-describedby={reprint ? warningId : undefined}>
-            {reprint ? 'Confirmar reimpressão' : 'Confirmar impressão'}
+            {reprint ? 'Confirmar reimpressão' : 'Confirmar impressão'} do {from > 0 ? 'restante do lote' : 'lote completo'}
           </button>
         </div>
       </div>

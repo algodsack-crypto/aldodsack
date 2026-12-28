@@ -80,7 +80,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     (!lot&&((!!query.trim()&&!selected.length)||selected.some(id=>!matches.some(p=>p.rows.some(r=>r.id===id)))));
   const hint=stale?'Um envio do lote mudou. Confira a fila antes de iniciar outro lote.':
     !ids?(lot?'Nenhum envio do lote permanece neste dia.':''):!loaded?'Organizando produtos…':products.failed?'Falha ao consultar produtos. Atualize a fila.':
-    lot?'Lote fixo · '+lot.keys.length+' envios · Zebra '+lot.label+' etiqueta(s) na fila · Brother '+lot.sheet+' página(s) na fila':
+    lot?'Lote fixo · '+lot.keys.length+' envios · Zebra '+lot.label+' PDF(s) na fila · Brother '+lot.sheet+' página(s) na fila':
     query.trim()&&!selected.length?'Selecione os pedidos da busca para imprimir.':
     (selected.length?'Seleção':'Impressão em massa')+' · '+printable.length+' de '+parcels.length+' envios do dia prontos e incluídos';
   function save(next:PrintLot){
@@ -165,12 +165,13 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
         const chunk=pending.slice(i-from,i-from+20);
         next={...next,[kind]:i,uncertain:kind};
         save(next);
-        setMessage(printers[kind]+' · enviando páginas '+(i+1)+' a '+(i+chunk.length)+' de '+total);
+        setMessage(printers[kind]+' · enviando '+(kind==='label'?'PDFs ':'páginas ')+(i+1)+' a '+(i+chunk.length)+' de '+total);
         await printer(kind,chunk);
         next={...next,[kind]:i+chunk.length,uncertain:undefined};
         save(next);
       }
-      setMessage(pending.length+' página(s) encaminhada(s) à fila da '+printers[kind]+'.');
+      const unit=kind==='label'?(pending.length===1?'PDF':'PDFs'):(pending.length===1?'página':'páginas');
+      setMessage(printers[kind]+' · '+pending.length+' '+unit+' na fila de impressão.');
     }catch(error){
       setMessage(typeof error==='string'?error:error instanceof Error?error.message:'Falha ao imprimir. Confira a fila do Windows.');
     }finally{running.current=false;setSending(false)}

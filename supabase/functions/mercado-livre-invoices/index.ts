@@ -151,6 +151,7 @@ Deno.serve(async request=>{
     }
     if(action==='agenda'){
       const force=body.force===true;
+      const stats={cached:0,posted:0,cancelled:0,full:0,missingDeadline:0,reusedDeadline:0,failed:0,concurrent:0};
       const results=await mapInBatches(orders,5,async order=>{
         const row=order.agenda,localCancelled=locallyCancelled(order);
         const completed=shipmentDispatched(row?.shipment_status??null,row?.shipment_substatus??null)||cachedCancellation(row);
@@ -162,7 +163,7 @@ Deno.serve(async request=>{
           dispatchAt:row?.dispatch_at??null,labelAt:row?.label_available_at??null,
           shipmentStatus:row?.shipment_status??null,shipmentSubstatus:row?.shipment_substatus??null,
           logisticType:row?.logistic_type??null,orderStatus:localCancelled?'cancelled':row?.remote_order_status??null};
-        if(!force&&fresh)return cached;
+        if(!force&&fresh){stats.cached++;return cached;}
         let orderStatus=cached.orderStatus;
         try{
           const value=await orderFor(order.external_order_id);
@@ -171,6 +172,7 @@ Deno.serve(async request=>{
           const shipmentId=value.shipping?.id!=null?String(value.shipping.id):
             cancelled||cachedCancellation(row)?cached.shipmentId??order.snapshot_shipment_id:null;
           if(shipmentId!=null&&!validId(shipmentId))throw Error('invalid_shipment');
+          if(!shipmentId&&!cancelled&&cached.shipmentId)throw Error('missing_shipment');
           const shipment=shipmentId?await shipmentFor(shipmentId,cancelled):null;
           const preserve=cancelled||shipment?.shipmentStatus==='cancelled'||
             (!shipment?.shipmentStatus&&cached.shipmentStatus==='cancelled');
@@ -182,14 +184,16 @@ Deno.serve(async request=>{
           const logisticType=shipment?.logisticType||previous?.logistic_type||'';
           const closed=logisticType==='fulfillment'||shipmentSubstatus==='in_warehouse'||
             shipmentDispatched(shipmentStatus,shipmentSubstatus);
-          let dispatchAt=(preserve||closed)&&!changed?cached.dispatchAt:null;
+          const sameShipment=!!shipmentId&&shipmentId===cached.shipmentId;
+          let dispatchAt=sameShipment?cached.dispatchAt:null;
           let slaCheckedAt=previous?.sla_checked_at??null;
           if(shipmentId){
             if(preserve||!closed){
               const slaResponse=await api('/shipments/'+shipmentId+'/sla');
               if(!slaResponse.ok&&slaResponse.status!==404&&!(preserve&&slaResponse.status===400))throw Error('sla_unavailable');
-              if(slaResponse.ok)dispatchAt=slaDeadline(await slaResponse.json())??dispatchAt;
-              if(preserve&&!dispatchAt)dispatchAt=shipment?.handlingLimit??null;
+              const deadline=slaResponse.ok?slaDeadline(await slaResponse.json()):null;
+              if(!deadline&&dispatchAt)stats.reusedDeadline++;
+              dispatchAt=deadline??dispatchAt??shipment?.handlingLimit??null;
             }
             slaCheckedAt=new Date().toISOString();
           }
@@ -197,8 +201,8 @@ Deno.serve(async request=>{
           if(preserve&&changed&&((row.dispatch_at&&!dispatchAt)||(row.label_available_at&&!labelAt)||
             (row.shipment_status&&!shipmentStatus)||(row.shipment_substatus&&!shipmentSubstatus)||
             (row.logistic_type&&!logisticType)))throw Error('incomplete_replacement_shipment');
-          // Do not overwrite a newer refresh with fields from an older cache read.
-          if(order.source==='snapshot'){
+          // Bind the original ISO timestamp as text. A JS Date would drop PostgreSQL microseconds.
+          const saved=order.source==='snapshot'?
             await db`insert into ml_private.fiscal_snapshot_agenda as current_agenda(org,account,kind,external_order_id,shipment_id,dispatch_at,label_available_at,
               shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,remote_order_status)
               values(${org},${account},${order.snapshot_kind},${order.external_order_id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt},${orderStatus})
@@ -207,22 +211,28 @@ Deno.serve(async request=>{
                 shipment_status=excluded.shipment_status,shipment_substatus=excluded.shipment_substatus,
                 logistic_type=excluded.logistic_type,checked_at=now(),sla_checked_at=excluded.sla_checked_at,
                 remote_order_status=excluded.remote_order_status
-                where current_agenda.checked_at=${row?.checked_at??null}::timestamptz`;
-          }else{
+                where current_agenda.checked_at=${row?.checked_at??null}::text::timestamptz returning 1`:
             await db`insert into ml_private.fiscal_agenda as current_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,remote_order_status)
               values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt},${orderStatus})
               on conflict(org,order_id) do update set shipment_id=excluded.shipment_id,dispatch_at=excluded.dispatch_at,
                 label_available_at=excluded.label_available_at,shipment_status=excluded.shipment_status,
                 shipment_substatus=excluded.shipment_substatus,logistic_type=excluded.logistic_type,
                 checked_at=now(),sla_checked_at=excluded.sla_checked_at,remote_order_status=excluded.remote_order_status
-                where current_agenda.checked_at=${row?.checked_at??null}::timestamptz`;
-          }
+                where current_agenda.checked_at=${row?.checked_at??null}::text::timestamptz returning 1`;
+          if(!saved.length)stats.concurrent++;
+          if(preserve)stats.cancelled++;
+          else if(logisticType==='fulfillment')stats.full++;
+          else if(closed)stats.posted++;
+          else if(!dispatchAt)stats.missingDeadline++;
           return {orders:[order.external_order_id],shipmentId,dispatchAt,labelAt,shipmentStatus,shipmentSubstatus,logisticType,orderStatus};
         }catch{
+          stats.failed++;
           if(!force&&orderStatus!=='cancelled'&&(row?.logistic_type==='fulfillment'||row?.shipment_substatus==='in_warehouse'))return cached;
           return {...cached,orderStatus,error:'Prazo indisponível no Mercado Livre.'};
         }
       });
+      // Only aggregate diagnostics, no customer data or order identifiers.
+      console.info('agenda_batch',JSON.stringify({size:orders.length,...stats}));
       return json({results});
     }
     if(action==='document'){

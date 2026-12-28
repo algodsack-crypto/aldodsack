@@ -27,7 +27,7 @@ it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => 
   rerender(<DispatchPreview preview={{ ...preview, image, from: 0, total: 12 }} {...actions} />);
   const page = screen.getByRole('img', { name: /etiqueta/i });
   expect(page.getAttribute('src')).toBe('data:image/png;base64,' + image);
-  expect(screen.getByText('Página 1 de 12')).toBeTruthy();
+  expect(screen.getByText('Envio 1 de 12')).toBeTruthy();
   fireEvent.click(confirmButton());
   expect(actions.onConfirm).not.toHaveBeenCalled();
   fireEvent.load(page);
@@ -39,6 +39,46 @@ it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => 
   fireEvent.click(confirmButton());
   expect(actions.onConfirm).toHaveBeenCalledTimes(1);
   expect(actions.onCancel).not.toHaveBeenCalled();
+});
+
+it('Zebra inclui todas as páginas dos PDFs sem tratar a quantidade de envios como páginas', () => {
+  render(<DispatchPreview preview={{ ...preview, count: 2, total: 2, image }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  expect(screen.getByText('2 envios')).toBeTruthy();
+  expect(screen.getByText('2 PDFs')).toBeTruthy();
+  expect(screen.getByText('Todas as páginas')).toBeTruthy();
+  expect(screen.getByText(/prévia mostra apenas a primeira página a imprimir/i)).toBeTruthy();
+  expect(screen.getByRole('img', { name: /Envio 1 de 2/ })).toBeTruthy();
+  expect(screen.queryByText(/Página 1 de 2|2 páginas/i)).toBeNull();
+  expect(confirmButton().textContent).toBe('Confirmar impressão do lote completo');
+});
+
+it('Zebra retoma pelo envio seguinte e distingue a reimpressão completa da parcial', () => {
+  const data = { ...preview, image, reprint: true, count: 3, total: 3 };
+  const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
+  const { rerender } = render(<DispatchPreview preview={{ ...data, from: 2 }} {...actions} />);
+  expect(screen.getByText('Envio 3 de 3')).toBeTruthy();
+  expect(screen.getByText('1 PDF')).toBeTruthy();
+  expect(screen.getByText(/de cada PDF restante/)).toBeTruthy();
+  expect(confirmButton().textContent).toBe('Confirmar reimpressão do restante do lote');
+  expect(confirmButton().getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
+
+  rerender(<DispatchPreview preview={{ ...data, from: 0 }} {...actions} />);
+  expect(confirmButton().textContent).toBe('Confirmar reimpressão do lote completo');
+});
+
+it('Brother explica quando os dois envios do lote cabem em uma página A4', () => {
+  const onConfirm = vi.fn();
+  render(<DispatchPreview preview={{ ...preview, kind: 'sheet', printer: 'Brother DCP-T530DW',
+    count: 2, total: 1, image }} onCancel={vi.fn()} onConfirm={onConfirm} />);
+  expect(screen.getByText('2 envios')).toBeTruthy();
+  expect(screen.getByText('1 página')).toBeTruthy();
+  expect(screen.getByText(/2 envios cabem em uma única página A4/)).toBeTruthy();
+  expect(screen.getByText(/prévia mostra apenas a primeira página a imprimir/i)).toBeTruthy();
+  const page = screen.getByRole('img', { name: /Página 1 de 1/ });
+  expect(page.getAttribute('src')).toBe('data:image/png;base64,' + image);
+  fireEvent.load(page);
+  fireEvent.click(screen.getByRole('button', { name: 'Confirmar impressão do lote completo' }));
+  expect(onConfirm).toHaveBeenCalledTimes(1);
 });
 
 it('destaca a reimpressão, mostra a primeira página restante e permite ampliar e ajustar a folha', async () => {
@@ -56,7 +96,7 @@ it('destaca a reimpressão, mostra a primeira página restante e permite ampliar
   expect(page.classList.contains('is-zoomed')).toBe(true);
   await user.click(screen.getByRole('button', { name: /Ajustar/ }));
   expect(page.classList.contains('is-zoomed')).toBe(false);
-  expect(confirmButton().textContent).toMatch(/reimpressão/i);
+  expect(confirmButton().textContent).toBe('Confirmar reimpressão do restante do lote');
 });
 
 it('bloqueia a impressão se a imagem falhar ou houver erro de preparação', () => {
