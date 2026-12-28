@@ -21,6 +21,14 @@ Backend deployment prerequisites (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD
 4. Set `mandatory=true` only when older clients cannot safely continue.
 5. Write release notes without secrets or customer data.
 
+## Windows tray and manual installation
+
+Closing the main window with X or Alt+F4 hides it in the notification area. The same WebView keeps its route and running tasks. A left click on the icon, **Abrir Gerenciador** from its menu, or launching the shortcut again restores the existing window. If the tray cannot be created, the window still closes normally.
+
+Use **Encerrar Gerenciador** from the tray before running a manual installer, after pending work finishes. The in-app **Instalar e reiniciar** action handles its own exit. Signing out of the ERP remains a separate action.
+
+For acceptance, hide the window during a queue refresh, restore it and confirm the same session and results. Check that **Encerrar Gerenciador** removes the process and that opening the shortcut again starts normally.
+
 ## Live update notices
 
 After promotion, the Windows workflow sends an empty public Realtime broadcast on

@@ -5,6 +5,8 @@ mod chatgpt_auth;
 mod chatgpt_inference;
 mod dispatch_print;
 mod managerial_export;
+#[cfg(windows)]
+mod tray;
 
 use tauri::Manager;
 
@@ -43,12 +45,17 @@ async fn dispatch_print(kind: String, pages: Vec<String>) -> Result<(), String> 
 }
 
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = tray::configure(builder);
+    builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(chatgpt_inference::Requests::default())
         .setup(|app| {
+            #[cfg(windows)]
+            tray::install(app);
             let lock = app
                 .path()
                 .app_local_data_dir()?

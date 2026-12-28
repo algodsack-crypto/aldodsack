@@ -41,6 +41,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -54,3 +56,8 @@ jobs:
       - run: cargo clippy --manifest-path src-tauri/Cargo.toml --locked -- -D warnings
       - run: cargo test --manifest-path src-tauri/Cargo.toml --locked
       - run: npm run tauri -- build --no-bundle -- --locked
+      - name: Verificar fechamento em segundo plano e reabertura pelo executável
+        timeout-minutes: 2
+        env:
+          WEBVIEW2_USER_DATA_FOLDER: ${{ runner.temp }}\webview2-smoke
+        run: python -I -B tests/windows_background.py
