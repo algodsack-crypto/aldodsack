@@ -60,3 +60,11 @@ it('a referência em PDF da prévia nunca entra na fila ZPL II',async()=>{
   expect(batch).toEqual({pages:[zpl2],previewPdf:pdf});
   expect(invoke.mock.calls[0][1].body).toMatchObject({format:'zpl2',preview:true,shipments:['55']});
 });
+
+it('confere o envio do QR da etiqueta antes de aceitar o ZPL',()=>{
+  const parcel=plan([sale('123','Manta')]).parcels[0];
+  const label=(id:string)=>btoa('^XA^BQN,2,5^FDLA,{"id":"'+id+'","sender_id":1}^FS^XZ');
+  const check=(id:string)=>checkBlock(parcel,[{shipment:'123',orders:[{id:'123',pack:null}],zpl2:label(id)}],'label');
+  expect(check('123')).toBe(label('123'));
+  expect(()=>check('456')).toThrow(/divergente/);
+});

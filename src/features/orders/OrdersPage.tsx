@@ -425,7 +425,8 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
         checked={selected.includes(row.id)} disabled={!eligible.includes(row)||refreshing||invoiceBusy||printing.busy}
         onChange={()=>toggle(row.id)}/></td>
         <td>{printing.loaded&&printing.index.has(row.id)?<div className="dispatch-item">
-          <strong>#{String(printing.index.get(row.id)!.number).padStart(3,'0')} · {printing.index.get(row.id)!.title}</strong>
+          <strong>{printing.positions.has(printing.index.get(row.id)!.key)&&
+            'Lote #'+String(printing.positions.get(printing.index.get(row.id)!.key)).padStart(3,'0')+' · '}{printing.index.get(row.id)!.title}</strong>
           <span>{printing.index.get(row.id)!.count>0?printing.index.get(row.id)!.count+' pedido(s) no dia · ':''}
             {printing.index.get(row.id)!.units||'—'} un. no envio</span>
           </div>:'—'}</td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}
