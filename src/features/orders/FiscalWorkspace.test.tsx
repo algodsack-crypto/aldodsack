@@ -1,0 +1,195 @@
+import { act, cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import App from '../../App';
+import { addDay } from './dispatchAgenda';
+import { FiscalWorkspace, localDay, type Order } from './OrdersPage';
+
+const scope={organizationId:'first',userId:'user-a',role:'administrator'} as const;
+const ana={id:'a',external_order_id:'101',channel:'ML',status:'paid',pack_id:'99',customer_name:'Ana'};
+const bia={id:'b',external_order_id:'102',channel:'ML',status:'paid',customer_name:'Bia'};
+const {rpc,invoke}=vi.hoisted(()=>({rpc:vi.fn(),invoke:vi.fn()}));
+vi.mock('../auth/useSession',()=>({useSession:()=>({userId:'user-a'})}));
+vi.mock('../home/HomePage',()=>({default:()=>null}));
+vi.mock('../update/UpdateBanner',()=>({default:()=>null}));
+vi.mock('../../lib/supabase',()=>({supabase:{rpc,functions:{invoke},from:(table:string)=>({
+  select(){return this},order(){return this},eq(){return this},
+  range:async(from:number)=>({data:from?[]:table==='organizations'?[{id:'first',name:'Loja'}]:
+    [{organization_id:'first',business_role:'administrator'}],error:null})
+})}}));
+
+function mockQueue(orders:Order[]){
+  rpc.mockImplementation((name:string,args:Record<string,unknown>)=>Promise.resolve({error:null,data:
+    name==='fiscal_queue'?args.result_offset===0?orders:[]:
+    name==='fiscal_queue_coverage'?[{missing_paid:2,insufficient_stock:1,unmapped_line:1}]:[]}));
+}
+
+beforeEach(()=>{
+  mockQueue([ana,bia]);
+  invoke.mockImplementation((_name:string,{body}:{body:{action:string;orderIds:string[]}})=>Promise.resolve({error:null,data:{results:
+    body.orderIds.map(id=>{
+      const orders=[id==='a'?'101':'102'];
+      return body.action==='agenda'?{orders,dispatchAt:`${localDay(new Date())}T15:00:00-03:00`,labelAt:null,
+        shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print',logisticType:'drop_off'}:
+        {orders,invoice:{status:id==='a'?'authorized':'pending',id:'1',number:1,series:'1',key:null,error:null}};
+    })
+  }}));
+});
+afterEach(()=>{cleanup();vi.useRealTimers();rpc.mockReset();invoke.mockReset()});
+
+it('carrega a fila fiscal somente na primeira visita à Emissão de NF-e',async()=>{
+  const {rerender}=render(<FiscalWorkspace {...scope} active={false}/>);
+  expect(screen.queryByLabelText('Buscar pedido ou cliente')).toBeNull();
+  expect(rpc).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+
+  rerender(<FiscalWorkspace {...scope} active/>);
+  expect(await screen.findByRole('row',{name:/101.*Ana.*Autorizada/})).toBeTruthy();
+  expect(rpc).toHaveBeenCalledWith('fiscal_queue',expect.objectContaining({org_id:'first',result_offset:0}));
+  expect(rpc).toHaveBeenCalledWith('fiscal_queue_coverage',{org_id:'first'});
+  for(const action of ['agenda','status'])
+    expect(invoke).toHaveBeenCalledWith('mercado-livre-invoices',{body:{org:'first',action,orderIds:['a','b']}});
+});
+
+it('volta imediatamente à fila filtrada sem consultar novamente fila, cobertura, agenda ou status',async()=>{
+  const {rerender}=render(<FiscalWorkspace {...scope} active/>);
+  expect(await screen.findByRole('row',{name:/102.*Bia.*Em processamento/})).toBeTruthy();
+  await userEvent.type(screen.getByLabelText('Buscar pedido ou cliente'),'Ana');
+  expect(screen.getByRole('row',{name:/101.*Ana.*Autorizada/})).toBeTruthy();
+  expect(screen.queryByRole('row',{name:/102.*Bia/})).toBeNull();
+  rpc.mockClear();
+  invoke.mockClear();
+
+  rerender(<FiscalWorkspace {...scope} active={false}/>);
+  expect(screen.queryByRole('region',{name:'Fila de emissão e envio'})).toBeNull();
+  rerender(<FiscalWorkspace {...scope} active/>);
+  expect(screen.getByLabelText('Buscar pedido ou cliente')).toHaveProperty('value','Ana');
+  expect(screen.getByRole('row',{name:/101.*Ana.*Autorizada/})).toBeTruthy();
+  expect(screen.queryByRole('row',{name:/102.*Bia/})).toBeNull();
+  expect(rpc).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it.each([
+  {change:'organização',organizationId:'second',userId:scope.userId},
+  {change:'usuário',organizationId:scope.organizationId,userId:'user-b'},
+  {change:'perfil',organizationId:scope.organizationId,userId:scope.userId,role:'viewer' as const},
+])('descarta a fila anterior ao trocar de $change',async({organizationId,userId,role=scope.role})=>{
+  mockQueue([ana]);
+  const {rerender}=render(<FiscalWorkspace {...scope} active/>);
+  expect(await screen.findByRole('row',{name:/101.*Ana.*Autorizada/})).toBeTruthy();
+  rpc.mockClear();
+  mockQueue([bia]);
+
+  rerender(<FiscalWorkspace {...scope} organizationId={organizationId} userId={userId} role={role} active/>);
+  expect(screen.queryByText('Ana')).toBeNull();
+  expect(await screen.findByRole('row',{name:/102.*Bia.*Em processamento/})).toBeTruthy();
+  expect(screen.queryByText('Ana')).toBeNull();
+  expect(rpc).toHaveBeenCalledWith('fiscal_queue',expect.objectContaining({org_id:organizationId,result_offset:0}));
+});
+
+it('mantém a consulta em andamento durante uma troca rápida de abas',async()=>{
+  let finish!: (response:{data:Order[];error:null})=>void;
+  rpc.mockReturnValueOnce(new Promise(resolve=>{finish=resolve}));
+  const {rerender}=render(<FiscalWorkspace {...scope} active/>);
+  rerender(<FiscalWorkspace {...scope} active={false}/>);
+  rerender(<FiscalWorkspace {...scope} active/>);
+  expect(rpc).toHaveBeenCalledTimes(1);
+  finish({data:[ana],error:null});
+  expect(await screen.findByRole('row',{name:/101.*Ana.*Autorizada/})).toBeTruthy();
+  expect(rpc).toHaveBeenCalledTimes(2);
+});
+
+it('pausa ao sair, consulta apenas o status após um minuto e preserva o prazo original da fila',async()=>{
+  vi.useFakeTimers({now:new Date('2026-12-23T14:00:00Z')});
+  const {rerender}=render(<FiscalWorkspace {...scope} active/>);
+  await act(async()=>{});
+  rpc.mockClear();
+  invoke.mockClear();
+  rerender(<FiscalWorkspace {...scope} active={false}/>);
+  await act(()=>vi.advanceTimersByTimeAsync(120_000));
+  expect(rpc).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+
+  await act(async()=>rerender(<FiscalWorkspace {...scope} active/>));
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(invoke.mock.calls[0][1].body.action).toBe('status');
+  await act(()=>vi.advanceTimersByTimeAsync(179_999));
+  expect(rpc).not.toHaveBeenCalled();
+  mockQueue([bia]);
+  await act(()=>vi.advanceTimersByTimeAsync(1));
+  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(screen.queryByText('Ana')).toBeNull();
+  expect(screen.getByText('Bia')).toBeTruthy();
+});
+
+it('mostra os pedidos salvos durante uma atualização vencida e em caso de erro de rede',async()=>{
+  vi.useFakeTimers({now:new Date('2026-12-23T14:00:00Z')});
+  const {rerender}=render(<FiscalWorkspace {...scope} active/>);
+  await act(async()=>{});
+  rerender(<FiscalWorkspace {...scope} active={false}/>);
+  rpc.mockClear();
+  invoke.mockClear();
+  await act(()=>vi.advanceTimersByTimeAsync(15*60_000));
+  expect(rpc).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+
+  let fail!: (error:Error)=>void;
+  rpc.mockReturnValueOnce(new Promise((_,reject)=>{fail=reject}));
+  rerender(<FiscalWorkspace {...scope} active/>);
+  expect(screen.getByText('Ana')).toBeTruthy();
+  expect(screen.queryByText(/Carregando vendas/)).toBeNull();
+  expect(rpc).toHaveBeenCalledTimes(1);
+  await act(async()=>fail(new Error('offline')));
+  expect(screen.getByRole('alert').textContent).toContain('últimos pedidos');
+  expect(screen.getByText('Ana')).toBeTruthy();
+  await act(()=>vi.advanceTimersByTimeAsync(5*60_000));
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByText('Ana')).toBeTruthy();
+});
+
+it('preserva dia, etiqueta e página ao navegar pelo menu do ERP',async()=>{
+  const tomorrow=addDay(localDay(new Date()),1);
+  mockQueue(Array.from({length:51},(_,index)=>({...bia,id:String(index),external_order_id:String(500+index),
+    dispatch_at:`${tomorrow}T15:00:00-03:00`,shipment_status:'ready_to_ship',shipment_substatus:'ready_to_print',
+    logistic_type:'drop_off',agenda_checked_at:new Date().toISOString()})));
+  render(<App/>);
+  await screen.findByText('Loja');
+  const open=()=>userEvent.click(screen.getByRole('button',{name:'Emissão de NF-e'}));
+  await open();
+  await userEvent.click(await screen.findByRole('tab',{name:'Amanhã 51'}));
+  await userEvent.selectOptions(screen.getByLabelText('Situação da etiqueta'),'ready');
+  await userEvent.click(screen.getByRole('button',{name:'Próxima'}));
+  expect(screen.getByText('550')).toBeTruthy();
+  await userEvent.click(screen.getByRole('button',{name:'Início'}));
+  expect(screen.queryByText('550')).toBeNull();
+  rpc.mockClear();
+  invoke.mockClear();
+  await open();
+  expect(screen.getByRole('tab',{selected:true}).textContent).toBe('Amanhã 51');
+  expect(screen.getByLabelText('Situação da etiqueta')).toHaveProperty('value','ready');
+  expect(screen.getByText('Página 2 de 2')).toBeTruthy();
+  expect(screen.getByText('550')).toBeTruthy();
+  expect(rpc).not.toHaveBeenCalled();
+  expect(invoke).not.toHaveBeenCalled();
+});
+
+it('retoma somente o lote de prazos ainda não consultado',async()=>{
+  mockQueue(Array.from({length:151},(_,i)=>({...bia,id:String(i),external_order_id:String(i)})));
+  let finish!: ()=>void;
+  const gate=new Promise<void>(resolve=>{finish=resolve});
+  invoke.mockImplementation(async(_name,{body})=>{
+    await gate;
+    return {data:{results:body.orderIds.map((id:string)=>({orders:[id],shipmentStatus:'shipped'}))}};
+  });
+  const {rerender}=render(<FiscalWorkspace {...scope} active/>);
+  await act(async()=>{});
+  expect(invoke).toHaveBeenCalledTimes(3);
+  rerender(<FiscalWorkspace {...scope} active={false}/>);
+  await act(async()=>finish());
+  expect(invoke).toHaveBeenCalledTimes(3);
+  await act(async()=>rerender(<FiscalWorkspace {...scope} active/>));
+  expect(invoke).toHaveBeenCalledTimes(4);
+  expect(invoke.mock.calls[3][1].body.orderIds).toEqual(['150']);
+  expect(screen.getByRole('tab',{name:'Enviados 151'})).toBeTruthy();
+});

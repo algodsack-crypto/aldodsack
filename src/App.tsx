@@ -12,7 +12,7 @@ import IntegrationsPage from './features/integrations/IntegrationsPage';
 import InventoryPage from './features/inventory/InventoryPage';
 import ListingsPage from './features/listings/ListingsPage';
 import MappingPage from './features/mappings/MappingPage';
-import OrdersPage from './features/orders/OrdersPage';
+import { FiscalWorkspace } from './features/orders/OrdersPage';
 import PricingPage from './features/pricing/PricingPage';
 import ReportsPage from './features/reports/ReportsPage';
 import SettingsPage from './features/settings/SettingsPage';
@@ -36,7 +36,7 @@ function RouteContent({ route, userId, role, onNavigate }: {
   if (route === 'dashboard') return <DashboardPage key={userId} />;
   if (route === 'reports') return <ReportsPage key={userId} />;
   if (route === 'catalog') return <CatalogPage key={userId} />;
-  if (route === 'orders') return <OrdersPage key={userId} />;
+  if (route === 'orders') return null;
   if (route === 'inventory') return <InventoryPage key={userId} userId={userId} />;
   if (route === 'mappings') return <MappingPage key={userId} />;
   if (route === 'listings') return <ListingsPage key={userId} />;
@@ -67,7 +67,7 @@ function AuthenticatedApp({ userId }: { userId: string }) {
   const [route, setRoute] = useState<AppRoute>('home');
   const [signOutError, setSignOutError] = useState(false);
   const [mandatoryUpdate, setMandatoryUpdate] = useState(false);
-  const { role } = useOrganization();
+  const { role, organizationId } = useOrganization();
 
   async function signOut() {
     if (!supabase) return;
@@ -83,6 +83,7 @@ function AuthenticatedApp({ userId }: { userId: string }) {
       <AppShell route={safeRoute} onNavigate={setRoute} role={role} onSignOut={() => void signOut()} blocked={mandatoryUpdate}
         organizationControl={<OrganizationSelector />} sidebarFooter={<UpdateBanner onMandatoryChange={setMandatoryUpdate} />}>
         {signOutError && <p role="alert">Não foi possível sair. Tente novamente.</p>}
+        <FiscalWorkspace active={safeRoute === 'orders'} userId={userId} organizationId={organizationId} role={role} />
         <RouteContent route={safeRoute} userId={userId} role={role} onNavigate={setRoute} />
       </AppShell>
     }</AuthorizedRoute>
@@ -95,5 +96,5 @@ export default function App() {
   if (loading) return <AuthPanel><p role="status">Carregando sessão…</p></AuthPanel>;
   if (recoveryMode) return <AuthPanel><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void signOutLocal().catch(() => {})} /></AuthPanel>;
   if (!userId) return <AuthPanel><Login auth={supabase.auth} /></AuthPanel>;
-  return <OrganizationProvider userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
+  return <OrganizationProvider key={userId} userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
 }
