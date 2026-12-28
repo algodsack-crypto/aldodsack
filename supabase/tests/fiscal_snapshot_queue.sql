@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(26);
+select plan(32);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -85,13 +85,38 @@ insert into ml_private.snapshots(org,account,kind,id,updated,payload) values
 insert into ml_private.fiscal_snapshot_agenda(org,account,kind,external_order_id,shipment_id)
  values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'fiscal_order','1006','2006');
 set local role authenticated;
-select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,'')),6::bigint,'includes cancellations, deduplicates operational and discovered sales');
-select is((select status from fiscal_queue(md5('inv-org')::uuid,0,500,'') where external_order_id='1002'),'cancelled','cancelled sale remains identifiable');
+select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,'')),3::bigint,'cursor includes pending sales without cancelled, Full or duplicate sales');
+select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,'') where external_order_id='1002'),0::bigint,'cancelled sale removed from dispatch queue');
 select is((select shipment_id from fiscal_queue(md5('inv-org')::uuid,0,500,'') where external_order_id='1006'),'2006','discovered sale searchable by shipment');
 select is((select shipment_id from fiscal_queue(md5('inv-org')::uuid,0,500,'') where external_order_id='1001'),'2001','canonical order uses shipment from snapshot');
 select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,
- (select queue_cursor from fiscal_queue(md5('inv-org')::uuid,0,2,'') offset 1))),4::bigint,'cursor resumes after the previous page');
+ (select queue_cursor from fiscal_queue(md5('inv-org')::uuid,0,2,'') offset 1))),1::bigint,'cursor resumes after the previous page');
 select throws_ok($$select * from fiscal_queue(md5('other-org')::uuid,0,500,'')$$,
  '42501','Sem permissão para consultar pedidos','cursor does not bypass organization checks');
+reset role;
+create temporary table window_bounds as select
+  (now() at time zone 'America/Sao_Paulo')::date as today;
+update ml_private.fiscal_snapshot_agenda set dispatch_at=(
+  (select today-1 from window_bounds)::timestamp at time zone 'America/Sao_Paulo'
+) where external_order_id='1005';
+update ml_private.fiscal_agenda set dispatch_at=(
+  (select today+7 from window_bounds)::timestamp at time zone 'America/Sao_Paulo'
+)-interval '1 second';
+update orders set created_at=now()-interval '35 days' where external_order_id='1001';
+update ml_private.fiscal_snapshot_agenda set shipment_status='shipped' where external_order_id='1006';
+set local role authenticated;
+select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,'')),2::bigint,'both ends of the window include paid orders, posted shipments excluded');
+select is((select external_order_id from fiscal_queue(md5('inv-org')::uuid,0,1,'')),'1005','filter before limit, yesterday at midnight in Brazil');
+select is((select external_order_id from fiscal_queue(md5('inv-org')::uuid,0,1,
+ (select queue_cursor from fiscal_queue(md5('inv-org')::uuid,0,1,'')))),'1001','old order with deadline on final evening in Brazil');
+reset role;
+update ml_private.fiscal_snapshot_agenda set dispatch_at=dispatch_at-interval '1 second' where external_order_id='1005';
+update ml_private.fiscal_agenda set dispatch_at=dispatch_at+interval '1 second';
+update ml_private.snapshots set updated=now()-interval '35 days' where id='1006';
+update ml_private.fiscal_snapshot_agenda set shipment_status=null where external_order_id='1006';
+set local role authenticated;
+select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,'')),0::bigint,'both outside dates and historic sales without deadlines excluded');
+select is((select missing_paid from fiscal_queue_coverage(md5('inv-org')::uuid)),0::bigint,'coverage uses same date and status filters');
+select is((select count(*) from fiscal_queue(md5('inv-org')::uuid)),5::bigint,'historical offset-only query stays available');
 select * from finish();
 rollback;

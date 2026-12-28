@@ -1,12 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { discoverSales } from './discovery.ts';
+import { discoveryStart, discoverSales } from './discovery.ts';
 
 const from=Date.parse('2026-01-01T00:00:00.123Z'),to=from+2*86400000;
 const iso=ms=>new Date(ms).toISOString();
 const order=id=>({id,seller:{id:42},status:'paid',shipping:{id:77},date_created:iso(from)});
 const page=(results,total=results.length,offset=0)=>Response.json({results,paging:{offset,limit:50,total}});
 const search=path=>new URL(path,'https://example.invalid').searchParams;
+
+test('início da descoberta muda à meia-noite de São Paulo, inclusive na virada do ano e em ano bissexto',()=>{
+  for(const [through,start] of [
+    ['2026-01-01T02:59:59.999Z','2025-12-30T03:00:00.000Z'],
+    ['2026-01-01T03:00:00.000Z','2025-12-31T03:00:00.000Z'],
+    ['2024-03-01T15:42:17.123Z','2024-02-29T03:00:00.000Z'],
+  ])assert.equal(iso(discoveryStart(Date.parse(through))),start);
+});
 
 test('consulta somente pedidos por criação e salva apenas dados fiscais, mesmo sem catálogo',async()=>{
   const batches=[];
