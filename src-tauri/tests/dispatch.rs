@@ -43,6 +43,11 @@ fn pdf(pages: &[(u32, u32, &str)]) -> String {
 }
 
 fn powershell(script: &str, input: serde_json::Value) -> String {
+    powershell_status(script, input, true)
+}
+
+fn powershell_status(script: &str, input: serde_json::Value, success: bool) -> String {
+    assert!(script.encode_utf16().count() + script.matches('"').count() < 32_000);
     let mut child = Command::new("powershell.exe")
         .args([
             "-NoLogo",
@@ -66,7 +71,7 @@ fn powershell(script: &str, input: serde_json::Value) -> String {
     let output = child.wait_with_output().unwrap();
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(
-        output.status.success(),
+        output.status.success() == success,
         "{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr)
     );
@@ -88,9 +93,9 @@ $pages = [Console]::In.ReadToEnd() | ConvertFrom-Json
 }
 
 #[test]
-fn previews_first_page_and_draws_every_pdf_page_and_png_in_order() {
+fn previews_first_pdf_page_and_draws_only_sheet_pngs_in_order() {
     let first = pdf(&[(1440, 720, "1 0 0"), (72, 144, "0 1 0")]);
-    let second = pdf(&[(72, 72, "0 0 1"), (3600, 72, "1 1 0")]);
+    let second = pdf(&[(3600, 72, "1 1 0")]);
     let preview = powershell(SCRIPT, json!({"mode": "preview", "page": first}));
     let png = STANDARD.decode(&preview).unwrap();
     assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
@@ -100,13 +105,14 @@ fn previews_first_page_and_draws_every_pdf_page_and_png_in_order() {
     assert!((4_990_000..=5_000_000).contains(&(width * height)));
     assert!(width.abs_diff(2 * height) <= 1);
 
+    let long_edge = powershell(SCRIPT, json!({"mode": "preview", "page": second}));
     check_print(
-        json!([first, preview, second]),
+        json!([preview, long_edge]),
         r#"
 Add-PrintBatch $pages
-$colors = @('FF0000', '00FF00', 'FF0000', '0000FF', 'FFFF00')
+$colors = @('FF0000', 'FFFF00')
 if ($printPages.Count -ne $colors.Count) { throw 'Wrong page count' }
-if ((Use-PrintPage $printPages[4]) -ne (8192 * 163)) { throw 'Wrong scaling on long edge' }
+if ((Use-PrintPage $printPages[1]) -ne (8192 * 163)) { throw 'Wrong scaling on long edge' }
 $canvas = [Drawing.Bitmap]::new(200, 200)
 $graphics = [Drawing.Graphics]::FromImage($canvas)
 try {
@@ -134,19 +140,54 @@ try {
 }
 
 #[test]
-fn rejects_expanded_batch_before_printing_instead_of_truncating() {
-    let small = pdf(&[(72, 72, "1 0 0")]);
-    let hundred = pdf(&[(72, 72, "0 0 1"); 100]);
+fn zebra_preflight_requires_a_unique_online_zd220_driver_without_gdi() {
+    let request = json!({"mode": "print", "kind": "label", "pages": []});
+    let check = |driver: &str, port: &str, offline: bool, count: usize, success: bool| {
+        let script = format!(
+            r#"
+function Get-CimInstance($ClassName) {{
+    if ($ClassName -ne 'Win32_Printer') {{ throw 'class' }}
+    for ($i = 0; $i -lt {count}; $i++) {{
+        [pscustomobject]@{{ Name='Expedição ZD220'; DriverName='{driver}'; PortName='{port}'; WorkOffline=${offline} }}
+    }}
+}}
+{SCRIPT}"#
+        );
+        powershell_status(&script, request.clone(), success)
+    };
+    let driver = "ZDesigner ZD220-203dpi ZPL";
+    assert_eq!(
+        check(driver, "USB001", false, 1, true),
+        "QUEUE Expedição ZD220"
+    );
+    for bad in [
+        "Generic / Text Only",
+        "ZDesigner ZD220 EPL",
+        "Zebra ZD2200",
+        "ZDesigner ZD230",
+    ] {
+        assert!(check(bad, "USB001", false, 1, false).starts_with("ERRO "));
+    }
+    for (port, offline, count) in [
+        ("FILE:", false, 1),
+        ("USB001", true, 1),
+        ("USB001", false, 2),
+        ("USB001", false, 0),
+    ] {
+        assert!(check(driver, port, offline, count, false).starts_with("ERRO "));
+    }
+}
+
+#[test]
+fn rejects_pdf_in_sheet_batch_before_printing() {
     check_print(
-        json!([small, hundred]),
+        json!([pdf(&[(72, 72, "1 0 0")])]),
         r#"
 try {
     Add-PrintBatch $pages
-    throw 'Accepted too many pages'
+    throw 'Accepted PDF'
 } catch {
-    if ($failure -notlike '*100 páginas*' -or $printPages.Count -ne 1 -or $pageIndex -ne 0) {
-        throw
-    }
+    if ($failure -notlike '*abrir a imagem*' -or $printPages.Count -ne 0) { throw }
 }
 "#,
     );
@@ -154,8 +195,12 @@ try {
 
 #[test]
 fn rejects_oversized_rasters_before_retaining_the_next_page() {
+    let png = powershell(
+        SCRIPT,
+        json!({"mode": "preview", "page": pdf(&[(72,72,"0 0 1")])}),
+    );
     check_print(
-        json!([pdf(&[(72, 72, "0 0 1")])]),
+        json!([png]),
         r#"
 Add-PrintBatch $pages
 if ($totalPixels -ne (203 * 203) -or $totalBytes -ne $printPages[0].Length) { throw 'Wrong totals' }

@@ -17,17 +17,21 @@ await import('./index.ts');
 hooks.deregister();
 
 const id='00000000-0000-0000-0000-000000000001';
+const secondId='00000000-0000-0000-0000-000000000002';
 const cached={shipment_id:'55',dispatch_at:'2026-12-22T21:00:00.000Z',label_available_at:'2026-12-22T13:00:00.000Z',
   shipment_status:'delivered',shipment_substatus:'picked_up',logistic_type:'drop_off',
   checked_at:new Date().toISOString(),sla_checked_at:new Date().toISOString(),remote_order_status:'paid'};
-async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,extra={},allowed=true}={}){
-  const paths=[],writes=[],searches=[];
+async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,extra={},allowed=true,label,secondShipment}={}){
+  const paths=[],writes=[],searches=[],labels=[];
   const db=async (sql,...params)=>{
     const query=sql.join('?');
     if(query.includes('from organization_members'))return allowed?[{}]:[];
     if(query.includes('from jsonb_to_recordset'))return JSON.parse(params[1]);
-    if(query.includes('from public.orders'))return [{id,marketplace_account_id:'account',external_order_id:'11',
-      source:'order',status:'paid',snapshot_kind:'order',snapshot_shipment_id:null,agenda:null,...local}];
+    if(query.includes('from public.orders')){
+      const row={id,marketplace_account_id:'account',external_order_id:'11',
+        source:'order',status:'paid',snapshot_kind:'order',snapshot_shipment_id:null,agenda:null,...local};
+      return secondShipment?[row,{...row,id:secondId,external_order_id:'13'}]:[row];
+    }
     if(query.includes('integration_provider_configurations'))return [{decrypted_secret:JSON.stringify({
       clientId:'test',clientSecret:'test',redirect:'https://test.invalid',encryptionKey:'test'})}];
     if(query.includes('from ml_private.accounts'))return [{account:id,seller:12,expires_at:Date.now()+3600000}];
@@ -36,7 +40,7 @@ async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,e
     throw Error('unexpected SQL: '+query);
   };
   globalThis.fakeDatabase=Object.assign(db,{end:async()=>{},json:JSON.stringify});
-  globalThis.fetch=async url=>{
+  globalThis.fetch=async (url,options)=>{
     const {pathname:path,searchParams}=new URL(url);
     if(path==='/auth/v1/user')return Response.json({id});
     paths.push(path);
@@ -46,19 +50,24 @@ async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,e
         results:[{seller:{id:12},id:11,status:'cancelled',shipping:{id:55},date_created:searchParams.get('order.date_created.to')}]});
     }
     if(path==='/orders/11')return Response.json({id:11,seller:{id:12},status:'paid',shipping:{id:55},...remote});
+    if(path==='/orders/13')return Response.json({id:13,seller:{id:12},status:'paid',shipping:{id:secondShipment}});
+    if(path==='/shipments/56')return Response.json({id:56,sender_id:12,...shipment});
     if(path==='/shipments/55')return shipment instanceof Response?shipment:Response.json({id:55,sender_id:12,...shipment});
     if(path==='/shipments/55/sla')return sla instanceof Response?sla:Response.json(sla);
     if(path==='/packs/42')return Response.json(pack);
     if(path==='/users/12/invoices/orders/11')return new Response(null,{status:404});
     if(path==='/users/12/invoices/orders')return Response.json({id:101});
-    if(path==='/shipment_labels')return new Response('%PDF-1.4');
+    if(path==='/shipment_labels'){
+      labels.push({method:options.method,...Object.fromEntries(searchParams)});
+      return label?label(searchParams.get('response_type')):new Response('%PDF-1.4');
+    }
     throw Error('unexpected URL: '+url);
   };
   const token=btoa(JSON.stringify({sub:id,session_id:'test'}));
   const response=await handler(new Request('https://local.invalid',{method:'POST',headers:{authorization:'Bearer a.'+token+'.b'},
     body:JSON.stringify({org:id,action,orderIds:[id],force,...extra})}));
   const body=response.headers.get('content-type')==='application/pdf'?null:await response.json();
-  return {status:response.status,body,result:body?.results?.[0],paths,writes,searches};
+  return {status:response.status,body,result:body?.results?.[0],paths,writes,searches,labels};
 }
 
 test('agenda usa cache encerrado, exceto com force booleano, e retorna shipmentId',async()=>{
@@ -244,6 +253,53 @@ test('impressão confere envio, conta e estado antes de obter o PDF oficial uma 
     const result=await invoke('dispatch',{extra,shipment,...overrides});
     strictEqual(result.status>=400,true);
     strictEqual(result.paths.includes('/shipment_labels'),false);
+  }
+});
+
+const ready={status:'ready_to_ship',substatus:'ready_to_print'};
+const thermal={kind:'label',format:'zpl2',shipments:['55']};
+const zpl=Buffer.from('^XA^FDabc^FS^XZ');
+const label=format=>new Response(format==='zpl2'?zpl:'%PDF-1.4');
+
+test('lote ZPL2 recebe uma etiqueta oficial por envio sem baixar PDFs',async()=>{
+  for(const preview of [undefined,false]){
+    const extra={...thermal,preview,orderIds:[id,secondId],shipments:['55','56']};
+    const {status,labels,body}=await invoke('dispatch',{extra,shipment:ready,secondShipment:56,label});
+    strictEqual(status,200);
+    deepStrictEqual(labels,['55','56'].map(shipment_ids=>({method:'GET',shipment_ids,response_type:'zpl2'})));
+    deepStrictEqual(body.results,[
+      {shipment:'55',orders:[{id:'11',pack:null}],zpl2:zpl.toString('base64')},
+      {shipment:'56',orders:[{id:'13',pack:null}],zpl2:zpl.toString('base64')},
+    ]);
+  }
+});
+
+test('prévia de dois pedidos do mesmo envio inclui um único PDF oficial',async()=>{
+  const extra={...thermal,preview:true,orderIds:[id,secondId],shipments:['55','55']};
+  const {labels,body}=await invoke('dispatch',{extra,shipment:ready,secondShipment:55,label});
+  deepStrictEqual(labels,['zpl2','pdf'].map(response_type=>({method:'GET',shipment_ids:'55',response_type})));
+  deepStrictEqual(body.results,[{shipment:'55',orders:[{id:'11',pack:null},{id:'13',pack:null}],
+    zpl2:zpl.toString('base64'),pdf:btoa('%PDF-1.4')}]);
+});
+
+test('opções inválidas e prévia de vários envios falham antes de baixar etiquetas',async()=>{
+  for(const options of [{kind:'sheet'},{format:'png'},{format:null},{preview:'true'},{preview:1},
+    {format:undefined,preview:true},{preview:true,orderIds:[id,secondId],shipments:['55','56']}]){
+    const {status,paths,body}=await invoke('dispatch',{extra:{...thermal,...options},shipment:ready,
+      secondShipment:options.orderIds?56:undefined,label});
+    strictEqual(status,400);
+    deepStrictEqual(body,{error:'invalid_request'});
+    deepStrictEqual(paths,[]);
+  }
+});
+
+test('falha no ZPL2 ou PDF da prévia não expõe dados do provedor nem retorna etiqueta parcial',async()=>{
+  for(const failed of ['zpl2','pdf']){
+    const {status,body,labels}=await invoke('dispatch',{extra:{...thermal,preview:true},shipment:ready,
+      label:format=>format===failed?new Response('Nome e endereço',{status:failed==='pdf'?403:200}):label(format)});
+    strictEqual(status,503);
+    deepStrictEqual(body,{error:'invoice_service_unavailable'});
+    strictEqual(labels.length,failed==='pdf'?2:1);
   }
 });
 

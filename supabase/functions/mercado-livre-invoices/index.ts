@@ -273,9 +273,13 @@ Deno.serve(async request=>{
       return json({results});
     }
     if(action==='dispatch'){
-      const kind=body.kind,expected=body.shipments;
+      const {kind,shipments:expected,format,preview}=body;
       if((kind!=='sheet'&&kind!=='label')||!Array.isArray(expected)||expected.length!==ids.length||
-        !expected.every(validId)||new Set(expected).size>20)return json({error:'invalid_request'},400);
+        !expected.every(validId))return json({error:'invalid_request'},400);
+      const shipments=[...new Set(expected)];
+      if(shipments.length>20||(format!==undefined&&(kind!=='label'||format!=='zpl2'))||
+        (preview!==undefined&&(format!=='zpl2'||typeof preview!=='boolean'))||
+        (preview===true&&shipments.length!==1))return json({error:'invalid_request'},400);
       const remote=await mapInBatches(orders,5,async order=>{
         const value=await orderFor(order.external_order_id);
         const shipment=String(value.shipping?.id??'');
@@ -283,7 +287,7 @@ Deno.serve(async request=>{
           (order.snapshot_pack!=null&&String(value.pack_id)!==order.snapshot_pack))throw Error('dispatch_changed');
         return {id:order.external_order_id,shipment,value};
       });
-      const results=await mapInBatches([...new Set(expected)],4,async shipment=>{
+      const results=await mapInBatches(shipments,4,async shipment=>{
         const state=await shipmentFor(shipment);
         if(state.logisticType==='fulfillment'||state.shipmentStatus!=='ready_to_ship'||
           !['ready_to_print','printed'].includes(state.shipmentSubstatus??''))throw Error('dispatch_changed');
@@ -298,11 +302,14 @@ Deno.serve(async request=>{
           if((data.id!=null&&String(data.id)!==String(pack))||data.orders?.length!==members.length||
             members.some(row=>!data.orders!.some(order=>String(order.id)===row.id)))throw Error('incomplete_pack');
         }
-        // A single official PDF per shipment avoids relying on the provider's multi-label page order.
         const orders=rows.map(row=>({id:row.id,pack:row.value.pack_id==null?null:String(row.value.pack_id),
           ...(kind==='sheet'?pickingDetails(row.value):{})}));
-        const pdf=kind==='label'?await labelPage(await api('/shipment_labels?shipment_ids='+shipment+'&response_type=pdf')):undefined;
-        return {shipment,orders,pdf};
+        if(kind==='sheet')return {shipment,orders};
+        // Fetch each shipment separately so both formats refer to the same label.
+        const path='/shipment_labels?shipment_ids='+shipment+'&response_type=';
+        const zpl2=format==='zpl2'?await labelPage(await api(path+'zpl2'),'zpl2'):undefined;
+        const pdf=format===undefined||preview===true?await labelPage(await api(path+'pdf')):undefined;
+        return {shipment,orders,zpl2,pdf};
       });
       return json({results});
     }

@@ -50,9 +50,9 @@ vi.mock('../../src/lib/supabase', () => ({supabase: {
     };
   },
   rpc(name, args) {
-    if(name === 'fiscal_queue') {
-      const rows = query('select row_to_json(r) from (select * from fiscal_queue(' + literal(args.org_id) + '::uuid,' +
-        Number(args.result_offset) + ',' + Number(args.result_limit) + ')) r');
+    if(name === 'fiscal_day_queue' || name === 'fiscal_day_summary') {
+      const params = Object.entries(args).map(([k,v]) => k + ' => ' + literal(v)).join(',');
+      const rows = query('select row_to_json(r) from ' + name + '(' + params + ') r');
       return {data:rows ? rows.split('\n').map(row => JSON.parse(row)) : [],error:null};
     }
     query('select * from ' + name + '(' + Object.entries(args).map(([k,v]) => k + ' => ' + literal(typeof v === 'object' ? JSON.stringify(v) : v)).join(',') + ')');

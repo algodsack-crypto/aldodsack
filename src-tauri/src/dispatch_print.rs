@@ -1,8 +1,8 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-const MAX_FILES: usize = 20;
+const ZPL_LIMIT: usize = 2_000_000;
 const FILE_BASE64_LIMIT: usize = 8 * 1024 * 1024;
-const BATCH_BASE64_LIMIT: usize = 48 * 1024 * 1024;
+const MIB: usize = 1024 * 1024;
 
 #[derive(serde::Serialize)]
 #[serde(tag = "mode", rename_all = "lowercase")]
@@ -30,31 +30,209 @@ fn decode_page(page: &str, number: usize) -> Result<Vec<u8>, String> {
         .map_err(|_| format!("Base64 inválido no arquivo {number}."))
 }
 
-fn validate(kind: &str, pages: &[String]) -> Result<(), String> {
-    if !matches!(kind, "label" | "sheet") {
-        return Err("Tipo de impressão inválido. Use label ou sheet.".into());
+// Only inline label commands. Never allow control-prefix changes, downloads or stored formats.
+fn zpl_blocks(bytes: &[u8]) -> Option<usize> {
+    if bytes.iter().any(|&b| {
+        matches!(b, b'~' | 0x7f) || (b.is_ascii_control() && !matches!(b, b'\r' | b'\n' | b'\t'))
+    }) {
+        return None;
     }
-    if pages.len() > MAX_FILES {
-        return Err("O lote de impressão aceita até 20 arquivos.".into());
+    // SGD can be interleaved with ZPL on the same RAW connection.
+    if bytes.split(|&b| b == b'!').skip(1).any(|s| {
+        s.trim_ascii_start()
+            .get(..2)
+            .is_some_and(|v| v.eq_ignore_ascii_case(b"U1"))
+    }) {
+        return None;
     }
-    if pages.iter().map(String::len).sum::<usize>() > BATCH_BASE64_LIMIT {
-        return Err("O lote excede 48 MiB em base64.".into());
+    let mut commands = bytes.split(|&b| b == b'^');
+    if !commands.next()?.trim_ascii().is_empty() {
+        return None;
     }
+    let mut inside = false;
+    let mut blocks = 0;
+    for command in commands {
+        let (code, args) = command.split_at_checked(2)?;
+        match code {
+            b"XA" if !inside && args.trim_ascii().is_empty() => inside = true,
+            _ if !inside => return None,
+            b"XZ" if args.trim_ascii().is_empty() => {
+                blocks += 1;
+                inside = false;
+            }
+            b"CI" | b"LH" | b"LL" | b"LS" | b"LT" | b"PW" | b"PO" | b"PM" | b"FW" | b"MC" => {}
+            b"FO" | b"FT" | b"FD" | b"FH" | b"FP" | b"FR" | b"FB" | b"FX" | b"TB" | b"SN" => {}
+            b"FS" if args.trim_ascii().is_empty() => {}
+            b"CF" | b"GB" | b"GC" | b"GD" | b"GE" | b"GS" | b"LR" => {}
+            [b'A' | b'B', b'0'..=b'9' | b'A'..=b'Z'] => {}
+            b"GF" if args.starts_with(b"A,") => {}
+            b"PQ" if matches!(args.trim_ascii(), b"1" | b"1,0,1,Y" | b"1,0,1,N") => {}
+            _ => return None,
+        }
+    }
+    (!inside && blocks > 0).then_some(blocks)
+}
+
+fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, String> {
+    let (files, mib) = match kind {
+        "label" => (15, 40),
+        "sheet" => (20, 48),
+        _ => return Err("Tipo de impressão inválido. Use label ou sheet.".into()),
+    };
+    if pages.len() > files {
+        return Err(format!("O lote de impressão aceita até {files} arquivos."));
+    }
+    if pages.iter().map(String::len).sum::<usize>() > mib * MIB {
+        return Err(format!("O lote excede {mib} MiB em base64."));
+    }
+    let mut labels = Vec::new();
     for (index, page) in pages.iter().enumerate() {
         let number = index + 1;
         let bytes = decode_page(page, number)?;
-        if !bytes.starts_with(b"%PDF-") && !valid_png(&bytes) {
+        if kind == "label" {
+            if bytes.len() > ZPL_LIMIT {
+                return Err(format!(
+                    "Arquivo {number} excede 2.000.000 bytes de ZPL II."
+                ));
+            }
+            if bytes.windows(3).any(|cmd| cmd.eq_ignore_ascii_case(b"~DG")) {
+                return Err(format!(
+                    "Arquivo {number}: ~DG não permitido, inclusive em RAM. Use gráficos embutidos ^GFA."
+                ));
+            }
+            let blocks = zpl_blocks(&bytes).ok_or_else(|| {
+                format!("Arquivo {number} inválido. Use ZPL II puro com comandos de impressão permitidos.")
+            })?;
+            if blocks > 100 {
+                return Err(format!("Arquivo {number} excede 100 blocos ZPL II."));
+            }
+            labels.push(bytes);
+        } else if !valid_png(&bytes) {
             return Err(format!(
-                "Arquivo {number} inválido. Use PDF sem senha ou PNG de até 5 megapixels e 8192 pixels por lado."
+                "Arquivo {number} inválido. Use PNG de até 5 megapixels e 8192 pixels por lado."
             ));
         }
+    }
+    Ok(labels)
+}
+
+pub fn send(kind: &str, pages: &[String]) -> Result<(), String> {
+    let labels = validate(kind, pages)?;
+    if kind == "sheet" {
+        return run(Request::Print { kind, pages }).map(|_| ());
+    }
+    // PowerShell only discovers the device. ZPL never leaves Rust before WritePrinter.
+    #[cfg(windows)]
+    {
+        let queue = run(Request::Print { kind, pages: &[] })?;
+        print_raw(winspool::Printer::open(&queue)?, &labels)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = labels;
+        Err("A impressão direta está disponível apenas no Windows.".into())
+    }
+}
+
+#[cfg(any(windows, test))]
+trait RawPrinter {
+    fn start(&self) -> bool;
+    fn write(&self, bytes: &[u8]) -> Option<usize>;
+    fn end(&self) -> bool;
+    fn abort(&self);
+    fn close(self) -> bool;
+}
+
+#[cfg(any(windows, test))]
+fn print_raw(printer: impl RawPrinter, labels: &[Vec<u8>]) -> Result<(), String> {
+    let confirmed = labels.is_empty()
+        || (printer.start() && {
+            let complete = labels
+                .iter()
+                .all(|bytes| printer.write(bytes) == Some(bytes.len()))
+                && printer.end();
+            if !complete {
+                printer.abort();
+            }
+            complete
+        });
+    if !printer.close() || !confirmed {
+        return Err(
+            "Falha no envio RAW à Zebra ZD220. Confira a fila antes de repetir o lote.".into(),
+        );
     }
     Ok(())
 }
 
-pub fn send(kind: &str, pages: &[String]) -> Result<(), String> {
-    validate(kind, pages)?;
-    run(Request::Print { kind, pages }).map(|_| ())
+#[cfg(windows)]
+mod winspool {
+    use std::{ffi::c_void, ptr::null};
+
+    type Handle = *mut c_void;
+    #[repr(C)]
+    struct DocInfo {
+        name: *const u16,
+        output: *const u16,
+        datatype: *const u16,
+    }
+
+    #[link(name = "winspool")]
+    unsafe extern "system" {
+        fn OpenPrinterW(name: *const u16, handle: *mut Handle, defaults: *const c_void) -> i32;
+        fn StartDocPrinterW(handle: Handle, level: u32, info: *const DocInfo) -> u32;
+        fn WritePrinter(handle: Handle, data: *const u8, size: u32, written: *mut u32) -> i32;
+        fn EndDocPrinter(handle: Handle) -> i32;
+        fn AbortPrinter(handle: Handle) -> i32;
+        fn ClosePrinter(handle: Handle) -> i32;
+    }
+
+    pub(super) struct Printer(Handle);
+
+    impl Printer {
+        pub(super) fn open(queue: &str) -> Result<Self, String> {
+            let name: Vec<_> = queue.encode_utf16().chain([0]).collect();
+            let mut handle = std::ptr::null_mut();
+            if unsafe { OpenPrinterW(name.as_ptr(), &mut handle, null()) } == 0 {
+                return Err("Não foi possível abrir a fila da Zebra ZD220.".into());
+            }
+            Ok(Self(handle))
+        }
+    }
+
+    impl super::RawPrinter for Printer {
+        fn start(&self) -> bool {
+            let name: Vec<_> = "Expedição - Zebra ZD220\0".encode_utf16().collect();
+            let datatype: Vec<_> = "RAW\0".encode_utf16().collect();
+            let info = DocInfo {
+                name: name.as_ptr(),
+                output: null(),
+                datatype: datatype.as_ptr(),
+            };
+            // ZPL supplies its own page boundaries (^XA...^XZ).
+            unsafe { StartDocPrinterW(self.0, 1, &info) != 0 }
+        }
+
+        fn write(&self, bytes: &[u8]) -> Option<usize> {
+            let mut written = 0;
+            let size = u32::try_from(bytes.len()).ok()?;
+            let ok = unsafe { WritePrinter(self.0, bytes.as_ptr(), size, &mut written) };
+            (ok != 0).then_some(written as usize)
+        }
+
+        fn end(&self) -> bool {
+            unsafe { EndDocPrinter(self.0) != 0 }
+        }
+
+        fn abort(&self) {
+            unsafe {
+                AbortPrinter(self.0);
+            }
+        }
+
+        fn close(self) -> bool {
+            unsafe { ClosePrinter(self.0) != 0 }
+        }
+    }
 }
 
 pub fn preview(page: &str) -> Result<String, String> {
@@ -75,12 +253,17 @@ fn run(request: Request<'_>) -> Result<String, String> {
 
 #[cfg(any(windows, test))]
 fn parse_response(request: &Request<'_>, success: bool, response: &str) -> Result<String, String> {
-    let response = response.trim();
+    let response = response.trim_end_matches(['\r', '\n']);
     if let Some(error) = response.strip_prefix("ERRO ") {
         return Err(error.into());
     }
     match request {
-        Request::Print { .. } if success && response == "OK" => Ok(String::new()),
+        Request::Print { kind: "label", .. } if success => response
+            .strip_prefix("QUEUE ")
+            .filter(|name| !name.trim().is_empty() && !name.contains(['\r', '\n', '\0']))
+            .map(str::to_owned)
+            .ok_or_else(|| "Fila da Zebra ZD220 inválida.".into()),
+        Request::Print { kind: "sheet", .. } if success && response == "OK" => Ok(String::new()),
         Request::Print { .. } => {
             Err("Falha no serviço de impressão. Confira a fila antes de repetir.".into())
         }
@@ -143,7 +326,7 @@ mod tests {
 
     #[test]
     fn preview_accepts_only_raw_pdf_base64_within_the_file_limit() {
-        assert!(validate("label", &[PNG.into()]).is_ok());
+        assert!(validate("sheet", &[PNG.into()]).is_ok());
         for page in ["", PNG, "R0lGODlh"] {
             assert!(preview(page).unwrap_err().contains("PDF"));
         }
@@ -182,7 +365,19 @@ mod tests {
             assert!(parse_response(&preview, true, invalid).is_err());
         }
         assert!(parse_response(&preview, false, PNG).is_err());
-        assert!(parse_response(&preflight, true, "OK\r\n").is_ok());
+        assert_eq!(
+            parse_response(&preflight, true, "QUEUE Expedição\r\n").unwrap(),
+            "Expedição"
+        );
+        for invalid in ["OK", "QUEUE ", "QUEUE nome\nextra", "QUEUE a\0b"] {
+            assert!(parse_response(&preflight, true, invalid).is_err());
+        }
+        assert!(parse_response(&preflight, false, "QUEUE Zebra").is_err());
+        let sheet = Request::Print {
+            kind: "sheet",
+            pages: &[],
+        };
+        assert!(parse_response(&sheet, true, "OK\r\n").is_ok());
         assert!(parse_response(&preflight, false, "OK").is_err());
         assert!(parse_response(&preflight, true, PNG).is_err());
         assert_eq!(
@@ -233,7 +428,7 @@ mod tests {
 
     #[test]
     fn rejects_oversized_batch_before_decoding() {
-        let pages = vec!["A".repeat(BATCH_BASE64_LIMIT / 7 + 1); 7];
+        let pages = vec!["A".repeat(48 * MIB / 7 + 1); 7];
         assert!(validate("sheet", &pages).unwrap_err().contains("48 MiB"));
     }
 
@@ -245,12 +440,11 @@ mod tests {
         png.extend(1754_u32.to_be_bytes());
         let a4 = STANDARD.encode(&png);
         assert!(validate("sheet", &vec![a4.clone(); 20]).is_ok());
-        assert!(validate("label", &vec![pdf.clone(); 20]).is_ok());
+        assert!(validate("sheet", std::slice::from_ref(&pdf)).is_err());
         assert_eq!(
-            validate("label", &vec![pdf.clone(); 21]).unwrap_err(),
+            validate("sheet", &vec![a4.clone(); 21]).unwrap_err(),
             "O lote de impressão aceita até 20 arquivos."
         );
-        assert!(validate("sheet", &[pdf.clone(), a4]).is_ok());
 
         png[16..20].copy_from_slice(&u32::MAX.to_be_bytes());
         for invalid in [
@@ -261,8 +455,167 @@ mod tests {
             STANDARD.encode(png),
             "A".repeat(FILE_BASE64_LIMIT + 1),
         ] {
-            let error = validate("label", &[pdf.clone(), invalid]).unwrap_err();
+            let error = validate("sheet", &[a4.clone(), invalid]).unwrap_err();
             assert!(error.contains('2'));
+        }
+    }
+
+    const LABEL: &str = "^XA\r\n^FX ML^FS^CI28^LH0,0^FO10,20^A0N,24,24^FH^FDJoão^FS^BY2^BCN,90,Y,N,N^FD123^FS^GFA,1,1,1,FF^FS^XZ\r\n";
+
+    #[test]
+    fn labels_require_closed_inline_zpl_in_every_file() {
+        let valid = STANDARD.encode(LABEL);
+        for bad in [
+            "",
+            "PDF",
+            "%%%",
+            PNG,
+            &STANDARD.encode("%PDF-1.7"),
+            &STANDARD.encode("PK\x03\x04"),
+            &STANDARD.encode(" ^XA^FDhi^FS"),
+            &STANDARD.encode("^XA^XA^XZ^XZ"),
+            &STANDARD.encode("^XA^XZgarbage"),
+            &STANDARD.encode("^XZ^XA^XZ"),
+            &STANDARD.encode("^XA^XZ^XA"),
+            &STANDARD.encode("^XA^FD\0^FS^XZ"),
+        ] {
+            assert!(
+                validate("label", &[valid.clone(), bad.into()])
+                    .unwrap_err()
+                    .contains('2')
+            );
+        }
+        for cmd in [
+            "^JUS",
+            "^JUF",
+            "~JR",
+            "~JA",
+            "^NC",
+            "^ND",
+            "^NN",
+            "^ID",
+            "^DF",
+            "^XF",
+            "^XGR:A.GRF",
+            "^CC!",
+            "^CT!",
+            "^CD!",
+            "~DGE:A.GRF,1,1,FF",
+            "^GFB,1,1,1,X",
+            "^PQ999",
+            "^A@",
+            "^FL",
+            "^FSjunk",
+            "^FDok\r\n! U1 setvar",
+            "^FX~jr",
+            "^FD^JU",
+            "^ZZ",
+        ] {
+            let page = STANDARD.encode(format!("^XA{cmd}^FS^XZ"));
+            assert!(validate("label", &[page]).is_err(), "{cmd}");
+        }
+        let ram = STANDARD.encode("^XA~DGR:A.GRF,1,1,FF^XGR:A.GRF^FS^XZ");
+        assert!(validate("label", &[ram]).unwrap_err().contains("~DG"));
+    }
+
+    #[test]
+    fn zpl_limits_apply_per_shipment_and_per_batch() {
+        let hundred = STANDARD.encode(LABEL.repeat(100));
+        assert!(validate("label", &vec![hundred.clone(); 15]).is_ok());
+        assert!(
+            validate("label", &vec![hundred; 16])
+                .unwrap_err()
+                .contains("15")
+        );
+        assert!(
+            validate("label", &[STANDARD.encode(LABEL.repeat(101))])
+                .unwrap_err()
+                .contains("100")
+        );
+        let mut data = format!("^XA^FD{}^FS^XZ", "A".repeat(ZPL_LIMIT - 12));
+        assert_eq!(data.len(), ZPL_LIMIT);
+        assert!(validate("label", &[STANDARD.encode(&data)]).is_ok());
+        data.push('\n');
+        assert!(
+            validate("label", &[STANDARD.encode(data)])
+                .unwrap_err()
+                .contains("2.000.000")
+        );
+        assert!(
+            validate("label", &vec!["A".repeat(40 * MIB / 15 + 1); 15])
+                .unwrap_err()
+                .contains("40 MiB")
+        );
+    }
+
+    #[derive(Default)]
+    struct MockPrinter {
+        fail: &'static str,
+        events: std::cell::RefCell<Vec<&'static str>>,
+        data: std::cell::RefCell<Vec<Vec<u8>>>,
+    }
+
+    impl MockPrinter {
+        fn record(&self, event: &'static str) -> bool {
+            self.events.borrow_mut().push(event);
+            self.fail != event
+        }
+    }
+
+    impl RawPrinter for &MockPrinter {
+        fn start(&self) -> bool {
+            self.record("start")
+        }
+        fn write(&self, bytes: &[u8]) -> Option<usize> {
+            self.data.borrow_mut().push(bytes.to_vec());
+            self.record("write")
+                .then_some(bytes.len() - usize::from(self.fail == "short"))
+        }
+        fn end(&self) -> bool {
+            self.record("end")
+        }
+        fn abort(&self) {
+            self.record("abort");
+        }
+        fn close(self) -> bool {
+            self.record("close")
+        }
+    }
+
+    #[test]
+    fn raw_preflight_and_single_ordered_job_require_confirmation() {
+        let printer = MockPrinter::default();
+        print_raw(&printer, &[]).unwrap();
+        assert_eq!(printer.events.take(), ["close"]);
+        let failed = MockPrinter {
+            fail: "close",
+            ..Default::default()
+        };
+        assert!(print_raw(&failed, &[]).is_err());
+        assert_eq!(failed.events.take(), ["close"]);
+        let first = format!(" \r\n{LABEL}{LABEL}");
+        let second = b"^XA^FDJos\xe9^FS^XZ";
+        let labels =
+            validate("label", &[STANDARD.encode(&first), STANDARD.encode(second)]).unwrap();
+        print_raw(&printer, &labels).unwrap();
+        assert_eq!(
+            printer.events.take(),
+            ["start", "write", "write", "end", "close"]
+        );
+        assert_eq!(printer.data.take(), [first.into_bytes(), second.to_vec()]);
+        for (fail, expected) in [
+            ("start", "start close"),
+            ("write", "start write abort close"),
+            ("short", "start write abort close"),
+            ("end", "start write write end abort close"),
+            ("close", "start write write end close"),
+        ] {
+            let printer = MockPrinter {
+                fail,
+                ..Default::default()
+            };
+            assert!(print_raw(&printer, &labels).is_err());
+            assert_eq!(printer.events.take().join(" "), expected);
         }
     }
 }

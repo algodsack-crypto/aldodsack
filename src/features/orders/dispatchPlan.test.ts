@@ -33,12 +33,13 @@ it('ordena por pedidos, mantém variações distintas, une o carrinho e põe mis
 it('preserva todas as 286 etiquetas mesmo com a resposta fora de ordem',async()=>{
   const list=Array.from({length:286},(_,i)=>sale(String(i+1),String(i%7)));
   const {parcels}=plan(list);
-  const pdf=(id:string)=>btoa('%PDF-1.4 '+id);
+  const zpl2=(id:string)=>btoa('^XA^FD'+id+'^FS^XZ');
   invoke.mockImplementation(async(_fn,{body})=>({data:{results:body.shipments.toReversed().map((shipment:string)=>
-    ({shipment,pdf:pdf(shipment),orders:[{id:shipment}]}))}}));
-  const pages=await printPages('org','label',parcels,()=>true,()=>{});
-  expect(pages).toEqual(parcels.map(p=>pdf(p.shipment)));
+    ({shipment,zpl2:zpl2(shipment),orders:[{id:shipment}]}))}}));
+  const {pages}=await printPages('org','label',parcels,()=>true,()=>{});
+  expect(pages).toEqual(parcels.map(p=>zpl2(p.shipment)));
   expect(invoke).toHaveBeenCalledTimes(15);
+  expect(invoke.mock.calls.every(([,request])=>request.body.format==='zpl2'&&!request.body.preview)).toBe(true);
   expect(dispatchBatches(parcels).every(batch=>batch.length<=20)).toBe(true);
 });
 
@@ -49,4 +50,13 @@ it('interrompe se pedido, quantidade ou envio não conferir',()=>{
   expect(()=>checkBlock(parcel,results,'sheet')).toThrow(/Confira/);
   expect(()=>checkBlock(parcel,[],'label')).toThrow(/Confira/);
   expect(()=>checkBlock(parcel,[{...results[0],orders:[]}],'sheet')).toThrow(/Confira/);
+});
+
+it('a referência em PDF da prévia nunca entra na fila ZPL II',async()=>{
+  const {parcels}=plan([sale('55','Manta')]);
+  const zpl2=btoa('^XA^FO10,10^FD55^FS^XZ'),pdf=btoa('%PDF-1.4 visual');
+  invoke.mockResolvedValue({data:{results:[{shipment:'55',orders:[{id:'55'}],zpl2,pdf}]}});
+  const batch=await printPages('org','label',parcels,()=>true,()=>{},true);
+  expect(batch).toEqual({pages:[zpl2],previewPdf:pdf});
+  expect(invoke.mock.calls[0][1].body).toMatchObject({format:'zpl2',preview:true,shipments:['55']});
 });

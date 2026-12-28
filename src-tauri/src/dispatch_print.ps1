@@ -4,13 +4,6 @@ $ErrorActionPreference = 'Stop'
 $printPages = [Collections.Generic.List[byte[]]]::new()
 $pageIndex = $totalPixels = $totalBytes = 0
 
-function Assert-PageCount([long] $additional) {
-    if ($printPages.Count + $additional -gt 100) {
-        $script:failure = 'O lote excede 100 páginas após a expansão dos PDFs. Divida o lote.'
-        throw 'pages'
-    }
-}
-
 # Keep only encoded PNGs between preflight and printing. GDI+ needs the stream while drawing.
 function Use-PrintPage([byte[]] $bytes, $argsPage) {
     $stream = [IO.MemoryStream]::new($bytes, $false)
@@ -78,7 +71,7 @@ function Convert-PdfPage($pdf, $index, $asAction, $location) {
     }
 }
 
-function Convert-Pdf([byte[]] $bytes, $number, [switch] $Preview) {
+function Convert-Pdf([byte[]] $bytes) {
     $script:failure = 'Não foi possível iniciar o renderizador de PDF do Windows.'
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $pdfType = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType=WindowsRuntime]
@@ -91,22 +84,16 @@ function Convert-Pdf([byte[]] $bytes, $number, [switch] $Preview) {
         $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
         $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
     }
-    $script:failure = "Não foi possível abrir o PDF $number. Use um PDF válido sem senha."
+    $script:failure = "Não foi possível abrir o PDF 1. Use um PDF válido sem senha."
     $source = $null
     try {
         $source = [IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream([IO.MemoryStream]::new($bytes, $false))
         $operation = $pdfType::LoadFromStreamAsync($source)
         $task = $asTask.MakeGenericMethod($pdfType).Invoke($null, @($operation))
         $pdf = $task.GetAwaiter().GetResult()
-        $count = $pdf.PageCount
-        if ($count -lt 1) { throw 'empty' }
-        if (!$Preview) { Assert-PageCount $count }
-        for ($index = 0; $index -lt $count; $index++) {
-            $location = "página $($index + 1) do PDF $number"
-            $png = Convert-PdfPage $pdf $index $asAction $location
-            if ($Preview) { return ,$png }
-            Add-PrintPage $png $location
-        }
+        if ($pdf.PageCount -lt 1) { throw 'empty' }
+        $png = Convert-PdfPage $pdf 0 $asAction 'página 1 do PDF 1'
+        return ,$png
     } finally {
         if ($source) { $source.Dispose() }
     }
@@ -118,12 +105,7 @@ function Add-PrintBatch($pages) {
         $number++
         $script:failure = "Não foi possível decodificar o arquivo $number."
         $bytes = [Convert]::FromBase64String($encoded)
-        if ($bytes[0] -eq 0x25) {
-            Convert-Pdf $bytes $number
-        } else {
-            Assert-PageCount 1
-            Add-PrintPage $bytes "página do arquivo $number"
-        }
+        Add-PrintPage $bytes "página do arquivo $number"
     }
 }
 
@@ -148,7 +130,7 @@ try {
     if ($request.mode -eq 'preview') {
         $failure = 'Não foi possível decodificar o PDF da prévia.'
         $bytes = [Convert]::FromBase64String($request.page)
-        $png = Convert-Pdf $bytes 1 -Preview
+        $png = Convert-Pdf $bytes
         $failure = 'Não foi possível codificar a prévia em PNG.'
         [Console]::WriteLine([Convert]::ToBase64String($png))
         return
@@ -164,7 +146,6 @@ try {
     }
 
     $failure = "Não foi possível consultar a fila da $model no Windows."
-    Add-Type -AssemblyName System.Drawing
     $queues = @(Get-CimInstance -ClassName Win32_Printer | Where-Object {
         $_.Name -match $pattern -or $_.DriverName -match $pattern
     })
@@ -182,8 +163,17 @@ try {
         throw 'queue'
     }
     $failure = "A fila da $model está indisponível. Confira a conexão e o driver."
-    if (!$queue.Name -or $queue.WorkOffline -or $queue.PrinterStatus -eq 7 -or
+    if (!$queue.Name -or !$queue.PortName -or $queue.WorkOffline -or $queue.PrinterStatus -in 6,7 -or
         $queue.PortName -match '^(FILE|PORTPROMPT|NUL):?$') { throw 'queue' }
+    if ($request.kind -eq 'label') {
+        $failure = 'Confira o driver ZPL da Zebra ZD220 no Windows.'
+        if ($queue.DriverName -notmatch $zebra -or $queue.DriverName -notmatch '\b(ZDesigner|Zebra)\b' -or
+            $queue.DriverName -match '(?<![a-z0-9])EPL2?(?![a-z0-9])' -or $request.pages.Count) { throw 'driver' }
+        [Console]::WriteLine('QUEUE ' + $queue.Name)
+        return
+    }
+
+    Add-Type -AssemblyName System.Drawing
     $document = [Drawing.Printing.PrintDocument]::new()
     $settings = $document.PrinterSettings
     $settings.PrinterName = $queue.Name
@@ -194,13 +184,11 @@ try {
     $document.PrintController = [Drawing.Printing.StandardPrintController]::new()
     $document.OriginAtMargins = $false
     $document.DocumentName = 'Expedição - ' + $model
-    if ($request.kind -eq 'sheet') {
-        $failure = 'O driver da Brother DCP-T530DW precisa oferecer papel A4.'
-        $paper = $settings.PaperSizes | Where-Object { $_.Kind -eq 'A4' } | Select-Object -First 1
-        if (!$paper) { throw 'A4' }
-        $document.DefaultPageSettings.PaperSize = $paper
-        $document.DefaultPageSettings.Landscape = $false
-    }
+    $failure = 'O driver da Brother DCP-T530DW precisa oferecer papel A4.'
+    $paper = $settings.PaperSizes | Where-Object { $_.Kind -eq 'A4' } | Select-Object -First 1
+    if (!$paper) { throw 'A4' }
+    $document.DefaultPageSettings.PaperSize = $paper
+    $document.DefaultPageSettings.Landscape = $false
     $failure = "Área imprimível inválida na $model. Confira o papel configurado no driver."
     $area = $document.DefaultPageSettings.PrintableArea
     if ($area.Width -le 0 -or $area.Height -le 0) { throw 'paper' }

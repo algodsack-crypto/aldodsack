@@ -41,12 +41,12 @@ it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => 
   expect(actions.onCancel).not.toHaveBeenCalled();
 });
 
-it('Zebra inclui todas as páginas dos PDFs sem tratar a quantidade de envios como páginas', () => {
+it('Zebra distingue o ZPL II do PDF de referência sem tratar a quantidade de envios como páginas', () => {
   render(<DispatchPreview preview={{ ...preview, count: 2, total: 2, image }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
   expect(screen.getByText('2 envios')).toBeTruthy();
-  expect(screen.getByText('2 PDFs')).toBeTruthy();
-  expect(screen.getByText('Todas as páginas')).toBeTruthy();
-  expect(screen.getByText(/prévia mostra apenas a primeira página a imprimir/i)).toBeTruthy();
+  expect(screen.getByText('2 arquivos ZPL II')).toBeTruthy();
+  expect(screen.getByText('Impressão em ZPL II')).toBeTruthy();
+  expect(screen.getByText(/Prévia da primeira etiqueta do lote/i)).toBeTruthy();
   expect(screen.getByRole('img', { name: /Envio 1 de 2/ })).toBeTruthy();
   expect(screen.queryByText(/Página 1 de 2|2 páginas/i)).toBeNull();
   expect(confirmButton().textContent).toBe('Confirmar impressão do lote completo');
@@ -57,8 +57,8 @@ it('Zebra retoma pelo envio seguinte e distingue a reimpressão completa da parc
   const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
   const { rerender } = render(<DispatchPreview preview={{ ...data, from: 2 }} {...actions} />);
   expect(screen.getByText('Envio 3 de 3')).toBeTruthy();
-  expect(screen.getByText('1 PDF')).toBeTruthy();
-  expect(screen.getByText(/de cada PDF restante/)).toBeTruthy();
+  expect(screen.getByText('1 arquivo ZPL II')).toBeTruthy();
+  expect(screen.getByText(/versão em PDF do mesmo envio/)).toBeTruthy();
   expect(confirmButton().textContent).toBe('Confirmar reimpressão do restante do lote');
   expect(confirmButton().getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
 
