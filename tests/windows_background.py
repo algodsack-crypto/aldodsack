@@ -78,15 +78,17 @@ def wait_for(process, condition, description, timeout=10):
 
 
 def smoke():
+    started = time.monotonic()
     with launch() as app:
         def visible_main():
             hwnd = find_window(app.pid, title=TITLE)
             if hwnd and user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd):
                 return hwnd
 
-        main = wait_for(app, visible_main, "abrir a janela principal", timeout=45)
+        # The disposable runner also has to initialize a fresh WebView2 profile.
+        main = wait_for(app, visible_main, "abrir a janela principal", timeout=85)
         wait_for(app, lambda: find_window(app.pid, class_name="tray_icon_app"), "iniciar a bandeja")
-        print("Janela e bandeja prontas", flush=True)
+        print(f"Janela e bandeja prontas em {time.monotonic() - started:.1f}s", flush=True)
 
         def close_to_tray(message, command):
             print(f"Fechando janela via {message:#x}", flush=True)

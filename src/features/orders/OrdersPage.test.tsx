@@ -1,5 +1,5 @@
 import {dispatchGroups,dispatchSummary,type AgendaResult} from './dispatchAgenda';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import OrdersPage, { agendaBucket, agendaRefreshQueue, cachedAgenda, fiscalPages, labelState, localDay, type Order } from './OrdersPage';
@@ -15,18 +15,19 @@ const orders=[
   {id:'d',external_order_id:'104',channel:'ML',status:'paid',customer_name:'Full'},
 ];
 const invoke=vi.hoisted(()=>vi.fn());
+const queue=vi.fn(()=>orders);
 const coverage=vi.fn(()=>({missing_paid:2,insufficient_stock:1,unmapped_line:1}));
 vi.mock('../../lib/supabase',()=>({supabase:{
   functions:{invoke},
   rpc:(name:string,args:Record<string,unknown>)=>name==='fiscal_queue'
-    ?Promise.resolve({data:args.org_id==='first'&&args.result_offset===0?orders:[],error:null})
+    ?Promise.resolve({data:args.org_id==='first'&&args.result_offset===0?queue():[],error:null})
     :name==='fiscal_queue_coverage'?Promise.resolve({data:[coverage()],error:null})
     :Promise.resolve({data:{order:{currency:'BRL',total_minor:0},customer:null,items:[],payments:[],shipments:[],returns:[],refunds:[],notes:[],events:[]},error:null}),
   from:(table:string)=>({select:()=>({order(){return this},range(from:number){return Promise.resolve({data:table==='organizations'
     ?[{id:'first',name:'Loja A'}].slice(from,from+1):[],error:null})}})}),
 }}));
 
-afterEach(()=>{cleanup();invoke.mockReset();for(const key of ['dispatch_at','shipment_status','logistic_type','agenda_checked_at'] as const)
+afterEach(()=>{cleanup();vi.useRealTimers();invoke.mockReset();queue.mockReset();for(const key of ['dispatch_at','shipment_status','logistic_type','agenda_checked_at'] as const)
   delete (orders[0] as Order)[key]});
 
 it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
@@ -174,6 +175,119 @@ it('avisa quando a consulta dos prazos falha em vez de mostrar dias vazios sem e
   render(<OrdersPage/>);
   expect(await screen.findByRole('alert')).toHaveProperty('textContent',expect.stringContaining('4 venda(s)'));
   expect(screen.queryByRole('tab',{name:/Sem prazo/})).toBeNull();
+});
+
+const advance=(ms:number)=>act(()=>vi.advanceTimersByTimeAsync(ms));
+const refresh=()=>act(async()=>screen.getByRole('button',{name:'Atualizar'}).click());
+const requests=()=>invoke.mock.calls.map(([,options])=>options.body);
+
+async function partialRefresh(failure:'agenda'|'missing'|'accounts'|'discover'|'status'){
+  vi.useFakeTimers({now:new Date(`${today}T12:00:00Z`)});
+  queue.mockReturnValue(orders.slice(0,3));
+  let manual=false;
+  invoke.mockImplementation(async(_name,{body})=>{
+    if(manual&&body.action===failure&&(failure==='accounts'||failure==='discover'))return {error:Error(failure)};
+    if(body.action==='accounts')return {data:{accountIds:['store'],through:Date.now()}};
+    if(body.action==='discover')return {data:{count:1}};
+    if(!manual&&failure==='status'&&body.action==='status')await new Promise(resolve=>setTimeout(resolve,1_000));
+    // Amanhã fica fora da consulta periódica de status da página visível.
+    const results=body.orderIds.flatMap((id:string)=>{
+      const external=orders.find(row=>row.id===id)!.external_order_id;
+      if(body.action==='status')return [manual&&failure==='status'&&id==='b'
+        ?{orders:[external],error:'Consulta indisponível'}:{orders:[external],invoice:{status:'authorized'}}];
+      if(manual&&id==='b'){
+        if(failure==='agenda')return [{orders:[external],error:'Prazo indisponível.'}];
+        if(failure==='missing'||failure==='discover')return [];
+      }
+      return [{orders:[external],dispatchAt:`${tomorrow}T15:00:00-03:00`,shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed'}];
+    });
+    return {data:{results}};
+  });
+  const view=render(<OrdersPage/>);
+  await act(async()=>{});
+  expect(screen.getByRole('tab',{name:'Amanhã 2'})).toBeTruthy();
+  manual=true;
+  await refresh();
+  manual=false;
+  expect(screen.getByText(/Atualização parcial/).textContent).toContain('1 minuto');
+  expect(screen.getByRole('tab',{name:'Amanhã 2'})).toBeTruthy();
+  expect(requests().some(body=>body.action==='emit')).toBe(false);
+  invoke.mockClear();
+  queue.mockClear();
+  coverage.mockClear();
+  return view;
+}
+
+it.each(['agenda','missing'] as const)('repete só o prazo com falha (%s) e o status pago, 60 s após cada erro',async failure=>{
+  await partialRefresh(failure);
+  const agenda={org:'first',action:'agenda',force:true,orderIds:['b']};
+  invoke.mockImplementationOnce(async()=>{
+    await new Promise(resolve=>setTimeout(resolve,5_000));
+    return {error:Error('agenda_unavailable')};
+  });
+  await advance(59_999);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
+  await advance(1);
+  expect(requests()).toEqual([agenda]);
+  await advance(5_000);
+  expect(screen.getByText(/Atualização parcial/).textContent).toContain('1 minuto');
+  expect(screen.getByRole('tab',{name:'Amanhã 2'})).toBeTruthy();
+  await advance(59_999);
+  expect(requests()).toEqual([agenda]);
+  expect(queue).toHaveBeenCalledTimes(1);
+  await advance(1);
+  expect(requests()).toEqual([agenda,agenda,{org:'first',action:'status',orderIds:['b']}]);
+  expect(screen.getByText(/Fila do período atualizada/)).toBeTruthy();
+  expect(screen.queryByText(/Atualização parcial/)).toBeNull();
+  await advance(60_000);
+  expect(invoke).toHaveBeenCalledTimes(3);
+  expect(queue).toHaveBeenCalledTimes(2);
+  expect(coverage).toHaveBeenCalledTimes(2);
+});
+
+it('reconfere a agenda e depois a NF-e apenas do pedido cujo status falhou',async()=>{
+  await partialRefresh('status');
+  await advance(59_999);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Fila do período atualizada/)).toBeNull();
+  await advance(1);
+  expect(requests()).toEqual([
+    {org:'first',action:'agenda',force:true,orderIds:['b']},
+    {org:'first',action:'status',orderIds:['b']},
+  ]);
+  expect(screen.queryByText(/Fila do período atualizada/)).toBeNull();
+  await advance(1_000);
+  expect(screen.getByText(/Fila do período atualizada/)).toBeTruthy();
+  await act(async()=>screen.getByRole('tab',{name:'Amanhã 2'}).click());
+  expect(screen.getByRole('row',{name:/102.*Bia.*Autorizada/})).toBeTruthy();
+});
+
+it.each(['accounts','discover'] as const)('refaz a descoberta e relê a fila após falha em %s, consultando só novos e pendentes',async failure=>{
+  await partialRefresh(failure);
+  queue.mockReturnValue(orders);
+  await advance(59_999);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
+  await advance(1);
+  expect(queue).toHaveBeenCalledTimes(1);
+  const orderIds=failure==='discover'?['b','d']:['d'];
+  expect(requests()).toEqual([
+    {org:'first',action:'accounts'},
+    expect.objectContaining({action:'discover',account:'store'}),
+    {org:'first',action:'agenda',force:true,orderIds},
+    {org:'first',action:'status',orderIds},
+  ]);
+  expect(screen.getByRole('tab',{name:'Amanhã 3'})).toBeTruthy();
+  expect(screen.getByText(/Fila do período atualizada/)).toBeTruthy();
+});
+
+it('cancela a nova tentativa ao desmontar a fila',async()=>{
+  const view=await partialRefresh('agenda');
+  view.unmount();
+  await advance(60_000);
+  expect(invoke).not.toHaveBeenCalled();
+  expect(queue).not.toHaveBeenCalled();
 });
 
 it('agrupa os pacotes pendentes do dia sem somar atrasos antigos, Full, canceladas ou postadas',()=>{

@@ -105,11 +105,14 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   const [refreshId,setRefreshId]=useState(0);
   const [refreshText,setRefreshText]=useState('');
   const [refreshResult,setRefreshResult]=useState('');
-  const manual=useRef(false);
+  const checkingPeriod=useRef(false);
+  const retry=useRef<{day:string;discover:boolean;ids:Set<string>;nextPass:number}|null>(null);
+  const partial=refreshResult==='partial';
   const refreshing=!!refreshText;
   function refreshAll(){
-    if(manual.current||invoiceBusy)return;
-    manual.current=true;
+    if(checkingPeriod.current||invoiceBusy)return;
+    checkingPeriod.current=true;
+    retry.current=null;
     invoiceRevision.current++;
     setSelected([]);
     setInvoiceMessage('');
@@ -126,20 +129,39 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
     return()=>clearInterval(timer);
   },[active]);
 
-  useFiscalPoll(active||refreshing,`${today}:${refreshId}`,5*60_000,async current=>{
+  useFiscalPoll(active||refreshing||partial,`${today}:${refreshId}`,5*60_000,async current=>{
     if(!supabase)return;
+    const previous=retry.current;
+    if(previous&&(invoiceBusy||printing.busy))return 'retry';
+    const force=checkingPeriod.current||!!previous;
+    const failedIds=new Set<string>();
+    const newPass=!previous||previous.day!==today||Date.now()>=previous.nextPass;
+    const nextPass=newPass?Date.now()+5*60_000:previous.nextPass;
+    let discover=force&&(!previous||previous.discover);
+    function retryLater(){
+      retry.current={day:today,discover,ids:failedIds,nextPass};
+      setRefreshResult('partial');
+      return 'retry' as const;
+    }
+    if(previous){
+      checkingPeriod.current=true;
+      invoiceRevision.current++;
+      setRefreshResult('');
+      setRefreshText('Repetindo as consultas pendentes…');
+    }
     loadingQueue.current=true;
-    const force=manual.current;
-    let failures=0;
     try{
-      if(force){
-        failures=await discoverOrders(organizationId,current,setRefreshText).catch(()=>1);
+      if(discover){
+        discover=(await discoverOrders(organizationId,current,setRefreshText).catch(()=>1))>0;
         if(!current())return;
         setRefreshText('Atualizando pedidos pendentes…');
       }
+      // Re-read the local queue to exclude cancelled or dispatched sales. Keep
+      // successful marketplace checks until the next five-minute pass.
       const rows=await readFiscalQueue(organizationId,current);
       if(!current())return;
-      checked.current.clear();
+      if(newPass)checked.current.clear();
+      else for(const id of previous.ids)checked.current.delete(id);
       setAgendaTotal(0);
       setAgenda(previous=>{
         const next:Record<string,AgendaResult>={};
@@ -155,39 +177,45 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       if(force)setRefreshText('Conferindo prazos, etiquetas e notas do período…');
       const coverage=fiscalRead(supabase.rpc('fiscal_queue_coverage',{org_id:organizationId})).catch(()=>null);
       if(force){
-        const failed=await checkDeadlines(rows,current,()=>true,true);
-        if(typeof failed==='number')failures+=failed;
+        await checkDeadlines(rows,current,()=>true,failedIds);
       }else loadingQueue.current=false;
       const result=await coverage;
       if(!current())return;
-      if(result?.error||!result)failures++;
-      setCoverage(!result||result.error?null:{missing_paid:Number(result.data?.[0]?.missing_paid??0),
+      if(result&&!result.error)setCoverage({missing_paid:Number(result.data?.[0]?.missing_paid??0),
         insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
         unmapped_line:Number(result.data?.[0]?.unmapped_line??0)});
-      if(force)setRefreshResult(failures?'Atualização parcial. Algumas consultas falharam. Confira os dados antes de emitir e tente novamente.':
-        'Fila do período atualizada às '+new Date().toLocaleTimeString('pt-BR',{timeZone:zone})+'.');
+      if(force){
+        if(discover||failedIds.size||!result||result.error)return retryLater();
+        retry.current=null;
+        setRefreshResult('Fila do período atualizada às '+new Date().toLocaleTimeString('pt-BR',{timeZone:zone})+'.');
+      }
     }catch{
       if(current()){
         setQueueError(true);
         setMessage('');
         setOrders(previous=>previous.slice());
+        if(force){
+          for(const id of previous?.ids??[])failedIds.add(id);
+          if(newPass)checked.current.clear();
+          return retryLater();
+        }
       }
     }finally{
       if(current()){
         loadingQueue.current=false;
-        if(force){manual.current=false;setRefreshText('');}
+        if(force){checkingPeriod.current=false;setRefreshText('');}
       }
     }
   });
 
   const pass=useMemo(()=>({orders,refreshId}),[orders,refreshId]);
   useFiscalPoll(active&&orders.length>0,pass,0,async (current,visibleNow)=>{
-    if(manual.current)return;
-    const result=await checkDeadlines(orders,current,visibleNow,false);
+    if(checkingPeriod.current)return;
+    const result=await checkDeadlines(orders,current,visibleNow);
     if(result==='resume')return 'resume';
   });
-  async function checkDeadlines(list:Order[],current:()=>boolean,visibleNow:()=>boolean,force:boolean){
-    let failures=0;
+  async function checkDeadlines(list:Order[],current:()=>boolean,visibleNow:()=>boolean,failedIds?:Set<string>){
+    const force=!!failedIds;
     let processed=0;
     const pending=agendaRefreshQueue(list,new Date(),force).filter(row=>!checked.current.has(row.id));
     setAgendaTotal(pending.length);
@@ -204,15 +232,15 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
           const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
           for(const result of data.results as AgendaResult[])for(const external of result.orders){
             const id=byExternal.get(external);if(id)next[id]=result;}
-          if(rows.some(row=>!next[row.id]||next[row.id].error))failures++;
           setAgenda(current=>({...current,...Object.fromEntries(Object.entries(next).filter(([id,result])=>!result.error||isCancelled(result)||!current[id]||current[id].error))}));
-        }catch{failures++;if(current())setAgenda(current=>({...current,...Object.fromEntries(rows.filter(row=>!current[row.id]).map(row=>[row.id,
+        }catch{if(current())setAgenda(current=>({...current,...Object.fromEntries(rows.filter(row=>!current[row.id]).map(row=>[row.id,
           {orders:[row.external_order_id],dispatchAt:null,labelAt:null,shipmentStatus:null,shipmentSubstatus:null,error:'Prazo indisponível.'}]))}));}
         if(!current())return;
-        if(force){
+        if(failedIds){
+          for(const row of rows)if(!next[row.id]||next[row.id].error)failedIds.add(row.id);
           const days=dispatchWindow(localDay(new Date()));
           const paid=rows.filter(row=>row.status==='paid'&&pendingDay(next[row.id],days));
-          if(paid.length){const errors=await checkInvoices(paid,current);failures+=errors;}
+          if(paid.length)await checkInvoices(paid,current,failedIds);
         }
         if(!current())return;
         for(const row of rows)checked.current.add(row.id);
@@ -220,7 +248,6 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         setAgendaProgress(processed);
       }));
     }
-    return failures;
   }
   const buckets=dispatchWindow(today);
   const chosenDay=buckets.includes(day)?day:today;
@@ -242,25 +269,27 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   const visibleIds=visible.map(row=>row.id).join(',');
   useEffect(()=>{setSelected(current=>current.filter(id=>visible.some(row=>row.id===id)))},[visibleIds]);
   useFiscalPoll(active&&!refreshing&&visible.length>0,visibleIds,60_000,async current=>{
-    await checkInvoices(visible.filter(row=>row.status==='paid'&&!isCancelled(agenda[row.id])),current);
+    if(checkingPeriod.current)return;
+    await checkInvoices(visible.filter(row=>row.status==='paid'&&!isCancelled(agenda[row.id])&&
+      !retry.current?.ids.has(row.id)),current);
   });
-  async function checkInvoices(list:Order[],current:()=>boolean){
-    let failures=0;
+  async function checkInvoices(list:Order[],current:()=>boolean,failedIds?:Set<string>){
     const revision=invoiceRevision.current;
     for(const rows of accountBatches(list)){
       try{const {data,error}=await fiscalRead(supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
         action:'status',orderIds:rows.map(row=>row.id)}}));
         if(error||!data?.results)throw error??Error('status_unavailable');
-        if(!current()||revision!==invoiceRevision.current)return failures;const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
+        if(!current()||revision!==invoiceRevision.current)return;const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
         const next:Record<string,InvoiceResult>={};
         for(const result of data.results as InvoiceResult[])for(const external of result.orders){
           const id=byExternal.get(external);if(id)next[id]=result;}
-        if(rows.some(row=>!next[row.id]||next[row.id].error))failures++;
+        for(const row of rows)if(!next[row.id]||next[row.id].error)failedIds?.add(row.id);
         setInvoiceResults(current=>({...current,...next}));
-      }catch{failures++;if(current()&&revision===invoiceRevision.current)setInvoiceResults(current=>({...current,...Object.fromEntries(rows.map(row=>[row.id,
+      }catch{
+        for(const row of rows)failedIds?.add(row.id);
+        if(current()&&revision===invoiceRevision.current)setInvoiceResults(current=>({...current,...Object.fromEntries(rows.map(row=>[row.id,
         {orders:[row.external_order_id],error:'Consulta indisponível'}]))}));}
     }
-    return failures;
   }
   if(!active)return null;
   async function exportRows(format:'csv'|'xlsx'){await downloadSpreadsheet(format,
@@ -311,7 +340,8 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   <Surface title="Fila de emissão e envio" description="Envios pendentes de ontem até os próximos seis dias, incluindo hoje, no horário de Brasília. Prazos conferidos a cada cinco minutos e NF-e da página a cada minuto."
     actions={<button onClick={refreshAll} disabled={refreshing||invoiceBusy||printing.busy} aria-busy={refreshing}>{refreshing?'Atualizando…':'Atualizar'}</button>}>
     {refreshText&&<p role="status">{refreshText}</p>}
-    {refreshResult&&<p role={refreshResult.includes('parcial')?'alert':'status'}>{refreshResult}</p>}
+    {refreshResult&&<p role={partial?'alert':'status'}>{partial?
+      'Atualização parcial. Nova tentativa automática em 1 minuto. Confira os dados antes de emitir.':refreshResult}</p>}
     <div className="fiscal-days" role="tablist" aria-label="Prazo de envio">
       {buckets.map(value=><button key={value} role="tab" aria-selected={chosenDay===value} className={chosenDay===value?'active':''}
         disabled={printing.busy} onClick={()=>setDay(value===today?'':value)}>{tabLabel(value)} <span>{totals.get(value)?.size??0}</span></button>)}

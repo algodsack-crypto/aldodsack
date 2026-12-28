@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useRef } from 'react';
 
-type Check = (current: () => boolean, visible: () => boolean) => Promise<void | 'resume'>;
+type Check = (current: () => boolean, visible: () => boolean) => Promise<void | 'resume' | 'retry'>;
 
 // Visibility pauses the timer. A scope change invalidates even a request already in flight.
 // With no interval, run once per scope and resume interrupted batches on the next visit.
@@ -23,7 +23,10 @@ export function useFiscalPoll(active: boolean, scope: unknown, interval: number,
       running = true;
       due = interval ? Date.now() + interval : Infinity;
       try {
-        if (await run(() => current, () => visible) === 'resume') due = 0;
+        const result = await run(() => current, () => visible);
+        if (result === 'resume') due = 0;
+        // Count the minute from the failure, even when the request itself timed out.
+        if (result === 'retry') due = Date.now() + 60_000;
       } finally {
         running = false;
         schedule();
