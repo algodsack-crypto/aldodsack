@@ -3,7 +3,7 @@ import { loadProviderConfiguration } from '../_shared/integrations/provider-conf
 import { rotate } from '../mercado-livre-oauth/index.ts';
 import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
-import { discoverSales } from './discovery.ts';
+import { discoveryStart, discoverSales } from './discovery.ts';
 import { existingInvoiceState, invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
 import { shipmentSchedule, slaDeadline, shipmentDispatched } from './agenda.ts';
@@ -59,6 +59,8 @@ Deno.serve(async request=>{
       and exists(select 1 from role_permissions p where p.role=m.business_role and (p.module='orders' or p.module='*')
         and (p.action=${permission} or p.action='*'))`;
     if(!allowed)return json({error:'forbidden'},403);
+    // Clientes antigos ainda solicitam as outras 29 partes do histórico.
+    if(scan&&body.part!==0)return json({count:0});
     if(action==='accounts'){
       const accounts=await db`select m.account from ml_private.accounts m join marketplace_accounts a
         on(a.organization_id,a.channel,a.id)=(m.org,'ML',m.account)
@@ -112,8 +114,8 @@ Deno.serve(async request=>{
       return response;
     }
     if(scan){
-      const to=(body.through as number)-(body.part as number)*172800000;
-      const count=await discoverSales(api,seller,to-172800000,to,async rows=>{
+      const through=body.through as number;
+      const count=await discoverSales(api,seller,discoveryStart(through),through,async rows=>{
         await db`insert into ml_private.snapshots as stored(org,account,kind,id,updated,payload)
           select ${org}::uuid,${account}::uuid,'fiscal_order',sale->>'id',(sale->>'updatedAt')::timestamptz,sale
           from jsonb_array_elements(${db.json(rows)}::jsonb) as sale

@@ -6,6 +6,13 @@ export type DiscoveredSale={
 };
 
 const pageSize=50;
+const saoPauloHour=new Intl.DateTimeFormat('pt-BR',{timeZone:'America/Sao_Paulo',hour:'2-digit',hourCycle:'h23'});
+
+export function discoveryStart(through:number){
+  const date=new Date(through);
+  const localHour=Number(saoPauloHour.format(date));
+  return date.setUTCHours(date.getUTCHours()-localHour-24,0,0,0);
+}
 
 function safeId(value:unknown){
   if((typeof value!=='number'&&typeof value!=='string')||!Number.isSafeInteger(Number(value))||

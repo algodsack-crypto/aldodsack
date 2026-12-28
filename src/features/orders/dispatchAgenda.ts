@@ -34,27 +34,39 @@ export function cachedAgenda(row:Order):AgendaResult|undefined{
     shipmentStatus:row.shipment_status??null,shipmentSubstatus:row.shipment_substatus??null,
     logisticType:row.logistic_type??null,orderStatus:row.status==='cancelled'?'cancelled':row.remote_order_status??null};
 }
+export function dispatchWindow(today:string){
+  return Array.from({length:8},(_,index)=>addDay(today,index-1));
+}
+
+function pendingShipment(status?:string|null,substatus?:string|null,logistics?:string|null){
+  return logistics!=='fulfillment'&&substatus!=='in_warehouse'&&status!=='cancelled'&&
+    !dispatched(status??null,substatus??null);
+}
+
+// An unclassified recent sale needs an SLA lookup, never a guessed shipping date.
+export function needsDispatchCheck(row:Order,days:string[]){
+  if(row.status!=='paid'||row.remote_order_status==='cancelled'||
+    !pendingShipment(row.shipment_status,row.shipment_substatus,row.logistic_type))return false;
+  const date=row.dispatch_at??row.created_at;
+  return !date||Number.isFinite(Date.parse(date))&&days.includes(localDay(date));
+}
+
+export function pendingDay(result:AgendaResult|undefined,days:string[]){
+  if(!result?.dispatchAt||result.error||isCancelled(result)||
+    !pendingShipment(result.shipmentStatus,result.shipmentSubstatus,result.logisticType)||
+    !Number.isFinite(Date.parse(result.dispatchAt)))return null;
+  const day=localDay(result.dispatchAt);
+  return days.includes(day)?day:null;
+}
+
 export function agendaRefreshQueue(rows:Order[],now:Date,force=false){
-  const today=localDay(now),lastDay=addDay(today,6),time=now.getTime();
-  const priority=(row:Order)=>{
-    if(row.remote_order_status==='cancelled'||row.shipment_status==='cancelled'||
-      dispatched(row.shipment_status??null,row.shipment_substatus??null))return 3;
-    if(!row.dispatch_at)return 1;
-    return localDay(row.dispatch_at)<=lastDay?0:2;
-  };
+  const days=dispatchWindow(localDay(now)),time=now.getTime();
   return rows.filter(row=>{
-    if(row.logistic_type==='fulfillment'||row.shipment_substatus==='in_warehouse')return false;
-    if(force)return true;
-    if(row.status==='cancelled'||row.remote_order_status==='cancelled'||row.shipment_status==='cancelled'){
-      return !row.agenda_checked_at||row.remote_order_status!=='cancelled'||
-        (!!row.shipment_id&&!row.sla_checked_at)||time-Date.parse(row.agenda_checked_at)>=86_400_000;
-    }
-    if(priority(row)===3)return false;
+    if(!needsDispatchCheck(row,days))return false;
     const checked=row.agenda_checked_at?Date.parse(row.agenda_checked_at):NaN;
-    return !Number.isFinite(checked)||!row.logistic_type||time-checked>=5*60_000;
-  }).sort((left,right)=>priority(left)-priority(right)||
-    (priority(left)===0||priority(left)===2?(left.dispatch_at??'').localeCompare(right.dispatch_at??''):
-      (right.created_at??'').localeCompare(left.created_at??'')));
+    return force||!Number.isFinite(checked)||!row.logistic_type||time-checked>=5*60_000;
+  }).sort((left,right)=>(left.dispatch_at??'9999').localeCompare(right.dispatch_at??'9999')||
+    (right.created_at??'').localeCompare(left.created_at??''));
 }
 export function agendaBucket(agenda:AgendaResult|undefined,today:string){
   if(!agenda)return 'checking';
@@ -76,15 +88,15 @@ export function saleKey(row:Order,result?:AgendaResult){
 export function dispatchGroups(orders:Order[],agenda:Record<string,AgendaResult>,today:string){
   const byDay=new Map<string,Order[]>();
   const totals=new Map<string,Set<string>>();
+  const days=dispatchWindow(today);
   let failedDeadlines=0;
   for(const row of orders){
+    if(row.status!=='paid')continue;
     const result=agenda[row.id];
-    const bucket=agendaBucket(result,today);
-    if(bucket==='excluded')continue;
     if(result?.error)failedDeadlines++;
-    const groups=new Set([bucket,'all']);
-    if(isCancelled(result))groups.add('cancelled');
-    if(bucket==='overdue'&&['ready','printed','packing','invoice_pending'].includes(labelState(result)))groups.add(today);
+    const bucket=pendingDay(result,days);
+    if(!bucket)continue;
+    const groups=[bucket,'all'];
     for(const key of groups){
       if(!byDay.has(key)){byDay.set(key,[]);totals.set(key,new Set());}
       byDay.get(key)!.push(row);

@@ -194,7 +194,8 @@ it.each([10_000,310_000])('retoma os lotes sem duplicar consultas após %i ms fo
   await act(async()=>rerender(<FiscalWorkspace {...scope} active/>));
   expect(invoke).toHaveBeenCalledTimes(4);
   expect(invoke.mock.calls[3][1].body.orderIds).toEqual(['150']);
-  expect(screen.getByRole('tab',{name:delay>300_000?'Enviados 1':'Enviados 151'})).toBeTruthy();
+  expect(screen.queryByRole('tab',{name:/Enviados/})).toBeNull();
+  expect(screen.getByRole('tab',{name:'Hoje 0'})).toBeTruthy();
 });
 
 it('tenta novamente depois de uma consulta que não respondeu',async()=>{
@@ -234,12 +235,9 @@ it('encontra o pacote pelo envio, carrinho e pedido, mantendo todos os itens e b
     {...cached,id:'c',channel:'ML',status:'cancelled',remote_order_status:'cancelled',external_order_id:'103',
       shipment_id:'48800000002',sla_checked_at:new Date().toISOString()}]);
   render(<FiscalWorkspace {...scope} active/>);
-  expect(await screen.findByRole('tab',{name:'Hoje 2'})).toBeTruthy();
-  expect(screen.getByRole('tab',{name:'Canceladas 1'})).toBeTruthy();
-  expect(screen.getByText(/Não enviar/,{selector:'td'})).toBeTruthy();
-  expect(screen.getByLabelText('Selecionar pedido 103')).toHaveProperty('disabled',true);
-  await userEvent.click(screen.getByRole('button',{name:'Selecionar pedidos desta página'}));
-  expect(screen.getByLabelText('Selecionar pedido 103')).toHaveProperty('checked',false);
+  expect(await screen.findByRole('tab',{name:'Hoje 1'})).toBeTruthy();
+  expect(screen.queryByRole('tab',{name:/Canceladas/})).toBeNull();
+  expect(screen.queryByLabelText('Selecionar pedido 103')).toBeNull();
   const search=screen.getByLabelText('Buscar pedido ou cliente');
   for(const number of ['#48800000001','2000000000000001','101']){
     await userEvent.clear(search);
@@ -266,12 +264,61 @@ it('Atualizar busca vendas do canal, lê a fila inteira com cursor e força praz
       dispatchAt:rows[0].dispatch_at,shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed'}))}};
   });
   await userEvent.click(screen.getByRole('button',{name:'Atualizar'}));
-  await screen.findByText(/Fila completa atualizada/);
+  await screen.findByText(/Fila do período atualizada/);
   expect(screen.getByRole('tab',{name:'Hoje 501'})).toBeTruthy();
   const requests=invoke.mock.calls.map(([,options])=>options.body);
-  expect(requests.filter(r=>r.action==='discover')).toHaveLength(30);
+  expect(requests.filter(r=>r.action==='discover')).toHaveLength(1);
   expect(requests.filter(r=>r.action==='agenda'&&r.force).flatMap(r=>r.orderIds)).toHaveLength(501);
   expect(requests.some(r=>r.action==='status'&&r.orderIds.includes('500'))).toBe(true);
   expect(requests.some(r=>r.action==='emit'||r.action==='label')).toBe(false);
   expect(rpc).toHaveBeenCalledWith('fiscal_queue',expect.objectContaining({result_after:'cursor-499'}));
+});
+
+it('restringe as consultas automáticas e manuais aos oito dias de Brasília, inclusive após mudança do prazo',async()=>{
+  vi.useFakeTimers({now:new Date('2026-12-28T13:00:00Z')});
+  const queue=[
+    {dispatch_at:'2026-12-27T02:59:59Z'},
+    {dispatch_at:'2026-12-27T03:00:00Z'},
+    {dispatch_at:'2026-12-28T18:00:00Z'},
+    {dispatch_at:'2027-01-04T02:59:59Z'},
+    {dispatch_at:'2027-01-04T03:00:00Z'},
+    {shipment_status:'shipped'},{shipment_substatus:'in_hub'},{remote_order_status:'cancelled'},
+    {shipment_status:'cancelled'},{logistic_type:'fulfillment'},{status:'cancelled'},
+    {dispatch_at:null},{dispatch_at:null,created_at:'2026-12-27T20:00:00Z'},
+  ].map((extra,index)=>({...bia,id:String(index),external_order_id:String(index+100),
+    created_at:'2026-11-01T15:00:00Z',dispatch_at:'2026-12-28T18:00:00Z',
+    shipment_status:'ready_to_ship',logistic_type:'drop_off',...extra}));
+  mockQueue(queue);
+  invoke.mockImplementation(async(_name,{body})=>{
+    if(body.action==='accounts')return {data:{accountIds:['store'],through:Date.now()}};
+    if(body.action==='discover')return {data:{count:0}};
+    return {data:{results:body.orderIds.map((id:string)=>({orders:[String(Number(id)+100)],invoice:null,
+      dispatchAt:id==='12'?'2027-01-10T18:00:00Z':queue[Number(id)].dispatch_at,
+      shipmentStatus:body.force&&id==='2'?'shipped':'ready_to_ship',shipmentSubstatus:'printed'}))}};
+  });
+  render(<FiscalWorkspace {...scope} active/>);
+  await act(async()=>{});
+  expect(screen.getAllByRole('tab').map(tab=>tab.textContent)).toEqual([
+    'Ontem 1','Hoje 1','Amanhã 0','30/12 0','31/12 0','01/01 0','02/01 0','03/01 1',
+  ]);
+  const ids=(action:string)=>invoke.mock.calls.filter(([,o])=>o.body.action===action).flatMap(([,o])=>o.body.orderIds);
+  expect(ids('agenda').sort()).toEqual(['1','12','2','3']);
+  expect(ids('status')).toEqual(['2']);
+  invoke.mockClear();
+  await act(async()=>screen.getByRole('button',{name:'Atualizar'}).click());
+  expect(ids('agenda').sort()).toEqual(['1','12','2','3']);
+  expect(ids('status').sort()).toEqual(['1','3']);
+  expect(screen.getByRole('tab',{name:'Hoje 0'})).toBeTruthy();
+});
+
+it('move a janela à meia-noite de Brasília sem reabrir a aba',async()=>{
+  vi.useFakeTimers({now:new Date('2027-01-01T02:59:20Z')});
+  render(<FiscalWorkspace {...scope} active/>);
+  await act(async()=>{});
+  expect(screen.getByRole('tab',{name:'06/01 0'})).toBeTruthy();
+  rpc.mockClear();
+  await act(()=>vi.advanceTimersByTimeAsync(60_000));
+  expect(screen.getByRole('tab',{name:'07/01 0'})).toBeTruthy();
+  expect(screen.getByRole('tab',{selected:true}).textContent).toBe('Hoje 2');
+  expect(rpc).toHaveBeenCalledWith('fiscal_queue',expect.anything());
 });

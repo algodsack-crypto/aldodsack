@@ -21,7 +21,7 @@ const cached={shipment_id:'55',dispatch_at:'2026-12-22T21:00:00.000Z',label_avai
   shipment_status:'delivered',shipment_substatus:'picked_up',logistic_type:'drop_off',
   checked_at:new Date().toISOString(),sla_checked_at:new Date().toISOString(),remote_order_status:'paid'};
 async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,extra={},allowed=true}={}){
-  const paths=[],writes=[];
+  const paths=[],writes=[],searches=[];
   const db=async (sql,...params)=>{
     const query=sql.join('?');
     if(query.includes('from organization_members'))return allowed?[{}]:[];
@@ -36,11 +36,14 @@ async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,e
   };
   globalThis.fakeDatabase=Object.assign(db,{end:async()=>{},json:JSON.stringify});
   globalThis.fetch=async url=>{
-    const path=new URL(url).pathname;
+    const {pathname:path,searchParams}=new URL(url);
     if(path==='/auth/v1/user')return Response.json({id});
     paths.push(path);
-    if(path==='/orders/search')return Response.json({paging:{offset:0,total:1,limit:50},
-      results:[{seller:{id:12},id:11,status:'cancelled',shipping:{id:55},last_updated:new Date().toISOString()}]});
+    if(path==='/orders/search'){
+      searches.push(Object.fromEntries(searchParams));
+      return Response.json({paging:{offset:0,total:1,limit:50},
+        results:[{seller:{id:12},id:11,status:'cancelled',shipping:{id:55},date_created:searchParams.get('order.date_created.to')}]});
+    }
     if(path==='/orders/11')return Response.json({id:11,seller:{id:12},status:'paid',shipping:{id:55},...remote});
     if(path==='/shipments/55')return shipment instanceof Response?shipment:Response.json({id:55,sender_id:12,...shipment});
     if(path==='/shipments/55/sla')return sla instanceof Response?sla:Response.json(sla);
@@ -54,7 +57,7 @@ async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,e
   const response=await handler(new Request('https://local.invalid',{method:'POST',headers:{authorization:'Bearer a.'+token+'.b'},
     body:JSON.stringify({org:id,action,orderIds:[id],force,...extra})}));
   const body=response.headers.get('content-type')==='application/pdf'?null:await response.json();
-  return {status:response.status,body,result:body?.results?.[0],paths,writes};
+  return {status:response.status,body,result:body?.results?.[0],paths,writes,searches};
 }
 
 test('agenda usa cache encerrado, exceto com force booleano, e retorna shipmentId',async()=>{
@@ -175,18 +178,49 @@ test('troca de envio com cancelamento incompleto não mistura envios nem apaga o
   deepStrictEqual(writes,[]);
 });
 
-test('descoberta respeita permissão, janela, conta e separação da baixa de estoque',async()=>{
+test('descoberta usa uma janela por conta até through e persiste cancelamento sem baixa de estoque',async t=>{
+  let now=Date.parse('2026-01-01T02:59:59.999Z');
+  t.mock.method(Date,'now',()=>now);
   const accounts=await invoke('accounts');
+  now+=1;
   deepStrictEqual(accounts.body.accountIds,[id]);
-  const extra={through:accounts.body.through,part:0,account:id};
-  strictEqual((await invoke('discover',{extra,allowed:false})).status,403);
-  strictEqual((await invoke('discover',{extra:{...extra,part:30}})).status,400);
-  const {status,body,paths,writes}=await invoke('discover',{extra});
+  const extra={through:accounts.body.through,part:0,account:id,orderIds:undefined};
+  const {status,body,paths,writes,searches}=await invoke('discover',{extra});
   strictEqual(status,200);
   strictEqual(body.count,1);
   deepStrictEqual(paths,['/orders/search']);
+  deepStrictEqual(searches,[{seller:'12',sort:'date_desc',limit:'50',offset:'0',
+    'order.date_created.from':'2025-12-30T03:00:00.000Z','order.date_created.to':'2026-01-01T02:59:59.999Z'}]);
   strictEqual(writes.length,1);
   strictEqual(writes[0].query.includes("'fiscal_order'"),true);
+  strictEqual(JSON.parse(writes[0].params.at(-1))[0].status,'cancelled');
+});
+
+test('partes antigas não consultam histórico nem gravam vendas e exigem permissão',async()=>{
+  for(const part of [0,1,29]){
+    const extra={through:Date.now(),part,account:id};
+    strictEqual((await invoke('discover',{extra,allowed:false})).status,403);
+    if(part===0)continue;
+    const {status,body,paths,writes}=await invoke('discover',{extra});
+    strictEqual(status,200);
+    deepStrictEqual(body,{count:0});
+    deepStrictEqual(paths,[]);
+    deepStrictEqual(writes,[]);
+  }
+});
+
+test('valida conta, parte e validade de through inclusive para clientes antigos',async t=>{
+  const now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const extra={through:now,part:0,account:id};
+  strictEqual((await invoke('discover',{extra:{...extra,through:now-3600000}})).status,200);
+  for(const invalid of [{part:-1},{part:0.5},{part:30},{part:'1'},{account:'inválida'},{through:now+1},
+    {through:now-3600001},{part:1,through:now+1},{part:29,account:null}]){
+    const {status,body,paths}=await invoke('discover',{extra:{...extra,...invalid}});
+    strictEqual(status,400);
+    strictEqual(body.error,'invalid_window');
+    deepStrictEqual(paths,[]);
+  }
 });
 
 test('cancelamento sem SLA usa limite de preparo informado pelo envio, sem inventar data',async()=>{

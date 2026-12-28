@@ -72,7 +72,7 @@ it('usa prazos salvos imediatamente e prioriza atualização de envios próximos
     row('agency',{shipment_status:'ready_to_ship',shipment_substatus:'in_hub',logistic_type:'drop_off',agenda_checked_at:stale}),
     row('cancelled',{remote_order_status:'cancelled',agenda_checked_at:stale}),
   ],now);
-  expect(queue.map(item=>item.id)).toEqual(['near','tomorrow','new','later']);
+  expect(queue.map(item=>item.id)).toEqual(['near','tomorrow','new']);
 });
 
 it('mostra o prazo salvo antes da resposta do Mercado Livre',async()=>{
@@ -139,10 +139,10 @@ it('avisa quando a consulta dos prazos falha em vez de mostrar dias vazios sem e
   invoke.mockResolvedValue({data:null,error:Error('agenda_unavailable')});
   render(<OrdersPage/>);
   expect(await screen.findByRole('alert')).toHaveProperty('textContent',expect.stringContaining('4 venda(s)'));
-  expect(screen.getByRole('tab',{name:/Sem prazo 3/})).toBeTruthy();
+  expect(screen.queryByRole('tab',{name:/Sem prazo/})).toBeNull();
 });
 
-it('reconcilia 294 pedidos do dia com 295 envios, incluindo pacotes, atrasos e cancelamentos',()=>{
+it('agrupa os pacotes pendentes do dia sem somar atrasos antigos, Full, canceladas ou postadas',()=>{
   const rows:Order[]=[],agenda:Record<string,AgendaResult>={};
   function add(shipmentId:string,shipmentSubstatus:string,options:Partial<AgendaResult>={}){
     const id=String(rows.length);
@@ -161,7 +161,7 @@ it('reconcilia 294 pedidos do dia com 295 envios, incluindo pacotes, atrasos e c
   const summary=dispatchSummary(byDay.get(today)!,agenda,today);
   expect(summary).toContain('NF-e para gerenciar (2)');
   expect(summary).toContain('Prontas para enviar (279)');
-  expect(totals.get(today)?.size).toBe(295);
-  expect(totals.get('cancelled')?.size).toBe(13);
-  expect(totals.get('overdue')?.size).toBe(1);
+  expect(totals.get(today)?.size).toBe(281);
+  expect(totals.has('cancelled')).toBe(false);
+  expect(totals.has('overdue')).toBe(false);
 });

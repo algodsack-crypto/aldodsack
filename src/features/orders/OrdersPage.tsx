@@ -9,7 +9,7 @@ import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
 
 import { discoverOrders, readFiscalQueue } from './fiscalSync';
-import { dispatchGroups, dispatchSummary, searchSales, isCancelled, saleKey, addDay, agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, labelStateNames, localDay, zone,
+import { dispatchWindow, pendingDay, dispatchGroups, dispatchSummary, searchSales, isCancelled, saleKey, addDay, agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, labelStateNames, localDay, zone,
   type AgendaResult, type LabelState, type Order } from './dispatchAgenda';
 export { agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, localDay, type Order } from './dispatchAgenda';
 
@@ -82,7 +82,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   const [agendaTotal,setAgendaTotal]=useState(0);
   const [invoiceMessage,setInvoiceMessage]=useState(''),[invoiceBusy,setInvoiceBusy]=useState(false);
   const [query,setQuery]=useState(''),[labelFilter,setLabelFilter]=useState<LabelState|''>('');
-  const [day,setDay]=useState(localDay(new Date())),[page,setPage]=useState(0);
+  const [day,setDay]=useState(''),[page,setPage]=useState(0);
   const [today,setToday]=useState(localDay(new Date()));
   const loadingQueue=useRef(false);
   const [refreshId,setRefreshId]=useState(0);
@@ -109,7 +109,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
     return()=>clearInterval(timer);
   },[active]);
 
-  useFiscalPoll(active||refreshing,refreshId,5*60_000,async current=>{
+  useFiscalPoll(active||refreshing,`${today}:${refreshId}`,5*60_000,async current=>{
     if(!supabase)return;
     loadingQueue.current=true;
     const force=manual.current;
@@ -118,7 +118,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       if(force){
         failures=await discoverOrders(organizationId,current,setRefreshText).catch(()=>1);
         if(!current())return;
-        setRefreshText('Atualizando pedidos e cancelamentos…');
+        setRefreshText('Atualizando pedidos pendentes…');
       }
       const rows=await readFiscalQueue(organizationId,current);
       if(!current())return;
@@ -135,7 +135,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       setOrders(rows);
       setMessage(rows.length?'':'Nenhuma venda do Mercado Livre.');
       setQueueError(false);
-      if(force)setRefreshText('Conferindo todos os prazos, etiquetas e notas…');
+      if(force)setRefreshText('Conferindo prazos, etiquetas e notas do período…');
       const coverage=fiscalRead(supabase.rpc('fiscal_queue_coverage',{org_id:organizationId})).catch(()=>null);
       if(force){
         const failed=await checkDeadlines(rows,current,()=>true,true);
@@ -148,7 +148,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
         unmapped_line:Number(result.data?.[0]?.unmapped_line??0)});
       if(force)setRefreshResult(failures?'Atualização parcial. Algumas consultas falharam. Confira os dados antes de emitir e tente novamente.':
-        'Fila completa atualizada às '+new Date().toLocaleTimeString('pt-BR',{timeZone:zone})+'.');
+        'Fila do período atualizada às '+new Date().toLocaleTimeString('pt-BR',{timeZone:zone})+'.');
     }catch{
       if(current()){
         setQueueError(true);
@@ -193,7 +193,8 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
           {orders:[row.external_order_id],dispatchAt:null,labelAt:null,shipmentStatus:null,shipmentSubstatus:null,error:'Prazo indisponível.'}]))}));}
         if(!current())return;
         if(force){
-          const paid=rows.filter(row=>row.status==='paid'&&!isCancelled(next[row.id])&&agendaBucket(next[row.id],localDay(new Date()))!=='excluded');
+          const days=dispatchWindow(localDay(new Date()));
+          const paid=rows.filter(row=>row.status==='paid'&&pendingDay(next[row.id],days));
           if(paid.length){const errors=await checkInvoices(paid,current);failures+=errors;}
         }
         if(!current())return;
@@ -204,8 +205,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
     }
     return failures;
   }
-  const days=Array.from({length:7},(_,index)=>addDay(today,index));
-  const buckets=[...days,'overdue','cancelled','unknown','later','completed'];
+  const buckets=dispatchWindow(today);
   const chosenDay=buckets.includes(day)?day:today;
   const {byDay,totals,failedDeadlines}=useMemo(()=>dispatchGroups(orders,agenda,today),[orders,agenda,today]);
   const globalSearch=/^#?\d{8,}$/.test(query.trim());
@@ -284,30 +284,29 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       setInvoiceMessage('Arquivo baixado.');
     }catch{setInvoiceMessage('Arquivo indisponível. Confira o status da nota ou do envio.')}finally{setInvoiceBusy(false)}
   }
-  const tabLabel=(value:string)=>value==='cancelled'?'Canceladas':value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='later'?'Após 7 dias':
-    value==='completed'?'Enviados':value===today?'Hoje':value===addDay(today,1)?'Amanhã':
+  const tabLabel=(value:string)=>value===buckets[0]?'Ontem':value===today?'Hoje':value===addDay(today,1)?'Amanhã':
     new Date(`${value}T12:00:00Z`).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',timeZone:'UTC'});
   return <div className="operational-page"><PageHeader eyebrow="Operação fiscal" title="Emissão de NF-e"
     description="Organize a emissão e as etiquetas pelo prazo de envio do Mercado Livre."/>
-  <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Envios conferidos a cada cinco minutos enquanto esta página estiver aberta; NF-e atualizada a cada minuto. Cada envio conta uma vez. Hoje inclui atrasos a despachar e cancelamentos com prazo para hoje."
+  <Surface title="Fila de emissão e envio" description="Envios pendentes de ontem até os próximos seis dias, incluindo hoje, no horário de Brasília. Prazos conferidos a cada cinco minutos e NF-e da página a cada minuto."
     actions={<button onClick={refreshAll} disabled={refreshing||invoiceBusy} aria-busy={refreshing}>{refreshing?'Atualizando…':'Atualizar'}</button>}>
     {refreshText&&<p role="status">{refreshText}</p>}
     {refreshResult&&<p role={refreshResult.includes('parcial')?'alert':'status'}>{refreshResult}</p>}
     <div className="fiscal-days" role="tablist" aria-label="Prazo de envio">
       {buckets.map(value=><button key={value} role="tab" aria-selected={chosenDay===value} className={chosenDay===value?'active':''}
-        onClick={()=>setDay(value)}>{tabLabel(value)} <span>{totals.get(value)?.size??0}</span></button>)}
+        onClick={()=>setDay(value===today?'':value)}>{tabLabel(value)} <span>{totals.get(value)?.size??0}</span></button>)}
     </div>
     {!globalSearch&&summary&&<p className="fiscal-breakdown">{summary}</p>}
     <div className="toolbar fiscal-toolbar"><label>Buscar pedido ou cliente<input placeholder="Pedido, carrinho, envio ou cliente" value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/></label>
       <label>Situação da etiqueta<select value={labelFilter} onChange={e=>setLabelFilter(e.target.value as LabelState|'')}>
-        <option value="">Todas</option>{Object.entries(labelStateNames).map(([value,name])=><option key={value} value={value}>{name}</option>)}
+        <option value="">Todas</option>{Object.entries(labelStateNames).filter(([value])=>value!=='sent'&&value!=='cancelled').map(([value,name])=><option key={value} value={value}>{name}</option>)}
       </select></label>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('csv')}>Exportar CSV</button>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
-    {(query||labelFilter)&&<p role="status">{globalSearch?'Busca em todas as datas · ':''}{new Set(dayOrders.map(row=>saleKey(row,agenda[row.id]))).size} envio(s) · {dayOrders.length} pedido(s)</p>}
+    {(query||labelFilter)&&<p role="status">{globalSearch?'Busca nos oito dias · ':''}{new Set(dayOrders.map(row=>saleKey(row,agenda[row.id]))).size} envio(s) · {dayOrders.length} pedido(s)</p>}
     {agendaProgress<agendaTotal&&<p role="status">Atualizando prazos em segundo plano: {agendaProgress} de {agendaTotal} vendas. Os dados já salvos permanecem disponíveis.</p>}
-    {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Os últimos dados disponíveis foram mantidos. Envios sem data ficam em “Sem prazo”.</p>}
-    {coverage&&coverage.missing_paid>0&&<p role="status">{coverage.missing_paid} venda(s) paga(s) sem pedido integrado no ERP, excluindo envios Full:
+    {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Pedidos sem prazo confirmado não entram na fila.</p>}
+    {coverage&&coverage.missing_paid>0&&<p role="status">{coverage.missing_paid} venda(s) paga(s) do período sem pedido integrado no ERP:
       {' '}{coverage.insufficient_stock} por estoque insuficiente, {coverage.unmapped_line} por produto sem vínculo
       {coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line>0&&
         ` e ${coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line} aguardando diagnóstico`}.
