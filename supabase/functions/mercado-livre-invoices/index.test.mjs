@@ -265,3 +265,35 @@ test('recupera apenas os itens da venda sem catálogo e confere o envio antes do
   const changed=await invoke('dispatch_items',{remote,local:{snapshot_shipment_id:'66'}});
   deepStrictEqual(changed.body.results,[]);
 });
+
+test('a ausência temporária do SLA não apaga o prazo de um envio pendente já conferido',async()=>{
+  for(const source of ['order','snapshot']){
+    const agenda={...cached,checked_at:'2026-12-28T13:27:00.123456+00:00',shipment_status:'ready_to_ship',shipment_substatus:'printed'};
+    const {result,writes}=await invoke('agenda',{force:true,local:{agenda,source},shipment:{status:'ready_to_ship',substatus:'printed'},
+      sla:source==='order'?new Response(null,{status:404}):{expected_date:null}});
+    strictEqual(result.dispatchAt,agenda.dispatch_at);
+    strictEqual(result.shipmentStatus,'ready_to_ship');
+    strictEqual(writes[0].params.includes(agenda.dispatch_at),true);
+    strictEqual(writes[0].query.includes('::text::timestamptz'),true);
+    strictEqual(writes[0].params.includes(agenda.checked_at),true);
+  }
+});
+
+test('usa novo SLA válido e nunca herda o prazo de outro envio',async()=>{
+  const shipment={status:'ready_to_ship',substatus:'printed',logistic_type:'drop_off'};
+  const next='2026-12-29T18:00:00.000Z';
+  const updated=await invoke('agenda',{force:true,local:{agenda:cached},shipment,sla:{expected_date:next}});
+  strictEqual(updated.result.dispatchAt,next);
+  const local={agenda:{...cached,shipment_id:'44'}};
+  const changed=await invoke('agenda',{force:true,local,shipment});
+  strictEqual(changed.result.dispatchAt,null);
+  const fallback=await invoke('agenda',{force:true,local,shipment:{...shipment,lead_time:{estimated_handling_limit:{date:next}}}});
+  strictEqual(fallback.result.dispatchAt,next);
+});
+
+test('envio já postado é encerrado mesmo se o prazo em cache for de hoje',async()=>{
+  const {result,paths}=await invoke('agenda',{force:true,local:{agenda:cached},shipment:{status:'shipped',substatus:'in_hub'}});
+  strictEqual(result.shipmentStatus,'shipped');
+  strictEqual(result.shipmentSubstatus,'in_hub');
+  strictEqual(paths.includes('/shipments/55/sla'),false);
+});

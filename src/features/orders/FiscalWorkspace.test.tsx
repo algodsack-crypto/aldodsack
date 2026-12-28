@@ -97,7 +97,8 @@ it('mantém a consulta em andamento durante uma troca rápida de abas',async()=>
   expect(rpc).toHaveBeenCalledTimes(1);
   finish({data:[ana],error:null});
   expect(await screen.findByRole('row',{name:/101.*Ana.*Autorizada/})).toBeTruthy();
-  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenCalledTimes(3);
+  expect(rpc).toHaveBeenCalledWith('fiscal_dispatched_counts',{org_id:'first'});
 });
 
 it('pausa ao sair, consulta apenas o status após um minuto e preserva o prazo original da fila',async()=>{
@@ -118,7 +119,8 @@ it('pausa ao sair, consulta apenas o status após um minuto e preserva o prazo o
   expect(rpc).not.toHaveBeenCalled();
   mockQueue([bia]);
   await act(()=>vi.advanceTimersByTimeAsync(1));
-  expect(rpc).toHaveBeenCalledTimes(2);
+  expect(rpc).toHaveBeenCalledTimes(3);
+  expect(rpc).toHaveBeenCalledWith('fiscal_dispatched_counts',{org_id:'first'});
   expect(screen.queryByText('Ana')).toBeNull();
   expect(screen.getByText('Bia')).toBeTruthy();
 });
@@ -321,4 +323,19 @@ it('move a janela à meia-noite de Brasília sem reabrir a aba',async()=>{
   expect(screen.getByRole('tab',{name:'07/01 0'})).toBeTruthy();
   expect(screen.getByRole('tab',{selected:true}).textContent).toBe('Hoje 2');
   expect(rpc).toHaveBeenCalledWith('fiscal_queue',expect.anything());
+});
+
+it('separa o total de envios das pendências sem trazer os despachados para a impressão',async()=>{
+  const today=localDay(new Date());
+  const rows=[ana,bia].map(row=>({...row,shipment_id:'48836433070',dispatch_at:today+'T15:00:00-03:00',
+    agenda_checked_at:new Date().toISOString(),shipment_status:'ready_to_ship',shipment_substatus:'invoice_pending',logistic_type:'drop_off'}));
+  rpc.mockImplementation(async name=>({data:name==='fiscal_queue'?rows:name==='fiscal_dispatched_counts'?
+    [{dispatch_day:today,dispatched:280},{dispatch_day:addDay(today,-1),dispatched:8}]:[]}));
+  render(<FiscalWorkspace {...scope} active/>);
+  expect(await screen.findByText(/281 envios no total · 280 já despachados · 1 pendente$/)).toBeTruthy();
+  expect(screen.getByRole('tab',{name:'Hoje 1'})).toBeTruthy();
+  expect(screen.getByRole('button',{name:'Imprimir etiquetas'})).toHaveProperty('disabled',true);
+  await userEvent.click(screen.getByRole('tab',{name:'Ontem 0'}));
+  expect(screen.getByText(/8 envios no total · 8 já despachados · 0 pendentes$/)).toBeTruthy();
+  expect(rpc.mock.calls.filter(([name])=>name==='fiscal_dispatched_counts')).toHaveLength(1);
 });

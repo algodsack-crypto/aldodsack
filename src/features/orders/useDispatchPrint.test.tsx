@@ -19,8 +19,9 @@ it('imprime todas as páginas, mantém os 286 envios entre cliques e exclui uma 
   vi.spyOn(window,'confirm').mockReturnValue(true);
   rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map((id:string)=>({
     order_id:id,product_key:Number(id)%2?'A':'B',title:'Teste',quantity:1}))}));
+  const sheets=Array.from({length:34},(_,i)=>'página '+(i+1));
   printer.mockResolvedValue(undefined);
-  printPages.mockImplementation(async(_org,kind,list)=>kind==='label'?list.map((p:{key:string})=>p.key):['página 1','página 2']);
+  printPages.mockImplementation(async(_org,kind,list)=>kind==='label'?list.map((p:{key:string})=>p.key):[...sheets]);
   const {result,rerender}=renderHook(({data})=>useDispatchPrint('org','2026-12-28',data,agenda,'','',[],data),
     {initialProps:{data:rows.slice(0,286)}});
   await waitFor(()=>expect(result.current.disabled).toBe(false));
@@ -33,14 +34,15 @@ it('imprime todas as páginas, mantém os 286 envios entre cliques e exclui uma 
   expect(printer).toHaveBeenCalledTimes(16);
   expect(printer.mock.calls.at(-1)?.[1]).toHaveLength(6);
   expect(result.current.lot?.label).toBe(286);
+  expect(result.current.message).toContain('286 PDFs');
   rerender({data:rows});
   await waitFor(()=>expect(result.current.disabled).toBe(false));
   await act(()=>result.current.print('sheet'));
   expect(result.current.preview?.image).toBe('página 1');
   expect(printer.mock.calls.flatMap(call=>call[1])).toEqual(printPages.mock.calls[2][2].map((p:{key:string})=>p.key));
   await act(()=>result.current.confirmPrint());
-  expect(result.current.lot?.sheet).toBe(2);
-  expect(printer.mock.calls.at(-1)).toEqual(['sheet',['página 1','página 2']]);
+  expect(result.current.lot?.sheet).toBe(34);
+  expect(printer.mock.calls.filter(([kind])=>kind==='sheet').flatMap(call=>call[1])).toEqual(sheets);
   act(()=>result.current.clear());
   expect(result.current.lot).toBeUndefined();
   expect(result.current.parcels).toHaveLength(287);
