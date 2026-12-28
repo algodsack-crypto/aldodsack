@@ -352,16 +352,16 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
       setInvoiceMessage(action==='emit'?`${results.length-failures} grupo(s) encaminhado(s) ou com NF-e existente; ${failures} grupo(s) exigem atenção.`:'Consulta concluída.');
     }catch(problem){setInvoiceMessage(await invoiceRequestError(problem))}finally{setInvoiceBusy(false)}
   }
-  async function downloadInvoiceFile(action:'document'|'label',rows:Order[],kind?:'xml'|'danfe'){
-    if(!supabase||!rows.length)return;
+  async function downloadInvoiceFile(row:Order,kind:'xml'|'danfe'){
+    if(!supabase)return;
     setInvoiceBusy(true);setInvoiceMessage('Preparando arquivo…');
     try{
-      const {data,error}=await supabase.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,action,kind,
-        orderIds:rows.map(row=>row.id)}});
+      const {data,error}=await supabase.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,action:'document',kind,
+        orderIds:[row.id]}});
       if(error||!data)throw Error('download_failed');
-      const blob=data instanceof Blob?data:new Blob([data],{type:action==='label'||kind==='danfe'?'application/pdf':'application/xml'});
+      const blob=data instanceof Blob?data:new Blob([data],{type:kind==='danfe'?'application/pdf':'application/xml'});
       const url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;
-      link.download=action==='label'?'Etiquetas-Mercado-Livre.pdf':`NF-${rows[0].external_order_id}.${kind==='xml'?'xml':'pdf'}`;
+      link.download=`NF-${row.external_order_id}.${kind==='xml'?'xml':'pdf'}`;
       document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
       setInvoiceMessage('Arquivo baixado.');
     }catch{setInvoiceMessage('Arquivo indisponível. Confira o status da nota ou do envio.')}finally{setInvoiceBusy(false)}
@@ -400,10 +400,8 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
       Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy||printing.busy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de {visible.length} selecionados</span>
       <button disabled={!selectedRows.length||refreshing||invoiceBusy||printing.busy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
-      <button disabled={!selectedRows.length||refreshing||invoiceBusy||printing.busy||selectedRows.some(row=>!['ready_to_print','printed'].includes(agenda[row.id]?.shipmentSubstatus??''))}
-        onClick={()=>void downloadInvoiceFile('label',selectedRows)}>Baixar etiquetas PDF</button>
       <button title="Salvar arquivo .zpl sem imprimir. O Mercado Livre pode marcar as etiquetas como impressas."
-        disabled={printing.disabled||invoiceBusy||refreshing||queueError} onClick={()=>void printing.downloadZpl()}>Baixar ZPL II</button>
+        disabled={printing.disabled||invoiceBusy||refreshing||queueError} onClick={()=>void printing.downloadZpl()}>Baixar Etiquetas</button>
       <button title="Zebra ZD220 · ZPL II" disabled={printing.disabled||invoiceBusy||refreshing||queueError}
         onClick={()=>void printing.print('label')}>Imprimir etiquetas</button>
       <button title="Brother DCP-T530DW" disabled={printing.disabled||invoiceBusy||refreshing||queueError}
@@ -438,8 +436,8 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
       <td>{row.currency&&row.total_minor!=null?`${row.currency} ${(row.total_minor/100).toFixed(2)}`:'—'}</td>
       <td>{row.status==='cancelled'||isCancelled(agenda[row.id])?'Venda cancelada':invoiceSummary(invoiceResults[row.id])}
         {!isCancelled(agenda[row.id])&&invoiceResults[row.id]?.invoice?.status==='authorized'&&<span> <button disabled={invoiceBusy}
-          onClick={()=>void downloadInvoiceFile('document',[row],'xml')}>XML</button> <button disabled={invoiceBusy}
-          onClick={()=>void downloadInvoiceFile('document',[row],'danfe')}>DANFE</button></span>}</td>
+          onClick={()=>void downloadInvoiceFile(row,'xml')}>XML</button> <button disabled={invoiceBusy}
+          onClick={()=>void downloadInvoiceFile(row,'danfe')}>DANFE</button></span>}</td>
       <td>{row.source==='snapshot'?(row.status==='cancelled'||isCancelled(agenda[row.id])?'Mercado Livre':'Integração pendente no ERP'):<OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/>}</td></tr>)}</tbody></table></div>}
     {pages.length>1&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
       <span>Página {currentPage+1} de {pages.length}</span><button disabled={currentPage+1>=pages.length}

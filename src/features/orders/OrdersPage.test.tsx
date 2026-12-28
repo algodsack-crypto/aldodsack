@@ -165,7 +165,8 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   expect((screen.getByLabelText('Selecionar pedido 103') as HTMLInputElement).checked).toBe(true);
   await userEvent.click(screen.getByRole('button',{name:'Selecionar pedidos desta página'}));
   expect((screen.getByLabelText('Selecionar pedido 101') as HTMLInputElement).checked).toBe(true);
-  expect(screen.getByRole('button',{name:'Baixar etiquetas PDF'}).hasAttribute('disabled')).toBe(false);
+  expect(screen.getByRole('button',{name:'Baixar Etiquetas'})).toBeTruthy();
+  expect(screen.queryByRole('button',{name:/^Baixar (etiquetas PDF|ZPL II)$/i})).toBeNull();
   expect(queue.mock.calls).toEqual([[today]]);
   await userEvent.click(screen.getByRole('tab',{name:'Amanhã'}));
   expect(await screen.findByRole('row',{name:/102.*Bia/})).toBeTruthy();
