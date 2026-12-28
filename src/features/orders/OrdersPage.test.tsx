@@ -15,11 +15,12 @@ const orders=[
   {id:'d',external_order_id:'104',channel:'ML',status:'paid',customer_name:'Full'},
 ];
 const invoke=vi.hoisted(()=>vi.fn());
+const coverage=vi.fn(()=>({missing_paid:2,insufficient_stock:1,unmapped_line:1}));
 vi.mock('../../lib/supabase',()=>({supabase:{
   functions:{invoke},
   rpc:(name:string,args:Record<string,unknown>)=>name==='fiscal_queue'
     ?Promise.resolve({data:args.org_id==='first'&&args.result_offset===0?orders:[],error:null})
-    :name==='fiscal_queue_coverage'?Promise.resolve({data:[{missing_paid:2,insufficient_stock:1,unmapped_line:1}],error:null})
+    :name==='fiscal_queue_coverage'?Promise.resolve({data:[coverage()],error:null})
     :Promise.resolve({data:{order:{currency:'BRL',total_minor:0},customer:null,items:[],payments:[],shipments:[],returns:[],refunds:[],notes:[],events:[]},error:null}),
   from:(table:string)=>({select:()=>({order(){return this},range(from:number){return Promise.resolve({data:table==='organizations'
     ?[{id:'first',name:'Loja A'}].slice(from,from+1):[],error:null})}})}),
@@ -105,6 +106,32 @@ it('traduz os estados reais da etiqueta sem confundir emissão com impressão',(
   expect(labelState(undefined)).toBe('unknown');
 });
 
+it('mostra no singular apenas a venda ainda sem diagnóstico',async()=>{
+  coverage.mockReturnValueOnce({missing_paid:1,insufficient_stock:0,unmapped_line:0});
+  invoke.mockImplementation(()=>new Promise(()=>{}));
+  render(<OrdersPage/>);
+  const notice=await screen.findByText(/1 venda paga no Mercado Livre continua na fila fiscal/);
+  expect(notice.textContent).toContain('1 ainda sem diagnóstico');
+  expect(notice.textContent).not.toMatch(/estoque|vínculo|0 /);
+});
+
+it('desconta os motivos conhecidos e só orienta sobre a pendência encontrada',async()=>{
+  coverage.mockReturnValueOnce({missing_paid:5,insufficient_stock:3,unmapped_line:0});
+  invoke.mockImplementation(()=>new Promise(()=>{}));
+  render(<OrdersPage/>);
+  const notice=await screen.findByText(/3 com estoque insuficiente/);
+  expect(notice.textContent).toContain('2 ainda sem diagnóstico');
+  expect(notice.textContent).not.toContain('vínculo');
+});
+
+it('oculta o aviso quando não há vendas pendentes de integração',async()=>{
+  coverage.mockReturnValueOnce({missing_paid:0,insufficient_stock:0,unmapped_line:0});
+  invoke.mockResolvedValue({data:null,error:Error('agenda_unavailable')});
+  render(<OrdersPage/>);
+  await screen.findByRole('alert');
+  expect(screen.queryByText(/sem pedido integrado no ERP/)).toBeNull();
+});
+
 it('mostra os dias e consulta automaticamente o status das NF-e da página ativa',async()=>{
   invoke.mockImplementation((_name:string,{body}:{body:{action:string;orderIds:string[]}})=>Promise.resolve({error:null,data:{results:
     body.action==='agenda'?body.orderIds.map(id=>({orders:[id==='a'?'101':id==='b'?'102':id==='c'?'103':'104'],dispatchAt:`${id==='b'?tomorrow:today}T15:00:00-03:00`,
@@ -113,9 +140,16 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   }}));
   render(<OrdersPage/>);
   expect(await screen.findByRole('region',{name:'Fila de emissão e envio'})).toBeTruthy();
-  expect(await screen.findByText(/2 venda\(s\) paga\(s\).*1 por estoque insuficiente, 1 por produto sem vínculo/)).toBeTruthy();
+  const notice=await screen.findByText(/2 vendas pagas no Mercado Livre continuam na fila fiscal sem pedido integrado no ERP/);
+  expect(notice.textContent).toMatch(/1 com estoque insuficiente.*1 com produto sem vínculo/);
+  expect(notice.textContent).not.toContain('sem diagnóstico');
+  expect(notice.textContent).toMatch(/Confira o estoque local.*saldo disponível no ERP pode divergir.*Mercado Livre/);
+  expect(notice.textContent).toContain('Confira o vínculo do produto');
+  expect(notice.textContent).toContain('nova tentativa de integração automaticamente');
+  expect(notice.textContent).toContain('não é o total de envios');
   expect(await screen.findByRole('row',{name:/101.*Ana/})).toBeTruthy();
-  expect(await screen.findByRole('row',{name:/103.*Pendente de integração/})).toBeTruthy();
+  expect(await screen.findByRole('row',{name:/103.*Integração pendente no ERP/})).toBeTruthy();
+  expect(screen.getAllByText('Integração pendente no ERP')).toHaveLength(1);
   expect(screen.queryByRole('row',{name:/104.*Full/})).toBeNull();
   expect(screen.queryByRole('tab',{name:/Full/})).toBeNull();
   await waitFor(()=>expect(screen.getByText(/Autorizada/)).toBeTruthy());

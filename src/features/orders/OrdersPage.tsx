@@ -19,6 +19,21 @@ export type OrderFilters={dateFrom:string;dateTo:string;customer:string;sku:stri
 type InvoiceResult={orders:string[];invoice?:{status:string;id:string;number:number|null;series:string|null;key:string|null;error:string|null}|null;
   error?:string;source?:string};
 type FiscalCoverage={missing_paid:number;insufficient_stock:number;unmapped_line:number};
+function CoverageNotice({missing_paid,insufficient_stock,unmapped_line}:FiscalCoverage){
+  const remaining=missing_paid-insufficient_stock-unmapped_line;
+  const reasons=[
+    insufficient_stock>0&&`${insufficient_stock} com estoque insuficiente`,
+    unmapped_line>0&&`${unmapped_line} com produto sem vínculo`,
+    remaining>0&&`${remaining} ainda sem diagnóstico`,
+  ].filter(Boolean).join(' · ');
+  return <p role="status">No período, {missing_paid} {missing_paid===1?'venda paga no Mercado Livre continua':'vendas pagas no Mercado Livre continuam'} na fila fiscal sem pedido integrado no ERP.
+    {' '}Essa contagem não é o total de envios.
+    <br/>{reasons}.
+    {insufficient_stock>0&&' Confira o estoque local. O saldo disponível no ERP pode divergir do Mercado Livre e mudar entre a venda e a integração.'}
+    {unmapped_line>0&&' Confira o vínculo do produto com o anúncio.'}
+    {' '}A cada cinco minutos, o sistema verifica as pendências e faz uma nova tentativa de integração automaticamente
+    {insufficient_stock||unmapped_line?' assim que os dados locais permitirem.':'.'}</p>;
+}
 const invoiceLabels:Record<string,string>={authorized:'Autorizada',pending:'Em processamento',rejected:'Rejeitada',cancelled:'Cancelada'};
 function invoiceSummary(result?:InvoiceResult){
   if(result?.error)return result.error;
@@ -311,11 +326,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
     {(query||labelFilter)&&<p role="status">{globalSearch?'Busca nos oito dias · ':''}{new Set(dayOrders.map(row=>saleKey(row,agenda[row.id]))).size} envio(s) · {dayOrders.length} pedido(s)</p>}
     {agendaProgress<agendaTotal&&<p role="status">Atualizando prazos em segundo plano: {agendaProgress} de {agendaTotal} vendas. Os dados já salvos permanecem disponíveis.</p>}
     {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Pedidos sem prazo confirmado não entram na fila.</p>}
-    {coverage&&coverage.missing_paid>0&&<p role="status">{coverage.missing_paid} venda(s) paga(s) do período sem pedido integrado no ERP:
-      {' '}{coverage.insufficient_stock} por estoque insuficiente, {coverage.unmapped_line} por produto sem vínculo
-      {coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line>0&&
-        ` e ${coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line} aguardando diagnóstico`}.
-      Esta é uma pendência de integração no ERP, separada da quantidade ainda a despachar em cada dia.</p>}
+    {coverage&&coverage.missing_paid>0&&<CoverageNotice {...coverage}/>}
     <div className="toolbar fiscal-actions"><button disabled={!eligible.length||invoiceBusy||refreshing||printing.busy} onClick={()=>setSelected(eligible.slice(0,50).map(row=>row.id))}>
       Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy||printing.busy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de {visible.length} selecionados</span>
@@ -358,7 +369,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         {!isCancelled(agenda[row.id])&&invoiceResults[row.id]?.invoice?.status==='authorized'&&<span> <button disabled={invoiceBusy}
           onClick={()=>void downloadInvoiceFile('document',[row],'xml')}>XML</button> <button disabled={invoiceBusy}
           onClick={()=>void downloadInvoiceFile('document',[row],'danfe')}>DANFE</button></span>}</td>
-      <td>{row.source==='snapshot'?(row.status==='cancelled'?'Mercado Livre':'Pendente de integração'):<OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/>}</td></tr>)}</tbody></table></div>}
+      <td>{row.source==='snapshot'?(row.status==='cancelled'||isCancelled(agenda[row.id])?'Mercado Livre':'Integração pendente no ERP'):<OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/>}</td></tr>)}</tbody></table></div>}
     {pages.length>1&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
       <span>Página {currentPage+1} de {pages.length}</span><button disabled={currentPage+1>=pages.length}
         onClick={()=>{setPage(currentPage+1);setSelected([])}}>Próxima</button></div>}
