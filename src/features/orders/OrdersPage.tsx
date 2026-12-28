@@ -8,6 +8,7 @@ import OrderDetails from './OrderDetails';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
 
+import { useDispatchPrint } from './useDispatchPrint';
 import { discoverOrders, readFiscalQueue } from './fiscalSync';
 import { dispatchWindow, pendingDay, dispatchGroups, dispatchSummary, searchSales, isCancelled, saleKey, addDay, agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, labelStateNames, localDay, zone,
   type AgendaResult, type LabelState, type Order } from './dispatchAgenda';
@@ -209,8 +210,11 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   const chosenDay=buckets.includes(day)?day:today;
   const {byDay,totals,failedDeadlines}=useMemo(()=>dispatchGroups(orders,agenda,today),[orders,agenda,today]);
   const globalSearch=/^#?\d{8,}$/.test(query.trim());
+  const printing=useDispatchPrint(organizationId,chosenDay,byDay.get(chosenDay)??[],agenda,query,labelFilter,selected,orders);
   const dayOrders=searchSales(byDay.get(globalSearch?'all':chosenDay)??[],agenda,query,labelFilter)
-    .sort((left,right)=>(agenda[left.id]?.dispatchAt??'').localeCompare(agenda[right.id]?.dispatchAt??''));
+    .sort((left,right)=>!globalSearch&&printing.loaded?
+      (printing.index.get(left.id)?.number??0)-(printing.index.get(right.id)?.number??0):
+      (agenda[left.id]?.dispatchAt??'').localeCompare(agenda[right.id]?.dispatchAt??''));
   const summary=useMemo(()=>dispatchSummary(byDay.get(chosenDay)??[],agenda,today),[byDay,chosenDay,agenda,today]);
   const pages=fiscalPages(dayOrders);
   const currentPage=Math.min(page,Math.max(0,pages.length-1));
@@ -289,16 +293,16 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   return <div className="operational-page"><PageHeader eyebrow="Operação fiscal" title="Emissão de NF-e"
     description="Organize a emissão e as etiquetas pelo prazo de envio do Mercado Livre."/>
   <Surface title="Fila de emissão e envio" description="Envios pendentes de ontem até os próximos seis dias, incluindo hoje, no horário de Brasília. Prazos conferidos a cada cinco minutos e NF-e da página a cada minuto."
-    actions={<button onClick={refreshAll} disabled={refreshing||invoiceBusy} aria-busy={refreshing}>{refreshing?'Atualizando…':'Atualizar'}</button>}>
+    actions={<button onClick={refreshAll} disabled={refreshing||invoiceBusy||printing.busy} aria-busy={refreshing}>{refreshing?'Atualizando…':'Atualizar'}</button>}>
     {refreshText&&<p role="status">{refreshText}</p>}
     {refreshResult&&<p role={refreshResult.includes('parcial')?'alert':'status'}>{refreshResult}</p>}
     <div className="fiscal-days" role="tablist" aria-label="Prazo de envio">
       {buckets.map(value=><button key={value} role="tab" aria-selected={chosenDay===value} className={chosenDay===value?'active':''}
-        onClick={()=>setDay(value===today?'':value)}>{tabLabel(value)} <span>{totals.get(value)?.size??0}</span></button>)}
+        disabled={printing.busy} onClick={()=>setDay(value===today?'':value)}>{tabLabel(value)} <span>{totals.get(value)?.size??0}</span></button>)}
     </div>
     {!globalSearch&&summary&&<p className="fiscal-breakdown">{summary}</p>}
-    <div className="toolbar fiscal-toolbar"><label>Buscar pedido ou cliente<input placeholder="Pedido, carrinho, envio ou cliente" value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/></label>
-      <label>Situação da etiqueta<select value={labelFilter} onChange={e=>setLabelFilter(e.target.value as LabelState|'')}>
+    <div className="toolbar fiscal-toolbar"><label>Buscar pedido ou cliente<input placeholder="Pedido, carrinho, envio ou cliente" disabled={printing.busy} value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/></label>
+      <label>Situação da etiqueta<select disabled={printing.busy} value={labelFilter} onChange={e=>setLabelFilter(e.target.value as LabelState|'')}>
         <option value="">Todas</option>{Object.entries(labelStateNames).filter(([value])=>value!=='sent'&&value!=='cancelled').map(([value,name])=><option key={value} value={value}>{name}</option>)}
       </select></label>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('csv')}>Exportar CSV</button>
@@ -311,21 +315,37 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       {coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line>0&&
         ` e ${coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line} aguardando diagnóstico`}.
       Esta é uma pendência de integração no ERP, separada da quantidade ainda a despachar em cada dia.</p>}
-    <div className="toolbar fiscal-actions"><button disabled={!eligible.length||invoiceBusy||refreshing} onClick={()=>setSelected(eligible.slice(0,50).map(row=>row.id))}>
-      Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
+    <div className="toolbar fiscal-actions"><button disabled={!eligible.length||invoiceBusy||refreshing||printing.busy} onClick={()=>setSelected(eligible.slice(0,50).map(row=>row.id))}>
+      Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy||printing.busy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de {visible.length} selecionados</span>
-      <button disabled={!selectedRows.length||refreshing||invoiceBusy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
-      <button disabled={!selectedRows.length||refreshing||invoiceBusy||selectedRows.some(row=>!['ready_to_print','printed'].includes(agenda[row.id]?.shipmentSubstatus??''))}
-        onClick={()=>void downloadInvoiceFile('label',selectedRows)}>Baixar etiquetas</button></div>
+      <button disabled={!selectedRows.length||refreshing||invoiceBusy||printing.busy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
+      <button disabled={!selectedRows.length||refreshing||invoiceBusy||printing.busy||selectedRows.some(row=>!['ready_to_print','printed'].includes(agenda[row.id]?.shipmentSubstatus??''))}
+        onClick={()=>void downloadInvoiceFile('label',selectedRows)}>Baixar etiquetas</button>
+      <button title="Zebra ZD220" disabled={printing.disabled||globalSearch||invoiceBusy||refreshing||queueError}
+        onClick={()=>void printing.print('label')}>Imprimir etiquetas</button>
+      <button title="Brother DCP-T530DW" disabled={printing.disabled||globalSearch||invoiceBusy||refreshing||queueError}
+        onClick={()=>void printing.print('sheet')}>Imprimir folhas</button></div>
+    {!globalSearch&&printing.hint&&<div className="toolbar fiscal-print">
+      <strong>{printing.hint}</strong>
+      {printing.lot?<button disabled={printing.busy} onClick={printing.clear}>Encerrar lote</button>:
+        <label><input type="checkbox" disabled={printing.busy} checked={printing.reverse}
+          onChange={event=>printing.setReverse(event.target.checked)}/> Inverter páginas da Brother</label>}
+    </div>}
+    {printing.message&&<p role="status">{printing.message}</p>}
     {invoiceMessage&&<p role="status">{invoiceMessage}</p>}
     {queueError&&<p role="alert">{orders.length?'Falha ao atualizar a fila fiscal. Exibindo os últimos pedidos carregados.':'Não foi possível carregar a fila fiscal.'}</p>}
     {message?<p role="status">{message}</p>:queueError&&!orders.length?null:!dayOrders.length?<p role="status">{agendaProgress<agendaTotal
       ?'Classificando os prazos de envio. Os pedidos aparecerão aqui conforme a consulta avança.':
         labelFilter?'Nenhum pedido com essa situação de etiqueta neste dia.':'Nenhuma venda nesta página.'}</p>:
-      <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Pedido</th><th>Cliente</th><th>Enviar até (Brasília)</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
+      <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Expedição</th><th>Pedido</th><th>Cliente</th><th>Enviar até (Brasília)</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
       <tbody>{visible.map(row=><tr key={row.id}><td><input type="checkbox" aria-label={`Selecionar pedido ${row.external_order_id}`}
-        checked={selected.includes(row.id)} disabled={!eligible.includes(row)||refreshing||invoiceBusy}
-        onChange={()=>toggle(row.id)}/></td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}
+        checked={selected.includes(row.id)} disabled={!eligible.includes(row)||refreshing||invoiceBusy||printing.busy}
+        onChange={()=>toggle(row.id)}/></td>
+        <td>{!globalSearch&&printing.loaded&&printing.index.has(row.id)?<div className="dispatch-item">
+          <strong>#{String(printing.index.get(row.id)!.number).padStart(3,'0')} · {printing.index.get(row.id)!.title}</strong>
+          <span>{printing.index.get(row.id)!.count>0?printing.index.get(row.id)!.count+' pedido(s) no dia · ':''}
+            {printing.index.get(row.id)!.units||'—'} un. no envio</span>
+          </div>:'—'}</td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}
         {(agenda[row.id]?.shipmentId||row.shipment_id)&&<div>Envio {agenda[row.id]?.shipmentId??row.shipment_id}</div>}</td><td>{row.customer_name??'—'}</td>
       <td>{agenda[row.id]?.dispatchAt?new Date(agenda[row.id].dispatchAt!).toLocaleString('pt-BR',{timeZone:zone}):
         agenda[row.id]?.error?'Prazo indisponível':'A confirmar'}</td>
@@ -339,6 +359,6 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
     {pages.length>1&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
       <span>Página {currentPage+1} de {pages.length}</span><button disabled={currentPage+1>=pages.length}
         onClick={()=>{setPage(currentPage+1);setSelected([])}}>Próxima</button></div>}
-    <p className="fiscal-hint">As etiquetas são liberadas pelo Mercado Livre conforme o envio. A impressão de pedidos terá espaço nesta rotina futuramente.</p>
+    <p className="fiscal-hint">Zebra ZD220 para etiquetas e Brother DCP-T530DW para folhas A4. Sem seleção, o lote inclui os envios liberados em todas as páginas do dia, respeitando o filtro de etiqueta. Encerre o lote para mudar a seleção.</p>
   </Surface></div>;
 }

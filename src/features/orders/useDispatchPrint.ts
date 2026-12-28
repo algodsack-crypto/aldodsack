@@ -1,0 +1,126 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { supabase } from '../../lib/supabase';
+import { labelState, type Order, type AgendaResult, type LabelState } from './dispatchAgenda';
+import { rankDispatch, type DispatchItem, type PrintKind, type PrintLot } from './dispatchPlan';
+import { printPages, printer } from './dispatchPrint';
+import { fiscalRead } from './useFiscalPoll';
+
+const printers={label:'Zebra ZD220',sheet:'Brother DCP-T530DW'};
+const storageKey=(org:string,day:string)=>'dispatch-v1/'+org+'/'+day;
+function savedLot(key:string):PrintLot|undefined{
+  try{
+    const saved=JSON.parse(localStorage.getItem(key)??'null');
+    if(Array.isArray(saved?.keys)&&saved.keys.length&&saved.keys.every((k:unknown)=>typeof k==='string')&&
+      [saved.sheet,saved.label].every(n=>Number.isSafeInteger(n)&&n>=0))return saved;
+  }catch{ /* An unavailable store will block printing before the first job. */ }
+}
+
+export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Record<string,AgendaResult>,
+  query:string,filter:LabelState|'',selected:string[],revision:Order[]){
+  const key=storageKey(org,day);
+  const [lots,setLots]=useState<Record<string,PrintLot|undefined>>({});
+  const lot=useMemo(()=>lots[key]??savedLot(key),[lots,key]);
+  const [reverse,setReverse]=useState(false);
+  const [busy,setBusy]=useState(false);
+  const [message,setMessage]=useState('');
+  const running=useRef(false),mounted=useRef(false);
+  const [products,setProducts]=useState<{scope:string;items:DispatchItem[];failed?:boolean}>();
+  const ids=rows.filter(row=>agenda[row.id]?.shipmentId||row.shipment_id).map(row=>row.id).sort().join(',');
+  const scope=key+'/'+ids;
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
+  useEffect(()=>{setMessage('')},[key]);
+  useEffect(()=>{
+    if(!ids||!supabase)return;
+    let current=true;
+    const timer=setTimeout(async()=>{
+      const items:DispatchItem[]=[];
+      const orderIds=ids.split(',');
+      try{
+        for(let i=0;i<orderIds.length&&current;i+=250){
+          const {data,error}=await fiscalRead(supabase!.rpc('fiscal_dispatch_items',{
+            org_id:org,order_ids:orderIds.slice(i,i+250),
+          }));
+          if(error||!Array.isArray(data)||data.length>=1000)throw Error('items_unavailable');
+          items.push(...data);
+        }
+        const known=new Set(items.map(item=>item.order_id));
+        const missing=new Map<string,string[]>();
+        for(const row of rows){
+          if(!row.marketplace_account_id||known.has(row.id)||!(agenda[row.id]?.shipmentId||row.shipment_id))continue;
+          if(!missing.has(row.marketplace_account_id))missing.set(row.marketplace_account_id,[]);
+          missing.get(row.marketplace_account_id)!.push(row.id);
+        }
+        for(const group of missing.values())for(let i=0;i<group.length&&current;i+=50){
+          try{
+            const {data,error}=await fiscalRead(supabase!.functions.invoke('mercado-livre-invoices',{
+              body:{org,action:'dispatch_items',orderIds:group.slice(i,i+50)},
+            }));
+            if(!error&&Array.isArray(data?.results))items.push(...data.results);
+          }catch{ /* Unidentified products stay visible and cannot be printed. */ }
+        }
+        if(current)setProducts({scope,items});
+      }catch{if(current)setProducts({scope,items:[],failed:true})}
+    },150);
+    return()=>{current=false;clearTimeout(timer)};
+  },[scope,ids,org,revision]);
+  const loaded=products?.scope===scope;
+  const plan=useMemo(()=>rankDispatch(rows,agenda,loaded?products.items:[],lot),[rows,agenda,loaded,products,lot]);
+  const parcels=plan.parcels;
+  const selectedSet=new Set(selected);
+  const matches=parcels.filter(p=>p.ready&&p.rows.some(row=>selectedSet.has(row.id)));
+  const candidates=selected.length?matches:parcels.filter(p=>p.ready&&(!filter||p.rows.some(r=>labelState(agenda[r.id])===filter)));
+  const printable=lot?parcels.slice(0,lot.keys.length):candidates;
+  const stale=loaded&&lot&&lot.keys.some((id,i)=>printable[i]?.key!==id||!printable[i]?.ready);
+  const disabled=busy||!loaded||!printable.length||!!stale||
+    (!lot&&((!!query.trim()&&!selected.length)||selected.some(id=>!matches.some(p=>p.rows.some(r=>r.id===id)))));
+  const hint=stale?'Um envio do lote mudou. Confira a fila antes de iniciar outro lote.':
+    !ids?(lot?'Nenhum envio do lote permanece neste dia.':''):!loaded?'Organizando produtos…':products.failed?'Falha ao consultar produtos. Atualize a fila.':
+    lot?'Lote fixo · '+lot.keys.length+' envios · Zebra '+lot.label+' etiqueta(s) na fila · Brother '+lot.sheet+' página(s) na fila':
+    query.trim()&&!selected.length?'Selecione os pedidos da busca para imprimir.':
+    (selected.length?'Seleção':'Impressão em massa')+' · '+printable.length+' de '+parcels.length+' envios do dia prontos e incluídos';
+  function save(next:PrintLot){
+    try{localStorage.setItem(key,JSON.stringify(next))}
+    catch{throw Error('Não foi possível salvar o lote neste computador. Confira a fila do Windows.')}
+    setLots(previous=>({...previous,[key]:next}));
+  }
+  function clear(){
+    if(running.current||!window.confirm('Encerrar o lote fixo? Confira as filas das impressoras antes de imprimir novamente.'))return;
+    localStorage.removeItem(key);
+    setLots(previous=>({...previous,[key]:undefined}));
+    setMessage('');
+  }
+  async function print(kind:PrintKind){
+    if(running.current||disabled)return;
+    const reprint=!!lot?.[kind]||lot?.uncertain===kind||kind==='label'&&!lot&&
+      printable.some(p=>p.rows.some(r=>labelState(agenda[r.id])==='printed'));
+    if(!window.confirm((reprint?'Possível reimpressão. Confira a fila do Windows. ':'')+
+      'Enviar '+printable.length+' envio(s) de '+day.split('-').reverse().join('/')+' para '+printers[kind]+'?'))return;
+    running.current=true;
+    setBusy(true);
+    setMessage('Verificando '+printers[kind]+'…');
+    try{
+      await printer(kind,[]);
+      let next:PrintLot=lot??{keys:printable.map(p=>p.key),label:0,sheet:0,reverse};
+      if(!mounted.current)return;
+      const numbered=printable.map((parcel,i)=>({...parcel,number:i+1}));
+      const pages=await printPages(org,kind,numbered,()=>mounted.current,setMessage);
+      if(!pages.length||!mounted.current)return;
+      if(kind==='sheet'&&next.reverse)pages.reverse();
+      const from=next[kind]===pages.length?0:next[kind];
+      if(from>pages.length)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
+      for(let i=from;i<pages.length&&mounted.current;i+=20){
+        const chunk=pages.slice(i,i+20);
+        next={...next,[kind]:i,uncertain:kind};
+        save(next);
+        setMessage(printers[kind]+' · enviando páginas '+(i+1)+' a '+(i+chunk.length)+' de '+pages.length);
+        await printer(kind,chunk);
+        next={...next,[kind]:i+chunk.length,uncertain:undefined};
+        save(next);
+      }
+      setMessage(pages.length+' página(s) encaminhada(s) à fila da '+printers[kind]+'.');
+    }catch(error){
+      setMessage(typeof error==='string'?error:error instanceof Error?error.message:'Falha ao imprimir. Confira a fila do Windows.');
+    }finally{running.current=false;setBusy(false)}
+  }
+  return {...plan,lot,reverse:lot?.reverse??reverse,setReverse,hint,disabled,busy,message,print,clear,loaded};
+}

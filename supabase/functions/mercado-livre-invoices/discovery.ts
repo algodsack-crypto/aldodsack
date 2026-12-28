@@ -1,7 +1,9 @@
+import { dispatchLines } from './dispatch.ts';
 import { integerMinor } from '../_shared/integrations/provider-contract.ts';
 
 export type DiscoveredSale={
   id:string;status:'paid'|'cancelled';pack:string|null;shipmentId:string;
+  lines?:ReturnType<typeof dispatchLines>;
   updatedAt:string;currency:string;totalMinor:number|null;
 };
 
@@ -77,7 +79,8 @@ export async function discoverSales(api:(path:string)=>Promise<Response>,seller:
         const updatedAt=timestamp(order.last_updated)??timestamp(order.date_created);
         const currency=order.currency_id??'BRL';
         if(!updatedAt||typeof currency!=='string'||!/^[A-Z]{3}$/.test(currency))throw Error('invalid_order');
-        rows.push({id,status,pack:order.pack_id==null?null:safeId(order.pack_id),shipmentId:safeId(order.shipping.id),
+        const lines=dispatchLines(order);
+        rows.push({id,status,...(lines?{lines}:{}),pack:order.pack_id==null?null:safeId(order.pack_id),shipmentId:safeId(order.shipping.id),
           updatedAt,currency,totalMinor:totalMinor(order.total_amount)});
       }
       if(rows.length){

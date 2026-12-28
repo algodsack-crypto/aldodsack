@@ -1,0 +1,153 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { pickingSheets, type PickingBlock } from './pickingSheet';
+
+const item = { title: 'Kit c/ 4 peças 20x30cm', quantity: 4, sku: 'REF-c/1', variation: ['Cor: Açafrão', 'Desenho: Sol'] };
+const block: PickingBlock = {
+  number: 1, buyer: 'João Sá', shipment: 'S-1', pack: 'P-1', orders: ['ML-01', 'ML-02'], items: [item],
+};
+
+afterEach(() => vi.restoreAllMocks());
+
+function recordCanvas() {
+  const pages: { text: string; x: number; y: number; font: string; align: string }[][] = [];
+  let lines: typeof pages[number] = [];
+  const ctx = {
+    font: '', textAlign: '', scale: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(),
+    measureText(text: string) {
+      return { width: Array.from(text).length * Number.parseFloat(this.font.split('px')[0].split(' ').pop()!) * 0.55 };
+    },
+    fillText(text: string, x: number, y: number) {
+      lines.push({ text, x, y, font: this.font, align: this.textAlign });
+    },
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(function (this: HTMLCanvasElement, type) {
+    expect([this.width, this.height, type]).toEqual([1240, 1754, 'image/png']);
+    pages.push(lines);
+    lines = [];
+    return 'data:image/png;base64,' + btoa('png' + pages.length);
+  });
+  return { pages, ctx };
+}
+
+it('não imprime uma página vazia', () => {
+  expect(pickingSheets([])).toEqual([]);
+});
+
+it('gera PNG em base64 puro, mantém a ordem recebida e soma pedidos, linhas e unidades do lote', () => {
+  const { pages, ctx } = recordCanvas();
+  const first = { ...block, number: 22, buyer: 'Ana', shipment: 'S-2', pack: null, orders: ['ML-03'],
+    items: [{ title: 'Café', quantity: 1, variation: [], sku: '' }] };
+  expect(pickingSheets([first, block])).toEqual([btoa('png1')]);
+  expect(ctx.scale).toHaveBeenCalledWith(150 / 72, 150 / 72);
+  const texts = pages[0].map(line => line.text);
+  expect(texts).toContain('3 pedidos · 2 linhas de produtos · 5 unidades de venda');
+  expect(texts.filter(text => /^(0|Envio:|Pack ID:|ML-|Café|Kit|Cor:|Desenho:|SKU:)/.test(text))).toEqual([
+    '022. Ana', 'Envio: S-2', 'ML-03', 'Café', '001. João Sá', 'Envio: S-1', 'Pack ID: P-1',
+    'ML-01', 'ML-02', 'Kit com 4 peças 20 x 30 cm', 'Cor: Açafrão', 'Desenho: Sol', 'SKU: REF-c/1',
+  ]);
+  const find = (text: string) => pages[0].find(line => line.text === text)!;
+  expect(find('Mercado Livre').align).toBe('right');
+  expect(find('CLIENTE E IDENTIFICAÇÃO').x).toBeLessThan(find('QTD.').x);
+  expect(find('QTD.').x).toBeLessThan(find('PRODUTO / VARIAÇÃO').x);
+  const qty = find('4');
+  expect(qty.align).toBe('center');
+  expect(qty.font).toMatch(/bold 15px Arial/);
+  expect(qty.x).toBe(find('QTD.').x);
+  expect(ctx.strokeRect).toHaveBeenCalledTimes(2);
+  const [x, y, width, height] = ctx.strokeRect.mock.calls[1];
+  expect(x + width / 2).toBe(qty.x);
+  expect(y).toBeGreaterThan(qty.y);
+  expect(width).toBe(height);
+});
+
+it('leva o bloco inteiro para a próxima folha se couber nela', () => {
+  const { pages } = recordCanvas();
+  const items = Array.from({ length: 8 }, (_, i) => ({ ...item, title: 'Produto ' + i }));
+  pickingSheets([{ ...block, items }, { ...block, number: 2, buyer: 'Bia', items }]);
+  expect(pages).toHaveLength(2);
+  pages.forEach((page, index) => {
+    const texts = page.map(line => line.text);
+    expect(texts).toContain('Página ' + (index + 1) + ' de 2');
+    expect(texts).toContain('4 pedidos · 16 linhas de produtos · 64 unidades de venda');
+    expect(texts.filter(text => text.startsWith('Produto '))).toEqual(items.map(i => i.title));
+    expect(texts.filter(text => /^00/.test(text))).toEqual([index ? '002. Bia' : '001. João Sá']);
+  });
+});
+
+it('repete a identificação sem duplicar itens quando um envio ocupa várias páginas', () => {
+  const { pages, ctx } = recordCanvas();
+  const items = Array.from({ length: 35 }, (_, i) => ({ ...item, title: 'Linha ' + i }));
+  const images = pickingSheets([{ ...block, items }]);
+  expect(images.length).toBeGreaterThan(2);
+  expect(images).toEqual(pages.map((_, i) => btoa('png' + (i + 1))));
+  for (const page of pages.slice(1)) {
+    const texts = page.map(line => line.text);
+    expect(texts).toEqual(expect.arrayContaining(['001. João Sá', 'Envio: S-1', 'Pack ID: P-1', 'ML-01', 'ML-02']));
+    expect(texts.join(' ')).toMatch(/continuação/i);
+  }
+  expect(pages.flat().map(line => line.text).filter(t => t.startsWith('Linha '))).toEqual(items.map(i => i.title));
+  expect(ctx.strokeRect).toHaveBeenCalledTimes(items.length);
+});
+
+it('quebra até palavras enormes sem perder conteúdo, repetir a quantidade ou ocupar o rodapé', () => {
+  const { pages, ctx } = recordCanvas();
+  const title = 'ÁÇ🚀'.repeat(3200) + 'Fim';
+  pickingSheets([{ ...block, items: [{ ...item, title }] }]);
+  expect(pages.length).toBeGreaterThan(2);
+  const all = pages.flat();
+  const parts = all.filter(line => /^[ÁÇ🚀F]/u.test(line.text) && line.x > 280);
+  expect(parts.map(line => line.text).join('')).toBe(title);
+  for (const part of parts) {
+    expect(part.y).toBeGreaterThan(108);
+    expect(part.y).toBeLessThan(795);
+    expect(part.x + Array.from(part.text).length * 10.5 * 0.55).toBeLessThan(566);
+  }
+  expect(all.filter(line => line.text === '4')).toHaveLength(1);
+  expect(ctx.strokeRect).toHaveBeenCalledTimes(1);
+  expect(pages.at(-1)!.map(line => line.text)).toContain('SKU: REF-c/1');
+});
+
+it('aproveita a última linha e preserva os códigos que excedem uma folha', () => {
+  const { pages } = recordCanvas();
+  const orders = Array.from({ length: 50 }, (_, i) => 'ML-' + (100 + i));
+  expect(pickingSheets([{ ...block, orders: orders.slice(0, 44) }])).toHaveLength(1);
+  pages.length = 0;
+  pickingSheets([{ ...block, orders }]);
+  expect(pages).toHaveLength(2);
+  expect(pages[1].map(line => line.text)).toEqual(expect.arrayContaining(['001. João Sá', 'Envio: S-1', 'Pack ID: P-1']));
+  expect(pages.flat().map(line => line.text).filter(text => text.startsWith('ML-'))).toEqual(orders);
+});
+
+it('omite campos ausentes e ajusta o resumo para uma unidade', () => {
+  const { pages } = recordCanvas();
+  pickingSheets([{ ...block, pack: null, orders: ['ML-1'], items: [{ ...item, quantity: 1, sku: '', variation: [] }] }]);
+  const texts = pages[0].map(line => line.text);
+  expect(texts).toContain('1 pedido · 1 linha de produto · 1 unidade de venda');
+  expect(texts.join(' ')).not.toMatch(/Pack ID|SKU:|Cor:/);
+});
+
+it('interrompe a geração se o navegador não conseguir exportar PNG', () => {
+  recordCanvas();
+  vi.mocked(HTMLCanvasElement.prototype.toDataURL).mockReturnValue('data:,');
+  expect(() => pickingSheets([block])).toThrow(/PNG/);
+});
+
+it('mantém sequência, totais e paginação global além de 20 páginas', () => {
+  const { pages, ctx } = recordCanvas();
+  const blocks = Array.from({ length: 286 }, (_, i) => ({
+    ...block, number: i + 1, shipment: 'S-' + i, pack: null, orders: ['ML-' + i],
+  }));
+  const images = pickingSheets(blocks);
+  expect(images.length).toBeGreaterThan(20);
+  const texts = pages.flat().map(line => line.text);
+  expect(texts.filter(text => text.startsWith('Envio: '))).toEqual(blocks.map(b => 'Envio: ' + b.shipment));
+  expect(texts.filter(text => text.startsWith('ML-'))).toEqual(blocks.flatMap(b => b.orders));
+  expect(ctx.strokeRect).toHaveBeenCalledTimes(286);
+  for (const [index, page] of pages.entries()) {
+    expect(page.map(line => line.text)).toEqual(expect.arrayContaining([
+      '286 pedidos · 286 linhas de produtos · 1144 unidades de venda',
+      `Página ${index + 1} de ${images.length}`,
+    ]));
+  }
+});

@@ -1,3 +1,4 @@
+import { dispatchLines, pickingDetails, labelPage, type DispatchFields } from './dispatch.ts';
 import { database, encryption, required } from '../_shared/integrations/ml-server.ts';
 import { loadProviderConfiguration } from '../_shared/integrations/provider-config.ts';
 import { rotate } from '../mercado-livre-oauth/index.ts';
@@ -15,7 +16,7 @@ type Order = { id:string; external_order_id:string; marketplace_account_id:strin
   snapshot_kind:string|null; snapshot_status:string|null; snapshot_shipment_id:string|null; snapshot_pack:string|null; agenda:AgendaCache|null };
 const locallyCancelled=(order:Order)=>order.status==='cancelled'||order.snapshot_status==='cancelled';
 const cachedCancellation=(row:AgendaCache|null)=>row?.remote_order_status==='cancelled'||row?.shipment_status==='cancelled';
-type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
+type RemoteOrder = DispatchFields & { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
 type Invoice = { id?:number|string; site_id?:string; status?:string; invoice_number?:number; invoice_series?:string;
   attributes?:{invoice_key?:string;danfe_location?:string;xml_location?:string}; errors?:Array<{code?:string;description?:string}> };
 const validUuid = (value:unknown):value is string => typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
@@ -46,7 +47,7 @@ Deno.serve(async request=>{
     const body=await request.json() as Record<string,unknown>;
     const org=body.org,action=body.action,ids=Array.isArray(body.orderIds)?body.orderIds:[];
     const scan=action==='discover';
-    if(!validUuid(org)||typeof action!=='string'||!['accounts','discover','agenda','status','emit','document','label'].includes(action))
+    if(!validUuid(org)||typeof action!=='string'||!['accounts','discover','agenda','status','emit','document','label','dispatch','dispatch_items'].includes(action))
       return json({error:'invalid_request'},400);
     if(scan&&(!validUuid(body.account)||typeof body.part!=='number'||!Number.isInteger(body.part)||body.part<0||body.part>=30||
       typeof body.through!=='number'||!Number.isSafeInteger(body.through)||body.through>Date.now()||Date.now()-body.through>3600000))
@@ -90,7 +91,7 @@ Deno.serve(async request=>{
     const accountIds=scan?[body.account as string]:[...new Set(orders.map(o=>o.marketplace_account_id))];
     if(accountIds.length!==1)return json({error:'select_one_account'},400);
     if(new Set(orders.map(o=>o.external_order_id)).size!==orders.length)return json({error:'invalid_request'},400);
-    if((action==='emit'||action==='label')&&orders.some(o=>locallyCancelled(o)||cachedCancellation(o.agenda)))
+    if((action==='emit'||action==='label'||action==='dispatch')&&orders.some(o=>locallyCancelled(o)||cachedCancellation(o.agenda)))
       return json({error:'order_cancelled'},409);
     const account=accountIds[0],configuration=await loadProviderConfiguration(db,org,'ML');
     if(!configuration?.clientId||!configuration.clientSecret)return json({error:'integration_unavailable'},503);
@@ -120,7 +121,8 @@ Deno.serve(async request=>{
           select ${org}::uuid,${account}::uuid,'fiscal_order',sale->>'id',(sale->>'updatedAt')::timestamptz,sale
           from jsonb_array_elements(${db.json(rows)}::jsonb) as sale
           on conflict(org,account,kind,id) do update set updated=excluded.updated,payload=excluded.payload
-          where excluded.updated>stored.updated`;
+          where excluded.updated>stored.updated or (excluded.updated=stored.updated and
+            not (stored.payload ? 'lines') and excluded.payload ? 'lines')`;
       });
       return json({count});
     }
@@ -241,6 +243,59 @@ Deno.serve(async request=>{
       }catch(error){return {orders:[order.external_order_id],error:error instanceof InvoiceLookupError&&error.status===403
         ?'Acesso à NF-e negado pelo Mercado Livre (HTTP 403).':'Não foi possível consultar a NF-e.'}}
     })});
+    if(action==='dispatch_items'){
+      // Only header-only sales need this fallback. Resolve mappings just like the local queue.
+      const rows=await mapInBatches(orders,5,async order=>{
+        if(order.status!=='paid'||locallyCancelled(order)||cachedCancellation(order.agenda))return [];
+        const value=await orderFor(order.external_order_id);
+        if(value.status!=='paid'||String(value.shipping?.id)!==String(order.agenda?.shipment_id??order.snapshot_shipment_id))return [];
+        return (dispatchLines(value)??[]).map(line=>({...line,id:order.id}));
+      });
+      const results=await db`select x.id as order_id,coalesce('sku:'||v.sku||':'||v.id,
+          coalesce('sku:'||nullif(x.sku,'')||':','')||'ml:'||${account}::text||':'||x."listingId"||':'||x."variationId") as product_key,
+          coalesce(p.name,nullif(x.title,''),x."listingId") as title,x.quantity
+        from jsonb_to_recordset(${db.json(rows.flat())}::jsonb)
+          as x(id uuid,"listingId" text,"variationId" text,quantity integer,title text,sku text)
+        left join public.listing_mappings m on (m.organization_id,m.channel,m.account_id,m.external_listing_id,m.external_variation_id)=
+          (${org},'ML',${account},x."listingId",x."variationId")
+        left join public.variations v on (v.organization_id,v.id)=(m.organization_id,m.variation_id)
+        left join public.products p on (p.organization_id,p.id)=(v.organization_id,v.product_id)`;
+      return json({results});
+    }
+    if(action==='dispatch'){
+      const kind=body.kind,expected=body.shipments;
+      if((kind!=='sheet'&&kind!=='label')||!Array.isArray(expected)||expected.length!==ids.length||
+        !expected.every(validId)||new Set(expected).size>20)return json({error:'invalid_request'},400);
+      const remote=await mapInBatches(orders,5,async order=>{
+        const value=await orderFor(order.external_order_id);
+        const shipment=String(value.shipping?.id??'');
+        if(order.status!=='paid'||value.status!=='paid'||shipment!==expected[ids.indexOf(order.id)]||
+          (order.snapshot_pack!=null&&String(value.pack_id)!==order.snapshot_pack))throw Error('dispatch_changed');
+        return {id:order.external_order_id,shipment,value};
+      });
+      const results=await mapInBatches([...new Set(expected)],4,async shipment=>{
+        const state=await shipmentFor(shipment);
+        if(state.logisticType==='fulfillment'||state.shipmentStatus!=='ready_to_ship'||
+          !['ready_to_print','printed'].includes(state.shipmentSubstatus??''))throw Error('dispatch_changed');
+        const rows=remote.filter(line=>line.shipment===shipment);
+        for(const pack of new Set(rows.map(row=>row.value.pack_id))){
+          if(pack==null)continue;
+          if(!validId(String(pack)))throw Error('invalid_pack');
+          const response=await api('/packs/'+pack);
+          if(!response.ok)throw Error('pack_unavailable');
+          const data=await response.json() as {id?:number;orders?:Array<{id:number}>};
+          const members=rows.filter(row=>row.value.pack_id===pack);
+          if((data.id!=null&&String(data.id)!==String(pack))||data.orders?.length!==members.length||
+            members.some(row=>!data.orders!.some(order=>String(order.id)===row.id)))throw Error('incomplete_pack');
+        }
+        // A single official PDF per shipment avoids relying on the provider's multi-label page order.
+        const orders=rows.map(row=>({id:row.id,pack:row.value.pack_id==null?null:String(row.value.pack_id),
+          ...(kind==='sheet'?pickingDetails(row.value):{})}));
+        const pdf=kind==='label'?await labelPage(await api('/shipment_labels?shipment_ids='+shipment+'&response_type=pdf')):undefined;
+        return {shipment,orders,pdf};
+      });
+      return json({results});
+    }
     if(action!=='emit'&&action!=='label')return json({error:'invalid_request'},400);
     const remoteOrders=await mapInBatches(orders,5,async order=>{
       const value=await orderFor(order.external_order_id);
