@@ -25,6 +25,7 @@ async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,e
   const db=async (sql,...params)=>{
     const query=sql.join('?');
     if(query.includes('from organization_members'))return allowed?[{}]:[];
+    if(query.includes('from jsonb_to_recordset'))return JSON.parse(params[1]);
     if(query.includes('from public.orders'))return [{id,marketplace_account_id:'account',external_order_id:'11',
       source:'order',status:'paid',snapshot_kind:'order',snapshot_shipment_id:null,agenda:null,...local}];
     if(query.includes('integration_provider_configurations'))return [{decrypted_secret:JSON.stringify({
@@ -50,7 +51,7 @@ async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,e
     if(path==='/packs/42')return Response.json(pack);
     if(path==='/users/12/invoices/orders/11')return new Response(null,{status:404});
     if(path==='/users/12/invoices/orders')return Response.json({id:101});
-    if(path==='/shipment_labels')return new Response('pdf');
+    if(path==='/shipment_labels')return new Response('%PDF-1.4');
     throw Error('unexpected URL: '+url);
   };
   const token=btoa(JSON.stringify({sub:id,session_id:'test'}));
@@ -228,4 +229,39 @@ test('cancelamento sem SLA usa limite de preparo informado pelo envio, sem inven
     shipment:{status:'cancelled',lead_time:{estimated_handling_limit:{date:'2026-12-28T15:00:00-03:00'}}},
     sla:new Response(null,{status:404})});
   strictEqual(result.dispatchAt,'2026-12-28T18:00:00.000Z');
+});
+
+test('impressão confere envio, conta e estado antes de obter o PDF oficial uma única vez',async()=>{
+  const shipment={status:'ready_to_ship',substatus:'printed'};
+  const extra={kind:'label',shipments:['55']};
+  const {status,body,paths}=await invoke('dispatch',{extra,shipment});
+  strictEqual(status,200);
+  strictEqual(atob(body.results[0].pdf),'%PDF-1.4');
+  deepStrictEqual(paths,['/orders/11','/shipments/55','/shipment_labels']);
+  for(const overrides of [{allowed:false},{local:{status:'cancelled'}},{shipment:{...shipment,status:'shipped'}},
+    {shipment:{...shipment,logistic_type:'fulfillment'}},{extra:{...extra,shipments:['88']}},
+    {remote:{pack_id:42},pack:{id:42,orders:[{id:11},{id:13}]}},{remote:{status:'cancelled'}}]){
+    const result=await invoke('dispatch',{extra,shipment,...overrides});
+    strictEqual(result.status>=400,true);
+    strictEqual(result.paths.includes('/shipment_labels'),false);
+  }
+});
+
+test('folha usa os itens originais sem baixar etiquetas nem emitir nota',async()=>{
+  const remote={buyer:{first_name:'João',last_name:'da Silva'},order_items:[
+    {item:{id:'MLB1',title:'Manta King',seller_sku:'ABC',variation_attributes:[{name:'Cor',value_name:'Areia'}]},quantity:3}]};
+  const result=await invoke('dispatch',{remote,extra:{kind:'sheet',shipments:['55']},
+    shipment:{status:'ready_to_ship',substatus:'ready_to_print'}});
+  deepStrictEqual(result.body.results,[{shipment:'55',orders:[{id:'11',pack:null,buyer:'João da Silva',
+    items:[{title:'Manta King',sku:'ABC',variation:['Cor: Areia'],quantity:3}]}]}]);
+  deepStrictEqual(result.paths,['/orders/11','/shipments/55']);
+});
+
+test('recupera apenas os itens da venda sem catálogo e confere o envio antes do vínculo',async()=>{
+  const remote={order_items:[{item:{id:'MLB1',title:'Manta',variation_id:123,seller_sku:'ABC'},quantity:2}]};
+  const {body,paths}=await invoke('dispatch_items',{remote,local:{snapshot_shipment_id:'55'}});
+  deepStrictEqual(paths,['/orders/11']);
+  deepStrictEqual(body.results,[{listingId:'MLB1',variationId:'123',title:'Manta',quantity:2,sku:'ABC',id}]);
+  const changed=await invoke('dispatch_items',{remote,local:{snapshot_shipment_id:'66'}});
+  deepStrictEqual(changed.body.results,[]);
 });

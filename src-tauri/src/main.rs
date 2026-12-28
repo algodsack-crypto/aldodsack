@@ -3,6 +3,7 @@
 mod app_session;
 mod chatgpt_auth;
 mod chatgpt_inference;
+mod dispatch_print;
 mod managerial_export;
 
 use tauri::Manager;
@@ -32,6 +33,15 @@ async fn save_managerial_export(
     Ok(path.to_string_lossy().into_owned())
 }
 
+#[tauri::command]
+async fn dispatch_print(kind: String, pages: Vec<String>) -> Result<(), String> {
+    static QUEUE: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
+    let _guard = QUEUE.lock().await;
+    tauri::async_runtime::spawn_blocking(move || dispatch_print::send(&kind, &pages))
+        .await
+        .map_err(|_| "Não foi possível concluir o envio à fila de impressão.".to_string())?
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_process::init())
@@ -58,6 +68,7 @@ fn main() {
             chatgpt_inference::chatgpt_respond,
             chatgpt_inference::chatgpt_cancel,
             save_managerial_export,
+            dispatch_print,
         ])
         .run(tauri::generate_context!())
         .expect("Não foi possível iniciar o Gerenciador E-commerce");
