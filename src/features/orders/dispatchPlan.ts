@@ -6,7 +6,7 @@ export type Parcel={
   product:string; count:number; title:string; units:number; ready:boolean; mixed:boolean;
 };
 export type PrintKind='sheet'|'label';
-export type PrintLot={keys:string[];label:number;sheet:number;reverse:boolean;uncertain?:PrintKind};
+export type PrintLot={keys:string[];members?:string[][];label:number;sheet:number;reverse:boolean;uncertain?:PrintKind};
 
 export function rankDispatch(rows:Order[],agenda:Record<string,AgendaResult>,items:DispatchItem[],lot?:PrintLot){
   const lines=new Map<string,DispatchItem[]>(),groups=new Map<string,Order[]>();

@@ -75,7 +75,7 @@ fn zpl_blocks(bytes: &[u8]) -> Option<usize> {
 
 fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, String> {
     let (files, mib) = match kind {
-        "label" => (15, 40),
+        "label" => (50, 40),
         "sheet" => (20, 48),
         _ => return Err("Tipo de impressão inválido. Use label ou sheet.".into()),
     };
@@ -521,11 +521,10 @@ mod tests {
     #[test]
     fn zpl_limits_apply_per_shipment_and_per_batch() {
         let hundred = STANDARD.encode(LABEL.repeat(100));
-        assert!(validate("label", &vec![hundred.clone(); 15]).is_ok());
-        assert!(
-            validate("label", &vec![hundred; 16])
-                .unwrap_err()
-                .contains("15")
+        assert!(validate("label", &vec![hundred.clone(); 50]).is_ok());
+        assert_eq!(
+            validate("label", &vec![hundred; 51]).unwrap_err(),
+            "O lote de impressão aceita até 50 arquivos."
         );
         assert!(
             validate("label", &[STANDARD.encode(LABEL.repeat(101))])
@@ -542,7 +541,7 @@ mod tests {
                 .contains("2.000.000")
         );
         assert!(
-            validate("label", &vec!["A".repeat(40 * MIB / 15 + 1); 15])
+            validate("label", &vec!["A".repeat(40 * MIB / 50 + 1); 50])
                 .unwrap_err()
                 .contains("40 MiB")
         );
@@ -580,6 +579,21 @@ mod tests {
         fn close(self) -> bool {
             self.record("close")
         }
+    }
+
+    #[test]
+    fn raw_prints_33_labels_in_order_in_one_job() {
+        let printer = MockPrinter::default();
+        let expected: Vec<_> = (1..=33)
+            .map(|i| format!("^XA^FD{i}^FS^XZ").into_bytes())
+            .collect();
+        let pages: Vec<_> = expected.iter().map(|zpl| STANDARD.encode(zpl)).collect();
+        print_raw(&printer, &validate("label", &pages).unwrap()).unwrap();
+        assert_eq!(printer.data.take(), expected);
+        assert_eq!(
+            printer.events.take().join(" "),
+            format!("start {}end close", "write ".repeat(33))
+        );
     }
 
     #[test]
