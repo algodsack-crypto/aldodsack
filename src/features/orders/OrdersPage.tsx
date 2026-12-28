@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { downloadSpreadsheet } from '../../lib/spreadsheet';
 import { canPerform, type BusinessRole } from '../../lib/permissions';
-import { useFiscalPoll } from './useFiscalPoll';
+import { fiscalRead, useFiscalPoll } from './useFiscalPoll';
 import OrganizationScope from '../organizations/OrganizationScope';
 import OrderDetails from './OrderDetails';
 import PageHeader from '../../components/PageHeader';
@@ -82,6 +82,8 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   const [query,setQuery]=useState(''),[labelFilter,setLabelFilter]=useState<LabelState|''>('');
   const [day,setDay]=useState(localDay(new Date())),[page,setPage]=useState(0);
   const [today,setToday]=useState(localDay(new Date()));
+  const loadingQueue=useRef(false);
+  const invoiceRevision=useRef(0);
   const checked=useRef(new Set<string>());
   useEffect(()=>{
     if(!active)return;
@@ -92,10 +94,11 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
 
   useFiscalPoll(active,organizationId,5*60_000,async current=>{
     if(!supabase)return;
+    loadingQueue.current=true;
     try{
       const rows:Order[]=[];
       for(let offset=0;;offset+=500){
-        const {data,error}=await supabase.rpc('fiscal_queue',{org_id:organizationId,result_offset:offset,result_limit:500});
+        const {data,error}=await fiscalRead(supabase.rpc('fiscal_queue',{org_id:organizationId,result_offset:offset,result_limit:500}));
         if(error)throw error;
         if(!current())return;
         rows.push(...(data??[]) as Order[]);
@@ -114,30 +117,36 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       setOrders(rows);
       setMessage(rows.length?'':'Nenhuma venda paga do Mercado Livre.');
       setQueueError(false);
-      const result=await supabase.rpc('fiscal_queue_coverage',{org_id:organizationId});
-      if(current())setCoverage(result.error?null:{missing_paid:Number(result.data?.[0]?.missing_paid??0),
-        insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
-        unmapped_line:Number(result.data?.[0]?.unmapped_line??0)});
     }catch{
       if(current()){
         setQueueError(true);
         setMessage('');
+        setOrders(previous=>previous.slice());
       }
+      return;
+    }finally{
+      loadingQueue.current=false;
     }
+    const result=await fiscalRead(supabase.rpc('fiscal_queue_coverage',{org_id:organizationId})).catch(()=>null);
+    if(current())setCoverage(!result||result.error?null:{missing_paid:Number(result.data?.[0]?.missing_paid??0),
+      insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
+      unmapped_line:Number(result.data?.[0]?.unmapped_line??0)});
   });
 
   // Each successful queue read starts one pass over the deadlines that still need checking.
   useFiscalPoll(active&&orders.length>0,orders,0,async (current,visibleNow)=>{
+    // When a return triggers a new queue read, wait for its rows before resuming batches.
+    if(loadingQueue.current)return;
     let processed=0;
     const pending=agendaRefreshQueue(orders,new Date()).filter(row=>!checked.current.has(row.id));
     setAgendaTotal(pending.length);
     setAgendaProgress(0);
     for(const groups of batch(accountBatches(pending),3)){
-      if(!current())return;
+      if(!current()||loadingQueue.current)return;
       if(!visibleNow())return 'resume';
       await Promise.all(groups.map(async rows=>{
-        try{const {data,error}=await supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
-          action:'agenda',orderIds:rows.map(row=>row.id)}});
+        try{const {data,error}=await fiscalRead(supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
+          action:'agenda',orderIds:rows.map(row=>row.id)}}));
           if(error||!data?.results)throw error??Error('agenda_unavailable');
           if(!current())return;
           const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
@@ -183,16 +192,17 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   useEffect(()=>{setSelected(current=>current.filter(id=>visible.some(row=>row.id===id)))},[visibleIds]);
   useFiscalPoll(active&&visible.length>0,visibleIds,60_000,async current=>{
     if(!supabase)return;
+    const revision=invoiceRevision.current;
     for(const rows of accountBatches(visible)){
-      try{const {data,error}=await supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
-        action:'status',orderIds:rows.map(row=>row.id)}});
+      try{const {data,error}=await fiscalRead(supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
+        action:'status',orderIds:rows.map(row=>row.id)}}));
         if(error||!data?.results)throw error??Error('status_unavailable');
-        if(!current())return;const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
+        if(!current()||revision!==invoiceRevision.current)return;const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
         const next:Record<string,InvoiceResult>={};
         for(const result of data.results as InvoiceResult[])for(const external of result.orders){
           const id=byExternal.get(external);if(id)next[id]=result;}
         setInvoiceResults(current=>({...current,...next}));
-      }catch{if(current())setInvoiceResults(current=>({...current,...Object.fromEntries(rows.map(row=>[row.id,
+      }catch{if(current()&&revision===invoiceRevision.current)setInvoiceResults(current=>({...current,...Object.fromEntries(rows.map(row=>[row.id,
         {orders:[row.external_order_id],error:'Consulta indisponível'}]))}));}
     }
   });
@@ -217,6 +227,7 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       const byExternal=new Map(selectedRows.map(row=>[row.external_order_id,row.id]));
       const next:Record<string,InvoiceResult>={};
       for(const result of data.results as InvoiceResult[])for(const external of result.orders){const id=byExternal.get(external);if(id)next[id]=result}
+      invoiceRevision.current++;
       setInvoiceResults(current=>({...current,...next}));
       const results=data.results as InvoiceResult[];
       const failures=results.filter(result=>result.error).length;

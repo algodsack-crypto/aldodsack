@@ -174,7 +174,8 @@ it('preserva dia, etiqueta e página ao navegar pelo menu do ERP',async()=>{
   expect(invoke).not.toHaveBeenCalled();
 });
 
-it('retoma somente o lote de prazos ainda não consultado',async()=>{
+it.each([10_000,310_000])('retoma os lotes sem duplicar consultas após %i ms fora da tela',async delay=>{
+  vi.useFakeTimers({now:new Date('2026-12-23T14:00:00Z')});
   mockQueue(Array.from({length:151},(_,i)=>({...bia,id:String(i),external_order_id:String(i)})));
   let finish!: ()=>void;
   const gate=new Promise<void>(resolve=>{finish=resolve});
@@ -188,8 +189,39 @@ it('retoma somente o lote de prazos ainda não consultado',async()=>{
   rerender(<FiscalWorkspace {...scope} active={false}/>);
   await act(async()=>finish());
   expect(invoke).toHaveBeenCalledTimes(3);
+  await act(()=>vi.advanceTimersByTimeAsync(delay));
+  if(delay>300_000)mockQueue([{...bia,id:'150',external_order_id:'150'}]);
   await act(async()=>rerender(<FiscalWorkspace {...scope} active/>));
   expect(invoke).toHaveBeenCalledTimes(4);
   expect(invoke.mock.calls[3][1].body.orderIds).toEqual(['150']);
-  expect(screen.getByRole('tab',{name:'Enviados 151'})).toBeTruthy();
+  expect(screen.getByRole('tab',{name:delay>300_000?'Enviados 1':'Enviados 151'})).toBeTruthy();
+});
+
+it('tenta novamente depois de uma consulta que não respondeu',async()=>{
+  vi.useFakeTimers({now:new Date('2026-12-23T14:00:00Z')});
+  rpc.mockReturnValueOnce(new Promise(()=>{}));
+  const {rerender}=render(<FiscalWorkspace {...scope} active/>);
+  rerender(<FiscalWorkspace {...scope} active={false}/>);
+  await act(()=>vi.advanceTimersByTimeAsync(310_000));
+  await act(async()=>rerender(<FiscalWorkspace {...scope} active/>));
+  expect(screen.getByText('Ana')).toBeTruthy();
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('não troca uma autorização por uma resposta automática anterior à emissão',async()=>{
+  mockQueue([{...ana,dispatch_at:`${localDay(new Date())}T15:00:00-03:00`,shipment_status:'ready_to_ship',
+    logistic_type:'drop_off',agenda_checked_at:new Date().toISOString()}]);
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true);
+  let finish!: ()=>void;
+  invoke.mockReturnValueOnce(new Promise(resolve=>{
+    finish=()=>resolve({data:{results:[{orders:['101'],invoice:null}]}});
+  }));
+  try{
+    render(<FiscalWorkspace {...scope} active/>);
+    await userEvent.click(await screen.findByLabelText('Selecionar pedido 101'));
+    await userEvent.click(screen.getByRole('button',{name:'Emitir NF-e selecionadas'}));
+    expect(await screen.findByText(/Autorizada/)).toBeTruthy();
+    await act(async()=>finish());
+    expect(screen.getByText(/Autorizada/)).toBeTruthy();
+  }finally{confirm.mockRestore()}
 });

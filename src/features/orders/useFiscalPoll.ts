@@ -44,3 +44,16 @@ export function useFiscalPoll(active: boolean, scope: unknown, interval: number,
     setVisible.current(active);
   }, [active, scope, interval]);
 }
+
+// Limit individual reads, never emission requests. A late result cannot update the screen.
+export async function fiscalRead<T>(request: PromiseLike<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('fiscal_read_timeout')), 60_000);
+  });
+  try {
+    return await Promise.race([request, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
