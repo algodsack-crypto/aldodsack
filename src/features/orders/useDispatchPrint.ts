@@ -4,6 +4,7 @@ import { labelState, type Order, type AgendaResult, type LabelState } from './di
 import { rankDispatch, type DispatchItem, type PrintKind, type PrintLot } from './dispatchPlan';
 import type { DispatchPreviewData } from './DispatchPreview';
 import { labelPreview, printPages, printer } from './dispatchPrint';
+import { zplBytes } from './zpl';
 import { fiscalRead } from './useFiscalPoll';
 
 type Preview = DispatchPreviewData & { id:number; snapshot:string; pages?:string[] };
@@ -29,13 +30,13 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
   const busy=sending||!!preview;
   const [message,setMessage]=useState('');
   const running=useRef(false),mounted=useRef(false);
-  const [products,setProducts]=useState<{scope:string;items:DispatchItem[];failed?:boolean}>();
+  const [products,setProducts]=useState<{scope:string;revision:Order[];items:DispatchItem[];failed?:boolean}>();
   const ids=rows.filter(row=>agenda[row.id]?.shipmentId||row.shipment_id).map(row=>row.id).sort().join(',');
   const scope=key+'/'+ids;
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false}},[]);
   useEffect(()=>{setMessage('')},[key]);
   useEffect(()=>{
-    if(!ids||!supabase)return;
+    if(!active||!ids||!supabase||(products?.scope===scope&&products.revision===revision))return;
     let current=true;
     const timer=setTimeout(async()=>{
       const items:DispatchItem[]=[];
@@ -63,11 +64,11 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
             if(!error&&Array.isArray(data?.results))items.push(...data.results);
           }catch{ /* Unidentified products stay visible and cannot be printed. */ }
         }
-        if(current)setProducts({scope,items});
-      }catch{if(current)setProducts({scope,items:[],failed:true})}
+        if(current)setProducts({scope,revision,items});
+      }catch{if(current)setProducts({scope,revision,items:[],failed:true})}
     },150);
     return()=>{current=false;clearTimeout(timer)};
-  },[scope,ids,org,revision]);
+  },[scope,ids,org,revision,active]);
   const loaded=products?.scope===scope;
   const plan=useMemo(()=>rankDispatch(rows,agenda,loaded?products.items:[],lot),[rows,agenda,loaded,products,lot]);
   const parcels=plan.parcels;
@@ -80,7 +81,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     (!lot&&((!!query.trim()&&!selected.length)||selected.some(id=>!matches.some(p=>p.rows.some(r=>r.id===id)))));
   const hint=stale?'Um envio do lote mudou. Confira a fila antes de iniciar outro lote.':
     !ids?(lot?'Nenhum envio do lote permanece neste dia.':''):!loaded?'Organizando produtos…':products.failed?'Falha ao consultar produtos. Atualize a fila.':
-    lot?'Lote fixo · '+lot.keys.length+' envios · Zebra '+lot.label+' PDF(s) na fila · Brother '+lot.sheet+' página(s) na fila':
+    lot?'Lote fixo · '+lot.keys.length+' envios · Zebra '+lot.label+' envio(s) em ZPL II na fila · Brother '+lot.sheet+' página(s) na fila':
     query.trim()&&!selected.length?'Selecione os pedidos da busca para imprimir.':
     (selected.length?'Seleção':'Impressão em massa')+' · '+printable.length+' de '+parcels.length+' envios do dia prontos e incluídos';
   function save(next:PrintLot){
@@ -127,13 +128,13 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       const first=offset===numbered.length?0:offset;
       // Downloading labels can affect marketplace status. Fetch only the one being previewed.
       const requested=kind==='label'?numbered.slice(first,first+1):numbered;
-      const pages=await printPages(org,kind,requested,current,progress);
+      const {pages,previewPdf}=await printPages(org,kind,requested,current,progress,true);
       if(!current())return;
       const total=kind==='label'?numbered.length:pages.length;
       const from=offset===total?0:offset;
       if(!pages.length||from>=total)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
       if(kind==='sheet'&&(lot?.reverse??reverse))pages.reverse();
-      const image=kind==='label'?await labelPreview(pages[0]):pages[from];
+      const image=kind==='label'?await labelPreview(previewPdf!):pages[from];
       if(!image)throw Error('Não foi possível gerar a prévia.');
       if(current())setPreview({...base,from,total,image,pages,progress:''});
     }catch(error){
@@ -155,26 +156,55 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       await printer(kind,[]);
       let next:PrintLot=lot??{keys:printable.map(p=>p.key),label:0,sheet:0,reverse};
       if(!mounted.current)return;
-      const pending=kind==='sheet'?pages.slice(from):[pages[0]];
-      if(kind==='label'&&from+1<total){
-        const remaining=printable.slice(from+1).map((parcel,i)=>({...parcel,number:from+2+i}));
-        pending.push(...await printPages(org,kind,remaining,()=>mounted.current,setMessage));
-      }
-      if(pending.length!==total-from)throw Error('Lote incompleto. Confira os envios antes de imprimir.');
-      for(let i=from;i<total&&mounted.current;i+=20){
-        const chunk=pending.slice(i-from,i-from+20);
+      // Stream bounded batches. Only the first label was fetched with a visual reference.
+      const size=kind==='label'?15:10;
+      for(let i=from;i<total&&mounted.current;i+=size){
+        const end=Math.min(i+size,total);
+        let chunk:string[];
+        if(kind==='sheet')chunk=pages.slice(i,end);
+        else{
+          chunk=i===from?[pages[0]]:[];
+          const remaining=printable.slice(i+chunk.length,end);
+          if(remaining.length){
+            const result=await printPages(org,kind,remaining,()=>mounted.current,setMessage);
+            chunk.push(...result.pages);
+          }
+        }
+        if(!mounted.current)return;
+        if(chunk.length!==end-i)throw Error('Lote incompleto. Confira os envios antes de imprimir.');
         next={...next,[kind]:i,uncertain:kind};
         save(next);
-        setMessage(printers[kind]+' · enviando '+(kind==='label'?'PDFs ':'páginas ')+(i+1)+' a '+(i+chunk.length)+' de '+total);
+        setMessage(printers[kind]+' · enviando '+(kind==='label'?'etiquetas ZPL II ':'páginas ')+(i+1)+' a '+(i+chunk.length)+' de '+total);
         await printer(kind,chunk);
         next={...next,[kind]:i+chunk.length,uncertain:undefined};
         save(next);
       }
-      const unit=kind==='label'?(pending.length===1?'PDF':'PDFs'):(pending.length===1?'página':'páginas');
-      setMessage(printers[kind]+' · '+pending.length+' '+unit+' na fila de impressão.');
+      const unit=kind==='label'?(total-from===1?'envio em ZPL II':'envios em ZPL II'):(total-from===1?'página':'páginas');
+      setMessage(printers[kind]+' · '+(total-from)+' '+unit+' na fila de impressão.');
     }catch(error){
       setMessage(typeof error==='string'?error:error instanceof Error?error.message:'Falha ao imprimir. Confira a fila do Windows.');
     }finally{running.current=false;setSending(false)}
   }
-  return {...plan,lot,reverse:lot?.reverse??reverse,setReverse,hint,disabled,busy,message,print,preview,cancelPreview,confirmPrint,clear,loaded};
+  async function downloadZpl(){
+    if(!active||running.current||disabled)return;
+    running.current=true;
+    setSending(true);
+    try{
+      const {pages}=await printPages(org,'label',printable,()=>mounted.current,setMessage);
+      if(!mounted.current)return;
+      if(pages.length!==printable.length)throw Error('Lote ZPL II incompleto.');
+      const url=URL.createObjectURL(new Blob(pages.flatMap(page=>[zplBytes(page),'\r\n']),{type:'application/octet-stream'}));
+      const link=document.createElement('a');
+      link.href=url;
+      link.download='Etiquetas-'+day+'.zpl';
+      document.body.append(link);
+      link.click();
+      link.remove();
+      setTimeout(URL.revokeObjectURL.bind(URL,url),60000);
+      setMessage('Arquivo ZPL II gerado para '+pages.length+' envio(s). Nenhuma impressão solicitada.');
+    }catch(error){
+      setMessage(error instanceof Error?error.message:'Falha ao baixar o lote ZPL II.');
+    }finally{running.current=false;setSending(false)}
+  }
+  return {...plan,lot,downloadZpl,reverse:lot?.reverse??reverse,setReverse,hint,disabled,busy,message,print,preview,cancelPreview,confirmPrint,clear,loaded};
 }

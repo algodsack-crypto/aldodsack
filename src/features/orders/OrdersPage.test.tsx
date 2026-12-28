@@ -1,5 +1,5 @@
 import {dispatchGroups,dispatchSummary,type AgendaResult} from './dispatchAgenda';
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import OrdersPage, { agendaBucket, agendaRefreshQueue, cachedAgenda, fiscalPages, labelState, localDay, type Order } from './OrdersPage';
@@ -15,19 +15,19 @@ const orders=[
   {id:'d',external_order_id:'104',channel:'ML',status:'paid',customer_name:'Full'},
 ];
 const invoke=vi.hoisted(()=>vi.fn());
-const queue=vi.fn(()=>orders);
+const queue=vi.fn((_day:string)=>orders);
 const coverage=vi.fn(()=>({missing_paid:2,insufficient_stock:1,unmapped_line:1}));
 vi.mock('../../lib/supabase',()=>({supabase:{
   functions:{invoke},
-  rpc:(name:string,args:Record<string,unknown>)=>name==='fiscal_queue'
-    ?Promise.resolve({data:args.org_id==='first'&&args.result_offset===0?queue():[],error:null})
-    :name==='fiscal_queue_coverage'?Promise.resolve({data:[coverage()],error:null})
+  rpc:(name:string,args:Record<string,unknown>)=>name==='fiscal_day_queue'
+    ?Promise.resolve({data:args.org_id==='first'&&args.result_offset===0?queue(String(args.dispatch_day)):[],error:null})
+    :name==='fiscal_day_summary'?Promise.resolve({data:[{...coverage(),dispatched:0}],error:null})
     :Promise.resolve({data:{order:{currency:'BRL',total_minor:0},customer:null,items:[],payments:[],shipments:[],returns:[],refunds:[],notes:[],events:[]},error:null}),
   from:(table:string)=>({select:()=>({order(){return this},range(from:number){return Promise.resolve({data:table==='organizations'
     ?[{id:'first',name:'Loja A'}].slice(from,from+1):[],error:null})}})}),
 }}));
 
-afterEach(()=>{cleanup();vi.useRealTimers();invoke.mockReset();queue.mockReset();for(const key of ['dispatch_at','shipment_status','logistic_type','agenda_checked_at'] as const)
+afterEach(()=>{cleanup();vi.useRealTimers();invoke.mockReset();queue.mockReset();coverage.mockReset();for(const key of ['dispatch_at','shipment_status','logistic_type','agenda_checked_at'] as const)
   delete (orders[0] as Order)[key]});
 
 it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
@@ -109,7 +109,7 @@ it('traduz os estados reais da etiqueta sem confundir emissão com impressão',(
 
 it('mostra no singular apenas a venda ainda sem diagnóstico',async()=>{
   coverage.mockReturnValueOnce({missing_paid:1,insufficient_stock:0,unmapped_line:0});
-  invoke.mockImplementation(()=>new Promise(()=>{}));
+  invoke.mockResolvedValue({data:{results:[]},error:null});
   render(<OrdersPage/>);
   const notice=await screen.findByText(/1 venda paga no Mercado Livre continua na fila fiscal/);
   expect(notice.textContent).toContain('1 ainda sem diagnóstico');
@@ -118,7 +118,7 @@ it('mostra no singular apenas a venda ainda sem diagnóstico',async()=>{
 
 it('desconta os motivos conhecidos e só orienta sobre a pendência encontrada',async()=>{
   coverage.mockReturnValueOnce({missing_paid:5,insufficient_stock:3,unmapped_line:0});
-  invoke.mockImplementation(()=>new Promise(()=>{}));
+  invoke.mockResolvedValue({data:{results:[]},error:null});
   render(<OrdersPage/>);
   const notice=await screen.findByText(/3 com estoque insuficiente/);
   expect(notice.textContent).toContain('2 ainda sem diagnóstico');
@@ -130,10 +130,12 @@ it('oculta o aviso quando não há vendas pendentes de integração',async()=>{
   invoke.mockResolvedValue({data:null,error:Error('agenda_unavailable')});
   render(<OrdersPage/>);
   await screen.findByRole('alert');
+  await waitFor(()=>expect(coverage).toHaveBeenCalledTimes(1));
   expect(screen.queryByText(/sem pedido integrado no ERP/)).toBeNull();
 });
 
 it('mostra os dias e consulta automaticamente o status das NF-e da página ativa',async()=>{
+  queue.mockImplementation(day=>day===today?orders.filter(row=>row.id!=='b'):day===tomorrow?[orders[1]]:[]);
   invoke.mockImplementation((_name:string,{body}:{body:{action:string;orderIds:string[]}})=>Promise.resolve({error:null,data:{results:
     body.action==='agenda'?body.orderIds.map(id=>({orders:[id==='a'?'101':id==='b'?'102':id==='c'?'103':'104'],dispatchAt:`${id==='b'?tomorrow:today}T15:00:00-03:00`,
       labelAt:null,shipmentStatus:id==='d'?'delivered':'ready_to_ship',shipmentSubstatus:'ready_to_print',logisticType:id==='d'?'fulfillment':'drop_off'})):
@@ -163,10 +165,13 @@ it('mostra os dias e consulta automaticamente o status das NF-e da página ativa
   expect((screen.getByLabelText('Selecionar pedido 103') as HTMLInputElement).checked).toBe(true);
   await userEvent.click(screen.getByRole('button',{name:'Selecionar pedidos desta página'}));
   expect((screen.getByLabelText('Selecionar pedido 101') as HTMLInputElement).checked).toBe(true);
-  expect(screen.getByRole('button',{name:'Baixar etiquetas'}).hasAttribute('disabled')).toBe(false);
-  await userEvent.click(screen.getByRole('tab',{name:/Amanhã/}));
+  expect(screen.getByRole('button',{name:'Baixar etiquetas PDF'}).hasAttribute('disabled')).toBe(false);
+  expect(queue.mock.calls).toEqual([[today]]);
+  await userEvent.click(screen.getByRole('tab',{name:'Amanhã'}));
   expect(await screen.findByRole('row',{name:/102.*Bia/})).toBeTruthy();
   await waitFor(()=>expect(screen.getByText(/Em processamento/)).toBeTruthy());
+  expect(queue.mock.calls).toEqual([[today],[tomorrow]]);
+  expect(screen.getByRole('tab',{selected:true}).textContent).toBe('Amanhã 1');
   expect(screen.queryByRole('button',{name:'Consultar NF-e'})).toBeNull();
 });
 
@@ -181,37 +186,38 @@ const advance=(ms:number)=>act(()=>vi.advanceTimersByTimeAsync(ms));
 const refresh=()=>act(async()=>screen.getByRole('button',{name:'Atualizar'}).click());
 const requests=()=>invoke.mock.calls.map(([,options])=>options.body);
 
-async function partialRefresh(failure:'agenda'|'missing'|'accounts'|'discover'|'status'){
+async function partialRefresh(failure:'agenda'|'missing'|'summary'|'status'){
   vi.useFakeTimers({now:new Date(`${today}T12:00:00Z`)});
   queue.mockReturnValue(orders.slice(0,3));
   let manual=false;
   invoke.mockImplementation(async(_name,{body})=>{
-    if(manual&&body.action===failure&&(failure==='accounts'||failure==='discover'))return {error:Error(failure)};
-    if(body.action==='accounts')return {data:{accountIds:['store'],through:Date.now()}};
-    if(body.action==='discover')return {data:{count:1}};
-    if(!manual&&failure==='status'&&body.action==='status')await new Promise(resolve=>setTimeout(resolve,1_000));
-    // Amanhã fica fora da consulta periódica de status da página visível.
+    if(!manual&&failure==='status'&&body.action==='status'&&body.orderIds.length===1)
+      await new Promise(resolve=>setTimeout(resolve,1_000));
     const results=body.orderIds.flatMap((id:string)=>{
       const external=orders.find(row=>row.id===id)!.external_order_id;
       if(body.action==='status')return [manual&&failure==='status'&&id==='b'
         ?{orders:[external],error:'Consulta indisponível'}:{orders:[external],invoice:{status:'authorized'}}];
       if(manual&&id==='b'){
         if(failure==='agenda')return [{orders:[external],error:'Prazo indisponível.'}];
-        if(failure==='missing'||failure==='discover')return [];
+        if(failure==='missing')return [];
       }
-      return [{orders:[external],dispatchAt:`${tomorrow}T15:00:00-03:00`,shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed'}];
+      return [{orders:[external],dispatchAt:`${today}T15:00:00-03:00`,shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed'}];
     });
     return {data:{results}};
   });
   const view=render(<OrdersPage/>);
   await act(async()=>{});
-  expect(screen.getByRole('tab',{name:'Amanhã 2'})).toBeTruthy();
+  expect(screen.getByRole('tab',{name:'Hoje 2'})).toBeTruthy();
+  // O filtro mantém os pedidos fora da consulta periódica da página visível.
+  fireEvent.change(screen.getByLabelText('Situação da etiqueta'),{target:{value:'ready'}});
+  if(failure==='summary')coverage.mockImplementationOnce(()=>{throw Error('summary_unavailable')});
   manual=true;
   await refresh();
   manual=false;
   expect(screen.getByText(/Atualização parcial/).textContent).toContain('1 minuto');
-  expect(screen.getByRole('tab',{name:'Amanhã 2'})).toBeTruthy();
-  expect(requests().some(body=>body.action==='emit')).toBe(false);
+  expect(screen.getByRole('tab',{name:'Hoje 2'})).toBeTruthy();
+  expect(new Set(requests().map(body=>body.action))).toEqual(new Set(['agenda','status']));
+  expect(queue.mock.calls).toEqual([[today],[today]]);
   invoke.mockClear();
   queue.mockClear();
   coverage.mockClear();
@@ -232,13 +238,13 @@ it.each(['agenda','missing'] as const)('repete só o prazo com falha (%s) e o st
   expect(requests()).toEqual([agenda]);
   await advance(5_000);
   expect(screen.getByText(/Atualização parcial/).textContent).toContain('1 minuto');
-  expect(screen.getByRole('tab',{name:'Amanhã 2'})).toBeTruthy();
+  expect(screen.getByRole('tab',{name:'Hoje 2'})).toBeTruthy();
   await advance(59_999);
   expect(requests()).toEqual([agenda]);
   expect(queue).toHaveBeenCalledTimes(1);
   await advance(1);
   expect(requests()).toEqual([agenda,agenda,{org:'first',action:'status',orderIds:['b']}]);
-  expect(screen.getByText(/Fila do período atualizada/)).toBeTruthy();
+  expect(screen.getByText(/Fila do dia atualizada/)).toBeTruthy();
   expect(screen.queryByText(/Atualização parcial/)).toBeNull();
   await advance(60_000);
   expect(invoke).toHaveBeenCalledTimes(3);
@@ -250,36 +256,54 @@ it('reconfere a agenda e depois a NF-e apenas do pedido cujo status falhou',asyn
   await partialRefresh('status');
   await advance(59_999);
   expect(invoke).not.toHaveBeenCalled();
-  expect(screen.queryByText(/Fila do período atualizada/)).toBeNull();
+  expect(screen.queryByText(/Fila do dia atualizada/)).toBeNull();
   await advance(1);
   expect(requests()).toEqual([
     {org:'first',action:'agenda',force:true,orderIds:['b']},
     {org:'first',action:'status',orderIds:['b']},
   ]);
-  expect(screen.queryByText(/Fila do período atualizada/)).toBeNull();
+  expect(screen.queryByText(/Fila do dia atualizada/)).toBeNull();
   await advance(1_000);
-  expect(screen.getByText(/Fila do período atualizada/)).toBeTruthy();
-  await act(async()=>screen.getByRole('tab',{name:'Amanhã 2'}).click());
+  expect(screen.getByText(/Fila do dia atualizada/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Situação da etiqueta'),{target:{value:'printed'}});
   expect(screen.getByRole('row',{name:/102.*Bia.*Autorizada/})).toBeTruthy();
 });
 
-it.each(['accounts','discover'] as const)('refaz a descoberta e relê a fila após falha em %s, consultando só novos e pendentes',async failure=>{
-  await partialRefresh(failure);
+it('relê a fila do dia após falha no resumo e consulta apenas os pedidos novos',async()=>{
+  await partialRefresh('summary');
   queue.mockReturnValue(orders);
   await advance(59_999);
   expect(invoke).not.toHaveBeenCalled();
   expect(queue).not.toHaveBeenCalled();
   await advance(1);
-  expect(queue).toHaveBeenCalledTimes(1);
-  const orderIds=failure==='discover'?['b','d']:['d'];
+  expect(queue.mock.calls).toEqual([[today]]);
+  expect(coverage).toHaveBeenCalledTimes(1);
   expect(requests()).toEqual([
-    {org:'first',action:'accounts'},
-    expect.objectContaining({action:'discover',account:'store'}),
-    {org:'first',action:'agenda',force:true,orderIds},
-    {org:'first',action:'status',orderIds},
+    {org:'first',action:'agenda',force:true,orderIds:['d']},
+    {org:'first',action:'status',orderIds:['d']},
   ]);
-  expect(screen.getByRole('tab',{name:'Amanhã 3'})).toBeTruthy();
-  expect(screen.getByText(/Fila do período atualizada/)).toBeTruthy();
+  expect(screen.getByRole('tab',{name:'Hoje 3'})).toBeTruthy();
+  expect(screen.getByText(/Fila do dia atualizada/)).toBeTruthy();
+});
+
+it('pausa a retentativa ao trocar de dia e retoma só a pendência ao voltar',async()=>{
+  await partialRefresh('agenda');
+  queue.mockReturnValueOnce([]);
+  await act(async()=>screen.getByRole('tab',{name:'Amanhã'}).click());
+  expect(screen.queryByText(/Atualização parcial/)).toBeNull();
+  await advance(60_000);
+  expect(queue.mock.calls).toEqual([[tomorrow]]);
+  expect(coverage).toHaveBeenCalledTimes(1);
+  expect(invoke).not.toHaveBeenCalled();
+
+  await act(async()=>screen.getByRole('tab',{name:'Hoje'}).click());
+  expect(queue.mock.calls).toEqual([[tomorrow],[today]]);
+  expect(coverage).toHaveBeenCalledTimes(2);
+  expect(requests()).toEqual([
+    {org:'first',action:'agenda',force:true,orderIds:['b']},
+    {org:'first',action:'status',orderIds:['b']},
+  ]);
+  expect(screen.getByText(/Fila do dia atualizada/)).toBeTruthy();
 });
 
 it('cancela a nova tentativa ao desmontar a fila',async()=>{

@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+
 type OrderLine = {
   item?: { id?:string; title?:string; seller_sku?:string; seller_custom_field?:string;
     variation_id?:number|string|null; variation_attributes?:Array<{name?:string;value_name?:string}> };
@@ -36,11 +38,44 @@ export function pickingDetails(value:DispatchFields){
   };
 }
 
-export async function labelPage(response:Response){
+const maxLabelBytes=2_000_000;
+
+function isThermalLabel(bytes:Buffer){
+  // Check ZIP signatures only. The desktop extracts the archive.
+  if(bytes.indexOf('PK\x03\x04')===0){
+    const directory=bytes.indexOf('PK\x01\x02');
+    const footer=bytes.lastIndexOf('PK\x05\x06');
+    return directory>0&&footer>directory&&footer+22<=bytes.length&&
+      footer+22+bytes.readUInt16LE(footer+20)===bytes.length;
+  }
+  let start=bytes.indexOf('\ufeff')===0?3:0,end=bytes.length;
+  const whitespace=(byte:number)=>byte===32||byte===9||byte===10||byte===13;
+  while(start<end&&whitespace(bytes[start]))start++;
+  while(end>start&&whitespace(bytes[end-1]))end--;
+  return end-start>=6&&bytes.indexOf('^XA',start)===start&&bytes.indexOf('^XZ',end-3)===end-3;
+}
+
+export async function labelPage(response:Response,format:'pdf'|'zpl2'='pdf'){
   if(!response.ok)throw Error('label_unavailable');
-  const bytes=new Uint8Array(await response.arrayBuffer());
-  if(bytes.length>2_000_000||String.fromCharCode(...bytes.subarray(0,5))!=='%PDF-')throw Error('invalid_label');
-  let raw='';
-  for(let offset=0;offset<bytes.length;offset+=8192)raw+=String.fromCharCode(...bytes.subarray(offset,offset+8192));
-  return btoa(raw);
+  if(!response.body||Number(response.headers.get('content-length'))>maxLabelBytes){
+    await response.body?.cancel();
+    throw Error('invalid_label');
+  }
+  const reader=response.body.getReader();
+  const buffer=Buffer.alloc(maxLabelBytes);
+  let length=0;
+  while(true){
+    const {done,value}=await reader.read();
+    if(done)break;
+    if(length+value.length>maxLabelBytes){
+      await reader.cancel();
+      throw Error('invalid_label');
+    }
+    buffer.set(value,length);
+    length+=value.length;
+  }
+  const bytes=buffer.subarray(0,length);
+  const valid=format==='zpl2'?isThermalLabel(bytes):bytes.indexOf('%PDF-')===0;
+  if(!valid)throw Error('invalid_label');
+  return bytes.toString('base64');
 }

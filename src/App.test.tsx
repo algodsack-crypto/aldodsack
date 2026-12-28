@@ -3,7 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 import App from './App';
 
 const { rpc, memberships, filter, abortSignal } = vi.hoisted(() => ({
-  rpc: vi.fn(async () => ({ data: [], error: null })),
+  rpc: vi.fn(async (name: string) => ({
+    data: name === 'fiscal_day_summary'
+      ? [{ missing_paid: 0, insufficient_stock: 0, unmapped_line: 0, dispatched: 0 }] : [],
+    error: null,
+  })),
   memberships: vi.fn(),
   filter: vi.fn(),
   abortSignal: vi.fn(),
@@ -33,7 +37,7 @@ afterEach(() => {
 });
 
 it('mostra a espera e o erro na NF-e e abre a fila autorizada após nova tentativa na mesma tela', async () => {
-  vi.useFakeTimers();
+  vi.useFakeTimers({ now: new Date('2026-12-24T02:30:00Z') });
   memberships.mockReturnValueOnce(new Promise(() => {}))
     .mockResolvedValueOnce([{ organization_id: 'mine', business_role: 'operator' }]);
   render(<App />);
@@ -49,7 +53,11 @@ it('mostra a espera e o erro na NF-e e abre a fila autorizada após nova tentati
   expect(filter).toHaveBeenCalledWith('user_id', 'user');
   expect(screen.queryByText('Outra loja')).toBeNull();
   expect(screen.getByLabelText('Organização')).toHaveProperty('value', 'mine');
-  expect(rpc).toHaveBeenCalledWith('fiscal_queue', expect.objectContaining({ org_id: 'mine' }));
+  const day = { org_id: 'mine', dispatch_day: '2026-12-23' };
+  expect(rpc.mock.calls).toEqual([
+    ['fiscal_day_queue', { ...day, result_after: '', result_limit: 500, result_offset: 0 }],
+    ['fiscal_day_summary', day],
+  ]);
   expect(main.getByText('Nenhuma venda do Mercado Livre.')).toBeTruthy();
 });
 

@@ -4,7 +4,9 @@ import { fiscalRead } from './useFiscalPoll';
 import { dispatchBatches,type Parcel,type PrintKind } from './dispatchPlan';
 import { pickingSheets,type PickingBlock } from './pickingSheet';
 
-type PrintResult={shipment:string;pdf?:string;orders:{
+import { unpackZpl } from './zpl';
+
+type PrintResult={shipment:string;pdf?:string;zpl2?:string;orders:{
   id:string;buyer?:string;pack:string|null;items?:PickingBlock['items'];
 }[]};
 
@@ -25,8 +27,8 @@ export function checkBlock(parcel:Parcel,results:PrintResult[],kind:PrintKind){
     parcel.rows.some(row=>!result.orders.some(order=>order.id===row.external_order_id)))throw fail();
   const lines=parcel.rows.map(row=>result.orders.find(order=>order.id===row.external_order_id)!);
   if(kind==='label'){
-    if(!result.pdf?.startsWith('JVBERi0'))throw fail();
-    return result.pdf;
+    if(!result.zpl2)throw fail();
+    return unpackZpl(result.zpl2);
   }
   const items=lines.flatMap(order=>order.items??[]);
   if(lines.some(order=>!order.items?.length)||items.some(item=>!item.title||!Number.isSafeInteger(item.quantity)||item.quantity<1)||
@@ -38,7 +40,8 @@ export function checkBlock(parcel:Parcel,results:PrintResult[],kind:PrintKind){
     orders:lines.map(order=>order.id),items} satisfies PickingBlock;
 }
 
-export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],current:()=>boolean,progress:(value:string)=>void){
+export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],current:()=>boolean,progress:(value:string)=>void,preview=false){
+  let previewPdf:string|undefined;
   const labels:string[]=[],blocks:PickingBlock[]=[];
   let prepared=0;
   for(const group of dispatchBatches(parcels)){
@@ -46,11 +49,15 @@ export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],curr
     progress('Conferindo envios no Mercado Livre · '+prepared+' de '+parcels.length);
     const rows=group.flatMap(parcel=>parcel.rows);
     const {data,error}=await fiscalRead(supabase!.functions.invoke('mercado-livre-invoices',{body:{
-      org,action:'dispatch',kind,orderIds:rows.map(row=>row.id),
+      org,action:'dispatch',kind,...(kind==='label'?{format:'zpl2',preview}:{}),orderIds:rows.map(row=>row.id),
       shipments:group.flatMap(parcel=>parcel.rows.map(()=>parcel.shipment)),
     }}));
     if(error||!Array.isArray(data?.results)||data.results.length!==group.length)
       throw Error('Falha ao conferir o lote a partir do envio '+group[0].shipment+'. Atualize a fila e confira os pedidos.');
+    if(kind==='label'&&preview){
+      previewPdf=data.results[0]?.pdf;
+      if(parcels.length!==1||!previewPdf?.startsWith('JVBERi0'))throw Error('Prévia oficial da etiqueta indisponível.');
+    }
     for(const parcel of group){
       const checked=checkBlock(parcel,data.results,kind);
       if(typeof checked==='string')labels.push(checked);
@@ -58,5 +65,5 @@ export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],curr
     }
     prepared+=group.length;
   }
-  return kind==='label'?labels:pickingSheets(blocks);
+  return {pages:kind==='label'?labels:pickingSheets(blocks),previewPdf};
 }

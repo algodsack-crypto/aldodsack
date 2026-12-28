@@ -38,7 +38,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
   const failure = error || (view === 'failed' && 'Não foi possível carregar a imagem. Cancele e tente novamente.');
   const position = (label ? 'Envio ' : 'Página ') + (from + 1) + (total === undefined ? '' : ' de ' + total);
   const remaining = total === undefined ? undefined : total - from;
-  const unit = label ? (remaining === 1 ? 'PDF' : 'PDFs') : (remaining === 1 ? 'página' : 'páginas');
+  const unit = label ? (remaining === 1 ? 'arquivo ZPL II' : 'arquivos ZPL II') : (remaining === 1 ? 'página' : 'páginas');
 
   return createPortal(
     <Dialog open title={label ? 'Impressão de etiquetas' : 'Impressão de folhas A4'} onClose={onCancel}>
@@ -51,8 +51,8 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
             {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {unit}</dd></div>}
           </dl>
           {image && <div className="dispatch-scope">
-            <p>A prévia mostra apenas a primeira página a imprimir.</p>
-            {label && <p><strong>Todas as páginas</strong> de cada PDF{from > 0 ? ' restante' : ''} estão selecionadas.</p>}
+            <p>{label?'Prévia da primeira etiqueta do lote.':'A prévia mostra apenas a primeira página a imprimir.'}</p>
+            {label && <p><strong>Impressão em ZPL II</strong> na Zebra. A imagem é a versão em PDF do mesmo envio, fornecida pelo Mercado Livre. O layout pode variar.</p>}
             {!label && total === 1 && count > 1 && <p>Os {count} envios cabem em uma única página A4.</p>}
           </div>}
           {label && <p className="dispatch-label-note">Ao gerar a prévia, o Mercado Livre pode marcar a primeira etiqueta como impressa.</p>}
