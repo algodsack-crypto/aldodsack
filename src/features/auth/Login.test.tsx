@@ -167,3 +167,33 @@ it.each([
     vi.unstubAllGlobals();
   }
 });
+
+it('libera o formulário após um segundo e aceita a restauração tardia da sessão', async () => {
+  vi.useFakeTimers();
+  try {
+    auth.onAuthStateChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } });
+    render(<App />);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByLabelText('E-mail')).toBeTruthy();
+    expect(screen.getByRole('status').textContent).toContain('sessão salva');
+    expect(screen.queryByText('Central de operações')).toBeNull();
+    expect(auth.signOut).not.toHaveBeenCalled();
+    expect(auth.signInWithPassword).not.toHaveBeenCalled();
+    const listener: AuthListener = auth.onAuthStateChange.mock.calls[0][0];
+    await act(async () => listener('INITIAL_SESSION', session));
+    expect(screen.getByRole('heading', { name: 'Central de operações' })).toBeTruthy();
+    expect(screen.queryByLabelText('Senha')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('permite tentar novamente depois de falha temporária sem reenviar a senha por conta própria', async () => {
+  auth.signInWithPassword.mockResolvedValue({ error: { name: 'AuthRetryableFetchError', status: 504 } });
+  render(<App />);
+  await submitLogin();
+  expect((await screen.findByRole('alert')).textContent).toContain('servidor');
+  expect(screen.getByRole('button', { name: 'Entrar' })).toHaveProperty('disabled', false);
+  expect(auth.signInWithPassword).toHaveBeenCalledTimes(1);
+  expect(auth.signOut).not.toHaveBeenCalled();
+});

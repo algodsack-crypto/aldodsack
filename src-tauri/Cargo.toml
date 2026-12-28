@@ -1,6 +1,6 @@
 [package]
 name = "aldodsack"
-version = "0.2.39"
+version = "0.2.40"
 description = "Gerenciador E-commerce"
 edition = "2024"
 rust-version = "1.92"
@@ -28,6 +28,8 @@ uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
 
 [target.'cfg(target_os = "windows")'.dependencies]
+tauri = { version = "=2.13.0", features = ["tray-icon"] }
+tauri-plugin-single-instance = "=2.5.5"
 keyring-core = "1"
 windows-native-keyring-store = { version = "1.1", default-features = false }
 

@@ -5,6 +5,8 @@ mod chatgpt_auth;
 mod chatgpt_inference;
 mod dispatch_print;
 mod managerial_export;
+#[cfg(windows)]
+mod tray;
 
 use tauri::Manager;
 
@@ -42,13 +44,25 @@ async fn dispatch_print(kind: String, pages: Vec<String>) -> Result<(), String> 
         .map_err(|_| "Não foi possível concluir o envio à fila de impressão.".to_string())?
 }
 
+#[tauri::command]
+async fn dispatch_label_preview(page: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || dispatch_print::preview(&page))
+        .await
+        .map_err(|_| "Não foi possível gerar a prévia da etiqueta.".to_string())?
+}
+
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = tray::configure(builder);
+    builder
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(chatgpt_inference::Requests::default())
         .setup(|app| {
+            #[cfg(windows)]
+            tray::install(app);
             let lock = app
                 .path()
                 .app_local_data_dir()?
@@ -57,6 +71,11 @@ fn main() {
                 chatgpt_auth::OsVault,
                 lock,
             ));
+            // A close request during WebView creation can precede registration of the tray.
+            if let Some(window) = app.get_webview_window("main") {
+                window.show()?;
+                let _ = window.set_focus();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -69,6 +88,7 @@ fn main() {
             chatgpt_inference::chatgpt_cancel,
             save_managerial_export,
             dispatch_print,
+            dispatch_label_preview,
         ])
         .run(tauri::generate_context!())
         .expect("Não foi possível iniciar o Gerenciador E-commerce");

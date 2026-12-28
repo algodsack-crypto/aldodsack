@@ -30,6 +30,7 @@ function Convert-PdfPage([byte[]] $bytes) {
         $options = [Windows.Data.Pdf.PdfPageRenderOptions, Windows.Data.Pdf, ContentType=WindowsRuntime]::new()
         $options.DestinationWidth = $width
         $options.DestinationHeight = $height
+        $options.BitmapEncoderId = [Windows.Graphics.Imaging.BitmapEncoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]::PngEncoderId
         $options.IsIgnoringHighContrast = $true
         $stream = [IO.MemoryStream]::new()
         $target = [IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream($stream)
@@ -66,6 +67,15 @@ try {
     $serializer = [Web.Script.Serialization.JavaScriptSerializer]::new()
     $serializer.MaxJsonLength = 50MB
     $request = $serializer.DeserializeObject([Console]::In.ReadToEnd())
+    if ($request.mode -eq 'preview') {
+        $failure = 'Não foi possível gerar a prévia da etiqueta. Use PDF de uma página sem senha.'
+        $bytes = [Convert]::FromBase64String($request.page)
+        $png = Convert-PdfPage $bytes
+        [Console]::WriteLine([Convert]::ToBase64String($png))
+        return
+    }
+    if ($request.mode -ne 'print') { throw 'mode' }
+
     $zebra = '(?<![a-z0-9])ZD[ _-]*220[dt]?(?![a-z0-9])'
     $brother = '(?<![a-z0-9])DCP[ _-]*T530DW(?![a-z0-9])'
     switch ($request.kind) {

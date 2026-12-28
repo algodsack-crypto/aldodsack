@@ -1,0 +1,91 @@
+import { useId, useState } from 'react';
+import { createPortal } from 'react-dom';
+import Dialog from '../../components/Dialog';
+import Icon from '../../components/Icon';
+import './DispatchPreview.css';
+
+export type DispatchPreviewData = {
+  kind: 'label' | 'sheet';
+  printer: string;
+  day: string;
+  count: number;
+  reprint: boolean;
+  image?: string;
+  from?: number;
+  total?: number;
+  progress: string;
+  error?: string;
+};
+
+export default function DispatchPreview({ preview, onCancel, onConfirm }: {
+  preview: DispatchPreviewData;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  const { kind, printer, day, count, reprint, from = 0, total, progress, error } = preview;
+  const image = error ? undefined : preview.image;
+  const [view, setView] = useState<'loading' | 'ready' | 'zoomed' | 'failed'>('loading');
+  const [previousImage, setPreviousImage] = useState(image);
+  if (image !== previousImage) {
+    setPreviousImage(image);
+    setView('loading');
+  }
+
+  const warningId = useId();
+  const label = kind === 'label';
+  const zoomed = view === 'zoomed';
+  const ready = !!image && (view === 'ready' || zoomed);
+  const failure = error || (view === 'failed' && 'Não foi possível carregar a imagem. Cancele e tente novamente.');
+  const page = 'Página ' + (from + 1) + (total === undefined ? '' : ' de ' + total);
+  const remaining = total === undefined ? undefined : total - from;
+
+  return createPortal(
+    <Dialog open title={label ? 'Impressão de etiquetas' : 'Impressão de folhas A4'} onClose={onCancel}>
+      <div className="dispatch-preview">
+        <div className="dispatch-summary">
+          <dl>
+            <div><dt>Impressora</dt><dd>{printer}</dd></div>
+            <div><dt>Dia de envio</dt><dd><time dateTime={day}>{day.split('-').reverse().join('/')}</time></dd></div>
+            <div><dt>Lote</dt><dd>{count} {count === 1 ? 'envio' : 'envios'}</dd></div>
+            {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {remaining === 1 ? 'página' : 'páginas'}</dd></div>}
+          </dl>
+          {label && <p className="dispatch-label-note">Ao gerar a prévia, o Mercado Livre pode marcar a primeira etiqueta como impressa.</p>}
+          {reprint && <div className="dispatch-warning" role="alert" id={warningId}>
+            <strong><Icon name="alert" />Possível reimpressão</strong>
+            Confira a fila do Windows para evitar cópias duplicadas.
+          </div>}
+        </div>
+
+        <div className="dispatch-viewer">
+          <div className="dispatch-viewer-bar">
+            <strong>{image ? page : 'Prévia da impressão'}</strong>
+            <button type="button" className="secondary" disabled={!ready}
+              onClick={() => setView(zoomed ? 'ready' : 'zoomed')}>
+              <Icon name="search" size={16} />{zoomed ? 'Ajustar' : 'Ampliar'}
+            </button>
+          </div>
+          <div className="dispatch-paper" tabIndex={zoomed ? 0 : undefined}>
+            {failure ? <p role="alert">{failure}</p> : <>
+              {!ready && <div role="status">
+                <progress aria-label="Preparando impressão" />
+                {image ? 'Carregando imagem…' : progress || 'Preparando impressão…'}
+              </div>}
+              {image && <img key={image} src={'data:image/png;base64,' + image}
+                alt={(label ? 'Etiqueta' : 'Folha A4') + ' · ' + page}
+                className={zoomed ? 'is-zoomed' : undefined}
+                onLoad={() => setView('ready')} onError={() => setView('failed')} />}
+            </>}
+          </div>
+        </div>
+
+        <div className="dispatch-actions">
+          <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>
+          <button type="button" disabled={!ready} onClick={onConfirm} aria-describedby={reprint ? warningId : undefined}>
+            {reprint ? 'Confirmar reimpressão' : 'Confirmar impressão'}
+          </button>
+        </div>
+      </div>
+    </Dialog>,
+    document.body,
+  );
+}

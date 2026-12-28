@@ -137,6 +137,20 @@ jobs:
           if (-not $installed -or $installed.DisplayVersion -ne $version) {
             throw "Atualização instalada não corresponde à versão $version"
           }
+      - name: Guardar cópia assinada para recuperação manual do canal estável
+        if: ${{ (inputs.channel || 'stable') == 'stable' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ''
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+          SUPABASE_SERVICE_ROLE_KEY: ''
+        with:
+          name: gerenciador-windows-x64-${{ github.run_attempt }}
+          retention-days: 7
+          compression-level: 0
+          path: |
+            src-tauri/target/release/bundle/nsis/*-setup.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe.sig
       - name: Publicar instalador e ativar versão
         shell: pwsh
         env:

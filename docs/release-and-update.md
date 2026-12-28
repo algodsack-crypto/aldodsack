@@ -21,6 +21,14 @@ Backend deployment prerequisites (`SUPABASE_ACCESS_TOKEN`, `SUPABASE_DB_PASSWORD
 4. Set `mandatory=true` only when older clients cannot safely continue.
 5. Write release notes without secrets or customer data.
 
+## Windows tray and manual installation
+
+Closing the main window with X or Alt+F4 hides it in the notification area. The same WebView keeps its route and running tasks. A left click on the icon, **Abrir Gerenciador** from its menu, or launching the shortcut again restores the existing window. If the tray cannot be created, the window still closes normally.
+
+Use **Encerrar Gerenciador** from the tray before running a manual installer, after pending work finishes. The in-app **Instalar e reiniciar** action handles its own exit. Signing out of the ERP remains a separate action.
+
+For acceptance, hide the window during a queue refresh, restore it and confirm the same session and results. Check that **Encerrar Gerenciador** removes the process and that opening the shortcut again starts normally.
+
 ## Live update notices
 
 After promotion, the Windows workflow sends an empty public Realtime broadcast on
@@ -41,9 +49,13 @@ Dispatch **Publicar aplicativo Windows** or merge an eligible version change to 
 1. deploys migrations/functions and performs failure-safe scheduler rotation;
 2. validates release inputs and secrets;
 3. builds and signs the NSIS updater bundle;
-4. creates the GitHub release;
-5. uploads the private `.nsis.zip` and reads its `.sig`;
+4. checks installation over the previous stable version;
+5. reads the NSIS `.exe.sig` and uploads the same signed executable to the private release bucket and the public installer bucket;
 6. calls `promote_desktop_release`, which validates artifact path, version, channel, architecture, minimum version and signature before activating it.
+
+After the Windows install check, the stable workflow retains the installer and its detached signature for seven days as a GitHub Actions artifact. If storage is unavailable, verify the installer against the app's pinned updater key before distributing it manually. This backup does not activate a release.
+
+The authenticated `windows-updates` feed uses the version-specific public installer for stable Windows x64. This URL remains usable after the notification has been open for five minutes. Never use the mutable `latest.exe` link for a manifest. Beta and legacy paths still use temporary links. Tauri verifies the package signature in both cases. A registry outage returns HTTP 503 so clients can distinguish it from no newer version (204).
 
 The active feed is served by `windows-updates`; the raw service-role storage URL is never exposed. Stable/beta are independent. Release rows are retained indefinitely.
 

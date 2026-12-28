@@ -11,6 +11,14 @@ const install = vi.fn(async () => {});
 const relaunch = vi.fn(async () => {});
 const getVersion = vi.fn(async () => '0.1.0');
 const check = vi.fn();
+const getSession = vi.fn(async () => ({ data: { session: { access_token: 'fixture' } } }));
+function update() {
+  return {
+    currentVersion: '0.1.0', version: '0.2.0', body: 'Melhorias', download, install,
+    rawJson: { channel: 'stable', minimum_version: '0.1.0', mandatory: false, target: 'windows', arch: 'x86_64' },
+    close: vi.fn(async () => {}),
+  };
+}
 vi.mock('@tauri-apps/plugin-updater', () => ({ check }));
 vi.mock('@tauri-apps/plugin-process', () => ({ relaunch }));
 vi.mock('@tauri-apps/api/app', () => ({ getVersion }));
@@ -20,7 +28,7 @@ const channels = vi.hoisted(() => ({
 }));
 vi.mock('../../lib/supabase', () => ({
   supabase: {
-    auth: { getSession: async () => ({ data: { session: { access_token: 'fixture' } } }) },
+    auth: { getSession },
     channel: (topic: string) => ({
       on(type: string, filter: { event: string }, handler: () => void) {
         if (type === 'broadcast' && filter.event === 'published') channels.listeners.set(topic, handler);
@@ -40,10 +48,7 @@ beforeEach(() => {
   channels.subscribe.mockClear();
   channels.remove.mockClear();
   check.mockReset();
-  check.mockResolvedValue({
-    currentVersion: '0.1.0', version: '0.2.0', body: 'Melhorias', download, install,
-    rawJson: { channel: 'stable', minimum_version: '0.1.0', mandatory: false, target: 'windows', arch: 'x86_64' },
-  });
+  check.mockImplementation(async () => update());
   download.mockClear();
   install.mockClear();
   relaunch.mockClear();
@@ -153,14 +158,162 @@ test('falha com segurança quando assinatura ou plataforma são incompatíveis',
   expect(download).not.toHaveBeenCalled();
 });
 
-test('não instala nem reinicia quando a validação da assinatura falha', async () => {
-  download.mockRejectedValueOnce(new Error('signature verification failed'));
+test('renova sessão e link ao baixar e ao tentar novamente, instalando apenas o pacote renovado', async () => {
+  const notice = { ...update(), download: vi.fn(), install: vi.fn() };
+  const expired = {
+    ...update(), install: vi.fn(),
+    download: vi.fn().mockRejectedValue('Download request failed with status: 403 Forbidden https://example.test/?token=segredo'),
+  };
+  const fresh = update();
+  check.mockResolvedValueOnce(notice).mockResolvedValueOnce(expired).mockResolvedValueOnce(fresh);
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  render(<UpdateBanner />);
+  const button = await screen.findByRole('button', { name: 'Baixar atualização' });
+  getSession.mockResolvedValueOnce({ data: { session: { access_token: 'renovado' } } });
+  await userEvent.click(button);
+  expect(check).toHaveBeenLastCalledWith({ target: 'windows-stable', headers: { Authorization: 'Bearer renovado' }, timeout: 15_000 });
+  expect(notice.download).not.toHaveBeenCalled();
+  expect(notice.close).toHaveBeenCalledOnce();
+  expect(expired.download).toHaveBeenCalledOnce();
+  expect(expired.close).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toMatch(/link.*expir/i);
+  expect(document.body.textContent).not.toMatch(/https|segredo|token|renovado/i);
+  expect(screen.queryByRole('button', { name: 'Baixar atualização' })).toBeNull();
+  expect(check).toHaveBeenCalledTimes(2);
+  await userEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+  expect(check).toHaveBeenCalledTimes(3);
+  expect(check).toHaveBeenLastCalledWith(expect.objectContaining({ headers: { Authorization: 'Bearer fixture' } }));
+  expect(expired.download).toHaveBeenCalledOnce();
+  expect(download).toHaveBeenCalledOnce();
+  expect(fresh.close).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole('button', { name: 'Instalar e reiniciar' }));
+  expect(notice.install).not.toHaveBeenCalled();
+  expect(expired.install).not.toHaveBeenCalled();
+  expect(install).toHaveBeenCalledOnce();
+  expect(relaunch).toHaveBeenCalledOnce();
+});
+
+test('falha após Finished ainda impede instalar e reiniciar se a assinatura for inválida', async () => {
+  download.mockImplementationOnce(async listener => {
+    listener?.({ event: 'Finished' });
+    throw new Error('signature verification failed: segredo');
+  });
   const { default: UpdateBanner } = await import('./UpdateBanner');
   render(<UpdateBanner />);
   await userEvent.click(await screen.findByRole('button', { name: 'Baixar atualização' }));
   expect((await screen.findByRole('status')).textContent).toMatch(/assinatura.*falhou/i);
+  expect(document.body.textContent).not.toContain('segredo');
+  expect(screen.queryByRole('button', { name: 'Instalar e reiniciar' })).toBeNull();
   expect(install).not.toHaveBeenCalled();
   expect(relaunch).not.toHaveBeenCalled();
+});
+
+test.each([
+  ['error sending request for url (https://example.test/?signature=segredo)', /conexão/i],
+  [new Error('operation timed out: segredo'), /tempo/i],
+  ['Download request failed with status: 404 Not Found segredo', /indisponível/i],
+  ['erro inesperado segredo', /não foi possível baixar/i],
+])('mostra orientação segura para erro de download %s', async (error, message) => {
+  download.mockRejectedValueOnce(error);
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  render(<UpdateBanner />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Baixar atualização' }));
+  expect(document.body.textContent).toMatch(message);
+  expect(document.body.textContent).not.toMatch(/assinatura|segredo|https/i);
+  expect(install).not.toHaveBeenCalled();
+  expect(relaunch).not.toHaveBeenCalled();
+});
+
+test('mantém bloqueio obrigatório sem reutilizar o aviso se a renovação falhar ou for incompatível', async () => {
+  const required = update();
+  required.rawJson.mandatory = true;
+  const incompatible = update();
+  incompatible.rawJson.channel = 'beta';
+  check.mockResolvedValueOnce(required).mockRejectedValueOnce(new Error('offline segredo'))
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(incompatible);
+  const mandatory = vi.fn();
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  render(<UpdateBanner onMandatoryChange={mandatory} />);
+  const button = await screen.findByRole('button', { name: 'Baixar atualização' });
+  mandatory.mockClear();
+  await userEvent.click(button);
+  expect(screen.getByRole('dialog').textContent).toMatch(/conexão/i);
+  expect(document.body.textContent).not.toContain('segredo');
+  await userEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+  expect(screen.getByRole('dialog').textContent).toMatch(/indisponível/i);
+  await userEvent.click(screen.getByRole('button', { name: 'Tentar novamente' }));
+  expect(screen.getByRole('dialog').textContent).toMatch(/incompatível/i);
+  expect(incompatible.close).toHaveBeenCalledOnce();
+  expect(mandatory).not.toHaveBeenCalledWith(false);
+  expect(download).not.toHaveBeenCalled();
+});
+
+test.each(['getSession', 'check'])('libera nova tentativa após 15 s com %s pendente e ignora a resposta tardia', async step => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  render(<UpdateBanner />);
+  const button = await screen.findByRole('button', { name: 'Baixar atualização' });
+  vi.useFakeTimers();
+  const late = update();
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  if (step === 'getSession') getSession.mockImplementationOnce(async () => {
+    await pending;
+    return { data: { session: { access_token: 'antigo' } } };
+  });
+  else check.mockReturnValueOnce(pending.then(() => late));
+  fireEvent.click(button);
+  await act(async () => { await vi.advanceTimersByTimeAsync(14_999); });
+  expect(screen.getByText(/Verificando/)).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(screen.getByText(/tempo limite/i)).toBeTruthy();
+  expect(download).not.toHaveBeenCalled();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Tentar novamente' })); });
+  await act(async () => { finish(); });
+  expect(check).toHaveBeenCalledTimes(step === 'check' ? 3 : 2);
+  if (step === 'check') expect(late.close).toHaveBeenCalledOnce();
+  expect(download).toHaveBeenCalledOnce();
+  expect(screen.getByRole('button', { name: 'Instalar e reiniciar' })).toBeTruthy();
+});
+
+test('pede novo clique quando a versão muda e aplica a política obrigatória renovada', async () => {
+  const newer = update();
+  newer.version = '0.3.0';
+  newer.rawJson.minimum_version = '0.2.0';
+  check.mockResolvedValueOnce(update()).mockResolvedValueOnce(newer);
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  render(<UpdateBanner />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Baixar atualização' }));
+  expect(screen.getByRole('dialog').textContent).toContain('0.3.0');
+  expect(screen.getByRole('button', { name: 'Baixar atualização' })).toBeTruthy();
+  expect(newer.close).toHaveBeenCalledOnce();
+  expect(download).not.toHaveBeenCalled();
+});
+
+test('descarta consulta anterior ao clique e renovação pendente ao trocar de canal', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  render(<UpdateBanner />);
+  const button = await screen.findByRole('button', { name: 'Baixar atualização' });
+  let finishPoll!: (value: unknown) => void;
+  let finishClick!: (value: unknown) => void;
+  check.mockImplementationOnce(() => new Promise(resolve => { finishPoll = resolve; }))
+    .mockImplementationOnce(() => new Promise(resolve => { finishClick = resolve; }))
+    .mockResolvedValueOnce(null);
+  await act(async () => { window.dispatchEvent(new Event('focus')); });
+  await userEvent.click(button);
+  const poll = update(), click = update();
+  await act(async () => {
+    finishPoll(poll);
+    window.dispatchEvent(new Event('online'));
+    channels.listeners.get('desktop-updates-stable')!();
+  });
+  expect(poll.close).toHaveBeenCalledOnce();
+  expect(check).toHaveBeenCalledTimes(3);
+  expect(screen.getByText(/Verificando/)).toBeTruthy();
+  await act(async () => { window.dispatchEvent(new CustomEvent('update-channel-change', { detail: 'beta' })); });
+  await act(async () => { finishClick(click); });
+  expect(click.close).toHaveBeenCalledOnce();
+  expect(download).not.toHaveBeenCalled();
+  expect(screen.queryByRole('status')).toBeNull();
 });
 
 test('mantém o app utilizável offline, salvo política obrigatória já verificada', async () => {
@@ -265,8 +418,22 @@ test('preserva o download e o pacote pronto durante novas verificações', async
   expect(screen.getByRole('progressbar')).toBeTruthy();
   await act(async () => { finish(); });
   await act(async () => { window.dispatchEvent(new Event('focus')); });
-  expect(check).toHaveBeenCalledOnce();
+  expect(check).toHaveBeenCalledTimes(2);
   expect(screen.getByRole('button', { name: 'Instalar e reiniciar' })).toBeTruthy();
+});
+
+test('libera o pacote uma única vez se o download terminar depois de sair', async () => {
+  const { default: UpdateBanner } = await import('./UpdateBanner');
+  const fresh = update();
+  let finish!: () => void;
+  check.mockResolvedValueOnce(update()).mockResolvedValueOnce(fresh);
+  download.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+  const { unmount } = render(<UpdateBanner />);
+  await userEvent.click(await screen.findByRole('button', { name: 'Baixar atualização' }));
+  unmount();
+  await act(async () => { finish(); });
+  expect(fresh.close).toHaveBeenCalledOnce();
+  expect(install).not.toHaveBeenCalled();
 });
 
 test('troca de canal descarta respostas antigas e cancela a inscrição anterior', async () => {
