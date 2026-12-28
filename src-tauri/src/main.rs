@@ -64,6 +64,11 @@ fn main() {
                 chatgpt_auth::OsVault,
                 lock,
             ));
+            // A close request during WebView creation can precede registration of the tray.
+            if let Some(window) = app.get_webview_window("main") {
+                window.show()?;
+                let _ = window.set_focus();
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

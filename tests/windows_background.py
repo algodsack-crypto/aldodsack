@@ -77,8 +77,11 @@ def smoke():
                 return hwnd
 
         main = wait_for(app, visible_main, "abrir a janela principal", timeout=45)
+        wait_for(app, lambda: find_window(app.pid, class_name="tray_icon_app"), "iniciar a bandeja")
+        print("Janela e bandeja prontas", flush=True)
 
         def close_to_tray(message, command):
+            print(f"Fechando janela via {message:#x}", flush=True)
             post(app, main, message, command)
             wait_for(app, lambda: not user32.IsWindowVisible(main), "ocultar a janela")
             # A destruição da janela também pode começar por ocultá-la.
