@@ -92,10 +92,10 @@ function AuthenticatedApp({ userId }: { userId: string }) {
 }
 
 export default function App() {
-  const { userId, loading, recoveryMode } = useSession();
+  const { userId, loading, restoring, recoveryMode } = useSession();
   if (!supabase) return <AuthPanel><p role="alert">Configure a URL e a chave publicável do Supabase para entrar.</p></AuthPanel>;
   if (loading) return <AuthPanel><p role="status">Carregando sessão…</p></AuthPanel>;
   if (recoveryMode) return <AuthPanel><PasswordRecovery auth={supabase.auth} mode="update" onBack={() => void signOutLocal().catch(() => {})} /></AuthPanel>;
-  if (!userId) return <AuthPanel><Login auth={supabase.auth} /></AuthPanel>;
+  if (!userId) return <AuthPanel><Login auth={supabase.auth} restoring={restoring} /></AuthPanel>;
   return <OrganizationProvider userId={userId}><AuthenticatedApp userId={userId} /></OrganizationProvider>;
 }

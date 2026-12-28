@@ -165,7 +165,7 @@ function Workspace({ client, organizationId, userId, role, onSettings }: Props) 
     const panel = messages.current;
     if (panel) panel.scrollTop = panel.scrollHeight;
   }, [chat.selected?.id, lastId, chat.partial, chat.streaming, chat.error, chat.unsavedAnalysis]);
-  useEffect(() => { setDraft(''); }, [chat.selected?.id]);
+  useLayoutEffect(() => { setDraft(''); }, [chat.selected?.id]);
   return (
     <section className="ai-page" aria-label="Central de IA">
       <div className="ai-workspace">

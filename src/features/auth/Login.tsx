@@ -4,7 +4,7 @@ import PasswordRecovery from './PasswordRecovery';
 
 const retryMessage = 'Não foi possível entrar. Tente novamente.';
 
-export default function Login({ auth }: { auth: SupabaseClient['auth'] }) {
+export default function Login({ auth, restoring = false }: { auth: SupabaseClient['auth']; restoring?: boolean }) {
   const [recovering, setRecovering] = useState(false);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
@@ -25,7 +25,10 @@ export default function Login({ auth }: { auth: SupabaseClient['auth'] }) {
         password: password.value,
       });
       if (error) {
-        setError(error.code === 'invalid_credentials' ? 'E-mail ou senha inválidos.' : retryMessage);
+        if (error.code === 'invalid_credentials') setError('E-mail ou senha inválidos.');
+        else if (error.name === 'AuthRetryableFetchError' || (error.status ?? 0) >= 500) {
+          setError('O servidor de acesso não respondeu a tempo. Verifique a conexão e tente novamente.');
+        } else setError(retryMessage);
       }
     } catch {
       setError(retryMessage);
@@ -39,6 +42,7 @@ export default function Login({ auth }: { auth: SupabaseClient['auth'] }) {
   return (
     <>
       <h1>Entrar</h1>
+      {restoring && !pending && !error && <p role="status">Verificando a sessão salva. Você já pode entrar com seu e-mail e senha.</p>}
       <form onSubmit={signIn} onInvalid={event => {
         event.preventDefault();
         const input = event.target as HTMLInputElement;
