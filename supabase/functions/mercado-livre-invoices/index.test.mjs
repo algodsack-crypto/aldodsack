@@ -1,0 +1,197 @@
+import { test } from 'node:test';
+import { deepStrictEqual, strictEqual } from 'node:assert';
+import { registerHooks } from 'node:module';
+
+// Run the actual handler with a local SQL stub and no network.
+let handler;
+globalThis.Deno={serve(callback){handler=callback}};
+const hooks=registerHooks({load(url,context,next){
+  if(!url.endsWith('/integrations/ml-server.ts'))return next(url,context);
+  return {format:'module',shortCircuit:true,source:`
+    export const required=()=>'https://auth.invalid';
+    export const database=()=>globalThis.fakeDatabase;
+    export const encryption=()=>({open:async()=>({access_token:'test'})});
+  `};
+}});
+await import('./index.ts');
+hooks.deregister();
+
+const id='00000000-0000-0000-0000-000000000001';
+const cached={shipment_id:'55',dispatch_at:'2026-12-22T21:00:00.000Z',label_available_at:'2026-12-22T13:00:00.000Z',
+  shipment_status:'delivered',shipment_substatus:'picked_up',logistic_type:'drop_off',
+  checked_at:new Date().toISOString(),sla_checked_at:new Date().toISOString(),remote_order_status:'paid'};
+async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,extra={},allowed=true}={}){
+  const paths=[],writes=[];
+  const db=async (sql,...params)=>{
+    const query=sql.join('?');
+    if(query.includes('from organization_members'))return allowed?[{}]:[];
+    if(query.includes('from public.orders'))return [{id,marketplace_account_id:'account',external_order_id:'11',
+      source:'order',status:'paid',snapshot_kind:'order',snapshot_shipment_id:null,agenda:null,...local}];
+    if(query.includes('integration_provider_configurations'))return [{decrypted_secret:JSON.stringify({
+      clientId:'test',clientSecret:'test',redirect:'https://test.invalid',encryptionKey:'test'})}];
+    if(query.includes('from ml_private.accounts'))return [{account:id,seller:12,expires_at:Date.now()+3600000}];
+    if(query.includes('insert into ml_private.fiscal_')||query.includes('insert into ml_private.snapshots')){writes.push({query,params});return [{}]}
+    if(query.includes('invoice_attempts'))return [{status:'started'}];
+    throw Error('unexpected SQL: '+query);
+  };
+  globalThis.fakeDatabase=Object.assign(db,{end:async()=>{},json:JSON.stringify});
+  globalThis.fetch=async url=>{
+    const path=new URL(url).pathname;
+    if(path==='/auth/v1/user')return Response.json({id});
+    paths.push(path);
+    if(path==='/orders/search')return Response.json({paging:{offset:0,total:1,limit:50},
+      results:[{seller:{id:12},id:11,status:'cancelled',shipping:{id:55},last_updated:new Date().toISOString()}]});
+    if(path==='/orders/11')return Response.json({id:11,seller:{id:12},status:'paid',shipping:{id:55},...remote});
+    if(path==='/shipments/55')return shipment instanceof Response?shipment:Response.json({id:55,sender_id:12,...shipment});
+    if(path==='/shipments/55/sla')return sla instanceof Response?sla:Response.json(sla);
+    if(path==='/packs/42')return Response.json(pack);
+    if(path==='/users/12/invoices/orders/11')return new Response(null,{status:404});
+    if(path==='/users/12/invoices/orders')return Response.json({id:101});
+    if(path==='/shipment_labels')return new Response('pdf');
+    throw Error('unexpected URL: '+url);
+  };
+  const token=btoa(JSON.stringify({sub:id,session_id:'test'}));
+  const response=await handler(new Request('https://local.invalid',{method:'POST',headers:{authorization:'Bearer a.'+token+'.b'},
+    body:JSON.stringify({org:id,action,orderIds:[id],force,...extra})}));
+  const body=response.headers.get('content-type')==='application/pdf'?null:await response.json();
+  return {status:response.status,body,result:body?.results?.[0],paths,writes};
+}
+
+test('agenda usa cache encerrado, exceto com force booleano, e retorna shipmentId',async()=>{
+  for(const force of [undefined,false,'true',1,true]){
+    const {result,paths}=await invoke('agenda',{force,local:{agenda:cached},shipment:{status:'delivered'}});
+    strictEqual(result.shipmentId,'55');
+    deepStrictEqual(paths,force===true?['/orders/11','/shipments/55']:[]);
+  }
+});
+
+test('cancelamento com dados incompletos busca envio e SLA e mantém os campos nas duas agendas',async()=>{
+  for(const source of ['order','snapshot']){
+    const {result,paths,writes}=await invoke('agenda',{force:true,local:{source,agenda:cached,snapshot_kind:'fiscal_order'},
+      remote:{status:'cancelled',shipping:null},shipment:{status:'cancelled'},sla:new Response(null,{status:404})});
+    deepStrictEqual(paths,['/orders/11','/shipments/55','/shipments/55/sla']);
+    deepStrictEqual(result,{orders:['11'],shipmentId:'55',dispatchAt:cached.dispatch_at,labelAt:cached.label_available_at,
+      shipmentStatus:'cancelled',shipmentSubstatus:'picked_up',logisticType:'drop_off',orderStatus:'cancelled'});
+    strictEqual(writes.length,1);
+    strictEqual(writes[0].query.includes(source==='order'?'fiscal_agenda':'fiscal_snapshot_agenda'),true);
+    if(source==='snapshot')strictEqual(writes[0].params.includes('fiscal_order'),true);
+    for(const value of ['55',cached.dispatch_at,cached.label_available_at,'cancelled','picked_up','drop_off'])
+      strictEqual(writes[0].params.includes(value),true);
+  }
+});
+
+test('cancelamento local ou no snapshot prevalece sobre paid e consulta SLA mesmo para Full',async()=>{
+  for(const local of [{status:'cancelled'},{snapshot_status:'cancelled'},{source:'snapshot',status:'cancelled'}]){
+    const {result,paths}=await invoke('agenda',{local:{...local,snapshot_shipment_id:'55'},remote:{shipping:null},
+      shipment:{status:'delivered',logistic_type:'fulfillment'},sla:{expected_date:cached.dispatch_at}});
+    deepStrictEqual(paths,['/orders/11','/shipments/55','/shipments/55/sla']);
+    strictEqual(result.orderStatus,'cancelled');
+    strictEqual(result.dispatchAt,cached.dispatch_at);
+    strictEqual(result.shipmentId,'55');
+  }
+});
+
+test('envio cancelado também consulta SLA e preserva prazo quando inválido',async()=>{
+  const {paths,result}=await invoke('agenda',{force:true,local:{agenda:cached},shipment:{status:'cancelled'},sla:{expected_date:'invalid'}});
+  deepStrictEqual(paths,['/orders/11','/shipments/55','/shipments/55/sla']);
+  strictEqual(result.dispatchAt,cached.dispatch_at);
+});
+
+test('emit e label bloqueiam cancelamento na API mesmo com force',async()=>{
+  for(const action of ['emit','label']){
+    for(const input of [{local:{status:'cancelled'}},{local:{snapshot_status:'cancelled'}},
+      {local:{agenda:{remote_order_status:'cancelled'}}},{local:{agenda:{shipment_status:'cancelled'}}},
+      {remote:{status:'cancelled'}},{shipment:{status:'cancelled'}}]){
+      const {status,paths,body}=await invoke(action,{...input,force:true});
+      strictEqual(status===409||!!body?.results?.[0]?.error,true);
+      strictEqual(paths.includes('/shipment_labels')||paths.includes('/users/12/invoices/orders'),false);
+    }
+  }
+});
+
+test('rejeita ação mascarada como array e carrinho divergente',async()=>{
+  const invalid=await invoke(['emit']);
+  strictEqual(invalid.status,400);
+  deepStrictEqual(invalid.paths,[]);
+  const {paths,status,body}=await invoke('emit',{remote:{pack_id:42},shipment:{status:'ready_to_ship'},pack:{id:43,orders:[{id:11}]}});
+  strictEqual(status,409);
+  strictEqual(body.error,'pack_mismatch');
+  strictEqual(paths.includes('/users/12/invoices/orders'),false);
+});
+
+test('pedido pago e envio ativo permitem emissão e etiqueta',async()=>{
+  const shipment={status:'ready_to_ship'};
+  const emitted=await invoke('emit',{shipment});
+  strictEqual(emitted.result.source,'created');
+  const label=await invoke('label',{shipment});
+  strictEqual(label.paths.at(-1),'/shipment_labels');
+  strictEqual(label.status,200);
+});
+
+test('agenda reconsulta ao detectar cancelamento local mesmo com cache encerrado e conserva envio ausente',async()=>{
+  const {result,paths,writes}=await invoke('agenda',{local:{snapshot_status:'cancelled',agenda:cached},
+    remote:{shipping:null},shipment:new Response(null,{status:404}),sla:new Response(null,{status:404})});
+  deepStrictEqual(paths,['/orders/11','/shipments/55','/shipments/55/sla']);
+  strictEqual(result.orderStatus,'cancelled');
+  strictEqual(result.shipmentStatus,cached.shipment_status);
+  strictEqual(result.dispatchAt,cached.dispatch_at);
+  strictEqual(result.logisticType,cached.logistic_type);
+  strictEqual(writes.length,1);
+});
+
+test('agenda não consulta SLA de outro vendedor nem altera o cache quando a validação falha',async()=>{
+  const {result,paths,writes}=await invoke('agenda',{local:{agenda:cached},force:true,
+    remote:{status:'cancelled'},shipment:{sender_id:99}});
+  deepStrictEqual(paths,['/orders/11','/shipments/55']);
+  strictEqual(result.shipmentId,'55');
+  strictEqual(result.dispatchAt,cached.dispatch_at);
+  strictEqual(!!result.error,true);
+  deepStrictEqual(writes,[]);
+});
+
+test('agenda recupera SLA de cancelado mesmo sem cache anterior',async()=>{
+  const {result,paths}=await invoke('agenda',{remote:{status:'cancelled'},shipment:{status:'cancelled',logistic_type:'drop_off'},
+    sla:{expected_date:'2026-12-22T18:00:00-03:00'}});
+  deepStrictEqual(paths,['/orders/11','/shipments/55','/shipments/55/sla']);
+  strictEqual(result.orderStatus,'cancelled');
+  strictEqual(result.shipmentId,'55');
+  strictEqual(result.dispatchAt,cached.dispatch_at);
+});
+
+test('pedido com carrinho no snapshot não vira emissão avulsa se ML omitir o carrinho',async()=>{
+  const {status,paths}=await invoke('emit',{local:{snapshot_pack:'42'},shipment:{status:'ready_to_ship'}});
+  strictEqual(status,409);
+  strictEqual(paths.includes('/users/12/invoices/orders'),false);
+});
+
+test('troca de envio com cancelamento incompleto não mistura envios nem apaga o histórico',async()=>{
+  const {result,writes,paths}=await invoke('agenda',{force:true,local:{agenda:{...cached,shipment_id:'44'}},
+    remote:{status:'cancelled'},shipment:{status:'cancelled'}});
+  deepStrictEqual(paths,['/orders/11','/shipments/55','/shipments/55/sla']);
+  strictEqual(result.orderStatus,'cancelled');
+  strictEqual(result.shipmentId,'44');
+  strictEqual(result.dispatchAt,cached.dispatch_at);
+  strictEqual(!!result.error,true);
+  deepStrictEqual(writes,[]);
+});
+
+test('descoberta respeita permissão, janela, conta e separação da baixa de estoque',async()=>{
+  const accounts=await invoke('accounts');
+  deepStrictEqual(accounts.body.accountIds,[id]);
+  const extra={through:accounts.body.through,part:0,account:id};
+  strictEqual((await invoke('discover',{extra,allowed:false})).status,403);
+  strictEqual((await invoke('discover',{extra:{...extra,part:30}})).status,400);
+  const {status,body,paths,writes}=await invoke('discover',{extra});
+  strictEqual(status,200);
+  strictEqual(body.count,1);
+  deepStrictEqual(paths,['/orders/search']);
+  strictEqual(writes.length,1);
+  strictEqual(writes[0].query.includes("'fiscal_order'"),true);
+});
+
+test('cancelamento sem SLA usa limite de preparo informado pelo envio, sem inventar data',async()=>{
+  const {result}=await invoke('agenda',{remote:{status:'cancelled'},
+    shipment:{status:'cancelled',lead_time:{estimated_handling_limit:{date:'2026-12-28T15:00:00-03:00'}}},
+    sla:new Response(null,{status:404})});
+  strictEqual(result.dispatchAt,'2026-12-28T18:00:00.000Z');
+});

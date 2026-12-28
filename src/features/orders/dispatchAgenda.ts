@@ -1,15 +1,16 @@
-export type Order={id:string;external_order_id:string;marketplace_account_id?:string;pack_id?:string|null;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number;source?:string;
+export type Order={id:string;external_order_id:string;marketplace_account_id?:string;pack_id?:string|null;shipment_id?:string|null;queue_cursor?:string;channel:string;status:string;created_at?:string;customer_name?:string|null;currency?:string;total_minor?:number;source?:string;
   dispatch_at?:string|null;label_available_at?:string|null;shipment_status?:string|null;shipment_substatus?:string|null;
   logistic_type?:string|null;agenda_checked_at?:string|null;sla_checked_at?:string|null;remote_order_status?:string|null};
-export type AgendaResult={orders:string[];dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
+export type AgendaResult={orders:string[];shipmentId?:string|null;dispatchAt:string|null;labelAt:string|null;shipmentStatus:string|null;
   shipmentSubstatus:string|null;logisticType?:string|null;orderStatus?:string|null;error?:string};
 const dispatched=(status:string|null,substatus:string|null)=>
   ['shipped','delivered','returned','not_delivered'].includes(status??'')||
   ['in_hub','picked_up','dropped_off'].includes(substatus??'');
-export const labelStateNames={ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'Aguardando NF-e',
+export const labelStateNames={cancelled:'Cancelada · Não enviar',ready:'Pronta para imprimir',buffered:'Aguardando liberação',invoice_pending:'NF-e para gerenciar',
   printed:'Impressa',packing:'Em separação',sent:'Enviada',other:'Outro estado',unknown:'A verificar'} as const;
 export type LabelState=keyof typeof labelStateNames;
 export function labelState(result?:AgendaResult):LabelState{
+  if(isCancelled(result))return 'cancelled';
   if(!result||result.error)return 'unknown';
   if(dispatched(result.shipmentStatus,result.shipmentSubstatus))return 'sent';
   if(!result.shipmentStatus)return 'unknown';
@@ -28,12 +29,12 @@ export function localDay(value:Date|string){const parts=dayFormat.formatToParts(
 export function addDay(day:string,offset:number){const [year,month,date]=day.split('-').map(Number);
   return new Date(Date.UTC(year,month-1,date+offset)).toISOString().slice(0,10);}
 export function cachedAgenda(row:Order):AgendaResult|undefined{
-  if(!row.agenda_checked_at)return undefined;
-  return {orders:[row.external_order_id],dispatchAt:row.dispatch_at??null,labelAt:row.label_available_at??null,
+  if(!row.agenda_checked_at&&row.status!=='cancelled')return undefined;
+  return {orders:[row.external_order_id],shipmentId:row.shipment_id,dispatchAt:row.dispatch_at??null,labelAt:row.label_available_at??null,
     shipmentStatus:row.shipment_status??null,shipmentSubstatus:row.shipment_substatus??null,
-    logisticType:row.logistic_type??null,orderStatus:row.remote_order_status??null};
+    logisticType:row.logistic_type??null,orderStatus:row.status==='cancelled'?'cancelled':row.remote_order_status??null};
 }
-export function agendaRefreshQueue(rows:Order[],now:Date){
+export function agendaRefreshQueue(rows:Order[],now:Date,force=false){
   const today=localDay(now),lastDay=addDay(today,6),time=now.getTime();
   const priority=(row:Order)=>{
     if(row.remote_order_status==='cancelled'||row.shipment_status==='cancelled'||
@@ -43,7 +44,11 @@ export function agendaRefreshQueue(rows:Order[],now:Date){
   };
   return rows.filter(row=>{
     if(row.logistic_type==='fulfillment'||row.shipment_substatus==='in_warehouse')return false;
-    // shortcut: posted orders no longer affect pending counts; rescan them when historical tracking is added.
+    if(force)return true;
+    if(row.status==='cancelled'||row.remote_order_status==='cancelled'||row.shipment_status==='cancelled'){
+      return !row.agenda_checked_at||row.remote_order_status!=='cancelled'||
+        (!!row.shipment_id&&!row.sla_checked_at)||time-Date.parse(row.agenda_checked_at)>=86_400_000;
+    }
     if(priority(row)===3)return false;
     const checked=row.agenda_checked_at?Date.parse(row.agenda_checked_at):NaN;
     return !Number.isFinite(checked)||!row.logistic_type||time-checked>=5*60_000;
@@ -53,10 +58,68 @@ export function agendaRefreshQueue(rows:Order[],now:Date){
 }
 export function agendaBucket(agenda:AgendaResult|undefined,today:string){
   if(!agenda)return 'checking';
-  if(agenda.error)return 'unknown';
   if(agenda.logisticType==='fulfillment'||agenda.shipmentSubstatus==='in_warehouse')return 'excluded';
-  if(agenda.orderStatus==='cancelled'||agenda.shipmentStatus==='cancelled')return 'excluded';
+  if(isCancelled(agenda)&&!agenda.dispatchAt)return 'cancelled';
+  if(agenda.error)return 'unknown';
   if(dispatched(agenda.shipmentStatus,agenda.shipmentSubstatus))return 'completed';
   if(!agenda.dispatchAt)return 'unknown';
   const day=localDay(agenda.dispatchAt);
-  return day<today?'overdue':day>addDay(today,6)?'later':day;}
+  return day<today?(isCancelled(agenda)?'cancelled':'overdue'):day>addDay(today,6)?'later':day;}
+
+export function isCancelled(result?:AgendaResult){
+  return result?.shipmentStatus==='cancelled'||result?.orderStatus==='cancelled';
+}
+export function saleKey(row:Order,result?:AgendaResult){
+  const shipment=result?.shipmentId??row.shipment_id;
+  return `${row.marketplace_account_id}:${shipment?'shipment:'+shipment:row.pack_id?'pack:'+row.pack_id:'order:'+row.external_order_id}`;
+}
+export function dispatchGroups(orders:Order[],agenda:Record<string,AgendaResult>,today:string){
+  const byDay=new Map<string,Order[]>();
+  const totals=new Map<string,Set<string>>();
+  let failedDeadlines=0;
+  for(const row of orders){
+    const result=agenda[row.id];
+    const bucket=agendaBucket(result,today);
+    if(bucket==='excluded')continue;
+    if(result?.error)failedDeadlines++;
+    const groups=new Set([bucket,'all']);
+    if(isCancelled(result))groups.add('cancelled');
+    if(bucket==='overdue'&&['ready','printed','packing','invoice_pending'].includes(labelState(result)))groups.add(today);
+    for(const key of groups){
+      if(!byDay.has(key)){byDay.set(key,[]);totals.set(key,new Set());}
+      byDay.get(key)!.push(row);
+      totals.get(key)!.add(saleKey(row,result));
+    }
+  }
+  return {byDay,totals,failedDeadlines};
+}
+
+export function searchSales(rows:Order[],agenda:Record<string,AgendaResult>,query:string,filter:LabelState|''){
+  const term=query.trim().replace(/^#/,'').toLocaleLowerCase('pt-BR');
+  if(!term&&!filter)return rows.slice();
+  const found=new Set<string>();
+  for(const row of rows){
+    const result=agenda[row.id];
+    if(filter&&labelState(result)!==filter)continue;
+    if(!term||[row.external_order_id,row.pack_id,row.shipment_id,result?.shipmentId,row.customer_name]
+      .some(value=>value?.toLocaleLowerCase('pt-BR').includes(term)))found.add(saleKey(row,result));
+  }
+  return rows.filter(row=>found.has(saleKey(row,agenda[row.id])));
+}
+
+export function dispatchSummary(rows:Order[],agenda:Record<string,AgendaResult>,today:string){
+  const states=new Map<string,string>();
+  for(const row of rows){
+    const result=agenda[row.id];
+    const key=saleKey(row,result);
+    const state=isCancelled(result)?'Canceladas · Não enviar':
+      agendaBucket(result,today)==='overdue'?'Atrasadas':
+      labelState(result)==='invoice_pending'?'NF-e para gerenciar':
+      labelState(result)==='printed'?'Prontas para enviar':
+      labelState(result)==='ready'?'Etiquetas para imprimir':labelStateNames[labelState(result)];
+    if(!states.has(key)||isCancelled(result))states.set(key,state);
+  }
+  const counts=new Map<string,number>();
+  for(const state of states.values())counts.set(state,(counts.get(state)??0)+1);
+  return [...counts].map(([state,count])=>state+' ('+count+')').join(' · ');
+}

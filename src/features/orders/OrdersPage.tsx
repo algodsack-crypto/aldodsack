@@ -8,7 +8,8 @@ import OrderDetails from './OrderDetails';
 import PageHeader from '../../components/PageHeader';
 import Surface from '../../components/Surface';
 
-import { addDay, agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, labelStateNames, localDay, zone,
+import { discoverOrders, readFiscalQueue } from './fiscalSync';
+import { dispatchGroups, dispatchSummary, searchSales, isCancelled, saleKey, addDay, agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, labelStateNames, localDay, zone,
   type AgendaResult, type LabelState, type Order } from './dispatchAgenda';
 export { agendaBucket, agendaRefreshQueue, cachedAgenda, labelState, localDay, type Order } from './dispatchAgenda';
 
@@ -27,6 +28,7 @@ async function invoiceRequestError(problem:unknown){
   const context=(problem as {context?:Response})?.context;
   const code=context instanceof Response?(await context.json().catch(()=>({})))?.error:null;
   if(code==='select_all_pack_orders')return 'Selecione todos os pedidos do mesmo carrinho para emitir uma única NF-e.';
+  if(code==='order_cancelled')return 'Venda cancelada. Não envie o pacote. Atualize a fila fiscal.';
   if(code==='select_one_account')return 'Selecione pedidos de uma única conta do Mercado Livre.';
   if(code==='reconnect_required')return 'Reconecte a conta do Mercado Livre em Integrações.';
   if(code==='invoice_access_denied')return 'O Mercado Livre negou acesso à consulta fiscal (HTTP 403). Confirme a liberação da API Fiscal para esta aplicação.';
@@ -83,6 +85,21 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
   const [day,setDay]=useState(localDay(new Date())),[page,setPage]=useState(0);
   const [today,setToday]=useState(localDay(new Date()));
   const loadingQueue=useRef(false);
+  const [refreshId,setRefreshId]=useState(0);
+  const [refreshText,setRefreshText]=useState('');
+  const [refreshResult,setRefreshResult]=useState('');
+  const manual=useRef(false);
+  const refreshing=!!refreshText;
+  function refreshAll(){
+    if(manual.current||invoiceBusy)return;
+    manual.current=true;
+    invoiceRevision.current++;
+    setSelected([]);
+    setInvoiceMessage('');
+    setRefreshResult('');
+    setRefreshText('Consultando o Mercado Livre…');
+    setRefreshId(value=>value+1);
+  }
   const invoiceRevision=useRef(0);
   const checked=useRef(new Set<string>());
   useEffect(()=>{
@@ -92,18 +109,19 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
     return()=>clearInterval(timer);
   },[active]);
 
-  useFiscalPoll(active,organizationId,5*60_000,async current=>{
+  useFiscalPoll(active||refreshing,refreshId,5*60_000,async current=>{
     if(!supabase)return;
     loadingQueue.current=true;
+    const force=manual.current;
+    let failures=0;
     try{
-      const rows:Order[]=[];
-      for(let offset=0;;offset+=500){
-        const {data,error}=await fiscalRead(supabase.rpc('fiscal_queue',{org_id:organizationId,result_offset:offset,result_limit:500}));
-        if(error)throw error;
+      if(force){
+        failures=await discoverOrders(organizationId,current,setRefreshText).catch(()=>1);
         if(!current())return;
-        rows.push(...(data??[]) as Order[]);
-        if((data??[]).length<500)break;
+        setRefreshText('Atualizando pedidos e cancelamentos…');
       }
+      const rows=await readFiscalQueue(organizationId,current);
+      if(!current())return;
       checked.current.clear();
       setAgendaTotal(0);
       setAgenda(previous=>{
@@ -115,103 +133,121 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         return next;
       });
       setOrders(rows);
-      setMessage(rows.length?'':'Nenhuma venda paga do Mercado Livre.');
+      setMessage(rows.length?'':'Nenhuma venda do Mercado Livre.');
       setQueueError(false);
+      if(force)setRefreshText('Conferindo todos os prazos, etiquetas e notas…');
+      const coverage=fiscalRead(supabase.rpc('fiscal_queue_coverage',{org_id:organizationId})).catch(()=>null);
+      if(force){
+        const failed=await checkDeadlines(rows,current,()=>true,true);
+        if(typeof failed==='number')failures+=failed;
+      }else loadingQueue.current=false;
+      const result=await coverage;
+      if(!current())return;
+      if(result?.error||!result)failures++;
+      setCoverage(!result||result.error?null:{missing_paid:Number(result.data?.[0]?.missing_paid??0),
+        insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
+        unmapped_line:Number(result.data?.[0]?.unmapped_line??0)});
+      if(force)setRefreshResult(failures?'Atualização parcial. Algumas consultas falharam. Confira os dados antes de emitir e tente novamente.':
+        'Fila completa atualizada às '+new Date().toLocaleTimeString('pt-BR',{timeZone:zone})+'.');
     }catch{
       if(current()){
         setQueueError(true);
         setMessage('');
         setOrders(previous=>previous.slice());
       }
-      return;
     }finally{
-      loadingQueue.current=false;
+      if(current()){
+        loadingQueue.current=false;
+        if(force){manual.current=false;setRefreshText('');}
+      }
     }
-    const result=await fiscalRead(supabase.rpc('fiscal_queue_coverage',{org_id:organizationId})).catch(()=>null);
-    if(current())setCoverage(!result||result.error?null:{missing_paid:Number(result.data?.[0]?.missing_paid??0),
-      insufficient_stock:Number(result.data?.[0]?.insufficient_stock??0),
-      unmapped_line:Number(result.data?.[0]?.unmapped_line??0)});
   });
 
-  // Each successful queue read starts one pass over the deadlines that still need checking.
-  useFiscalPoll(active&&orders.length>0,orders,0,async (current,visibleNow)=>{
-    // When a return triggers a new queue read, wait for its rows before resuming batches.
-    if(loadingQueue.current)return;
+  const pass=useMemo(()=>({orders,refreshId}),[orders,refreshId]);
+  useFiscalPoll(active&&orders.length>0,pass,0,async (current,visibleNow)=>{
+    if(manual.current)return;
+    const result=await checkDeadlines(orders,current,visibleNow,false);
+    if(result==='resume')return 'resume';
+  });
+  async function checkDeadlines(list:Order[],current:()=>boolean,visibleNow:()=>boolean,force:boolean){
+    let failures=0;
     let processed=0;
-    const pending=agendaRefreshQueue(orders,new Date()).filter(row=>!checked.current.has(row.id));
+    const pending=agendaRefreshQueue(list,new Date(),force).filter(row=>!checked.current.has(row.id));
     setAgendaTotal(pending.length);
     setAgendaProgress(0);
     for(const groups of batch(accountBatches(pending),3)){
-      if(!current()||loadingQueue.current)return;
+      if(!current()||(!force&&loadingQueue.current))return;
       if(!visibleNow())return 'resume';
       await Promise.all(groups.map(async rows=>{
+        const next:Record<string,AgendaResult>={};
         try{const {data,error}=await fiscalRead(supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
-          action:'agenda',orderIds:rows.map(row=>row.id)}}));
+          action:'agenda',...(force?{force:true}:{}),orderIds:rows.map(row=>row.id)}}));
           if(error||!data?.results)throw error??Error('agenda_unavailable');
           if(!current())return;
           const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
-          const next:Record<string,AgendaResult>={};
           for(const result of data.results as AgendaResult[])for(const external of result.orders){
             const id=byExternal.get(external);if(id)next[id]=result;}
-          setAgenda(current=>({...current,...Object.fromEntries(Object.entries(next).filter(([id,result])=>!result.error||!current[id]||current[id].error))}));
-        }catch{if(current())setAgenda(current=>({...current,...Object.fromEntries(rows.filter(row=>!current[row.id]).map(row=>[row.id,
+          if(rows.some(row=>!next[row.id]||next[row.id].error))failures++;
+          setAgenda(current=>({...current,...Object.fromEntries(Object.entries(next).filter(([id,result])=>!result.error||isCancelled(result)||!current[id]||current[id].error))}));
+        }catch{failures++;if(current())setAgenda(current=>({...current,...Object.fromEntries(rows.filter(row=>!current[row.id]).map(row=>[row.id,
           {orders:[row.external_order_id],dispatchAt:null,labelAt:null,shipmentStatus:null,shipmentSubstatus:null,error:'Prazo indisponível.'}]))}));}
+        if(!current())return;
+        if(force){
+          const paid=rows.filter(row=>row.status==='paid'&&!isCancelled(next[row.id])&&agendaBucket(next[row.id],localDay(new Date()))!=='excluded');
+          if(paid.length){const errors=await checkInvoices(paid,current);failures+=errors;}
+        }
         if(!current())return;
         for(const row of rows)checked.current.add(row.id);
         processed+=rows.length;
         setAgendaProgress(processed);
       }));
     }
-  });
+    return failures;
+  }
   const days=Array.from({length:7},(_,index)=>addDay(today,index));
-  const buckets=[...days,'overdue','unknown','later','completed'];
+  const buckets=[...days,'overdue','cancelled','unknown','later','completed'];
   const chosenDay=buckets.includes(day)?day:today;
-  const {byDay,failedDeadlines}=useMemo(()=>{
-    const byDay=new Map<string,Order[]>();
-    let failedDeadlines=0;
-    for(const row of orders){
-      const deadline=agenda[row.id];
-      if(deadline?.error)failedDeadlines++;
-      const bucket=agendaBucket(deadline,today);
-      if(!byDay.has(bucket))byDay.set(bucket,[]);
-      byDay.get(bucket)!.push(row);
-    }
-    return {byDay,failedDeadlines};
-  },[orders,agenda,today]);
-  const term=query.trim().toLocaleLowerCase('pt-BR');
-  const dayOrders=(byDay.get(chosenDay)??[]).filter(row=>(!term||
-    `${row.external_order_id} ${row.customer_name??''}`.toLocaleLowerCase('pt-BR').includes(term))
-    &&(!labelFilter||labelState(agenda[row.id])===labelFilter))
+  const {byDay,totals,failedDeadlines}=useMemo(()=>dispatchGroups(orders,agenda,today),[orders,agenda,today]);
+  const globalSearch=/^#?\d{8,}$/.test(query.trim());
+  const dayOrders=searchSales(byDay.get(globalSearch?'all':chosenDay)??[],agenda,query,labelFilter)
     .sort((left,right)=>(agenda[left.id]?.dispatchAt??'').localeCompare(agenda[right.id]?.dispatchAt??''));
+  const summary=useMemo(()=>dispatchSummary(byDay.get(chosenDay)??[],agenda,today),[byDay,chosenDay,agenda,today]);
   const pages=fiscalPages(dayOrders);
   const currentPage=Math.min(page,Math.max(0,pages.length-1));
   const visible=pages[currentPage]??[];
-  const selectedRows=visible.filter(row=>selected.includes(row.id));
+  const eligible=visible.filter(row=>row.channel==='ML'&&row.status==='paid'&&!isCancelled(agenda[row.id])&&
+    !['completed','excluded','checking'].includes(agendaBucket(agenda[row.id],today)));
+  const selectedRows=eligible.filter(row=>selected.includes(row.id));
   useEffect(()=>{setSelected([]);setPage(0)},[chosenDay,query,labelFilter]);
   const visibleIds=visible.map(row=>row.id).join(',');
   useEffect(()=>{setSelected(current=>current.filter(id=>visible.some(row=>row.id===id)))},[visibleIds]);
-  useFiscalPoll(active&&visible.length>0,visibleIds,60_000,async current=>{
-    if(!supabase)return;
+  useFiscalPoll(active&&!refreshing&&visible.length>0,visibleIds,60_000,async current=>{
+    await checkInvoices(visible.filter(row=>row.status==='paid'&&!isCancelled(agenda[row.id])),current);
+  });
+  async function checkInvoices(list:Order[],current:()=>boolean){
+    let failures=0;
     const revision=invoiceRevision.current;
-    for(const rows of accountBatches(visible)){
+    for(const rows of accountBatches(list)){
       try{const {data,error}=await fiscalRead(supabase!.functions.invoke('mercado-livre-invoices',{body:{org:organizationId,
         action:'status',orderIds:rows.map(row=>row.id)}}));
         if(error||!data?.results)throw error??Error('status_unavailable');
-        if(!current()||revision!==invoiceRevision.current)return;const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
+        if(!current()||revision!==invoiceRevision.current)return failures;const byExternal=new Map(rows.map(row=>[row.external_order_id,row.id]));
         const next:Record<string,InvoiceResult>={};
         for(const result of data.results as InvoiceResult[])for(const external of result.orders){
           const id=byExternal.get(external);if(id)next[id]=result;}
+        if(rows.some(row=>!next[row.id]||next[row.id].error))failures++;
         setInvoiceResults(current=>({...current,...next}));
-      }catch{if(current()&&revision===invoiceRevision.current)setInvoiceResults(current=>({...current,...Object.fromEntries(rows.map(row=>[row.id,
+      }catch{failures++;if(current()&&revision===invoiceRevision.current)setInvoiceResults(current=>({...current,...Object.fromEntries(rows.map(row=>[row.id,
         {orders:[row.external_order_id],error:'Consulta indisponível'}]))}));}
     }
-  });
+    return failures;
+  }
   if(!active)return null;
   async function exportRows(format:'csv'|'xlsx'){await downloadSpreadsheet(format,
     ['pedido','canal','situacao','cliente','moeda','total_minor','criado_em'],orderExportRows(dayOrders),'fila-fiscal');}
   function toggle(id:string){setSelected(current=>{
-    const candidate=visible.find(row=>row.id===id);if(!candidate)return current;
-    const pack=visible.filter(row=>candidate.pack_id&&row.pack_id===candidate.pack_id||row.id===id);
+    const candidate=eligible.find(row=>row.id===id);if(!candidate)return current;
+    const pack=eligible.filter(row=>candidate.pack_id&&row.pack_id===candidate.pack_id||row.id===id);
     if(current.includes(id))return current.filter(value=>!pack.some(row=>row.id===value));
     return current.length+pack.length<=50?[...current,...pack.map(row=>row.id)]:current;
   })}
@@ -248,34 +284,39 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
       setInvoiceMessage('Arquivo baixado.');
     }catch{setInvoiceMessage('Arquivo indisponível. Confira o status da nota ou do envio.')}finally{setInvoiceBusy(false)}
   }
-  const tabLabel=(value:string)=>value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='later'?'Após 7 dias':
+  const tabLabel=(value:string)=>value==='cancelled'?'Canceladas':value==='overdue'?'Atrasados':value==='unknown'?'Sem prazo':value==='later'?'Após 7 dias':
     value==='completed'?'Enviados':value===today?'Hoje':value===addDay(today,1)?'Amanhã':
     new Date(`${value}T12:00:00Z`).toLocaleDateString('pt-BR',{day:'2-digit',month:'2-digit',timeZone:'UTC'});
   return <div className="operational-page"><PageHeader eyebrow="Operação fiscal" title="Emissão de NF-e"
     description="Organize a emissão e as etiquetas pelo prazo de envio do Mercado Livre."/>
-  <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Envios conferidos a cada cinco minutos enquanto esta página estiver aberta; NF-e atualizada a cada minuto. Os totais representam pedidos, não pacotes.">
+  <Surface title="Fila de emissão e envio" description="Prazo de despacho do Mercado Livre, no horário de Brasília. Envios conferidos a cada cinco minutos enquanto esta página estiver aberta; NF-e atualizada a cada minuto. Cada envio conta uma vez. Hoje inclui atrasos a despachar e cancelamentos com prazo para hoje."
+    actions={<button onClick={refreshAll} disabled={refreshing||invoiceBusy} aria-busy={refreshing}>{refreshing?'Atualizando…':'Atualizar'}</button>}>
+    {refreshText&&<p role="status">{refreshText}</p>}
+    {refreshResult&&<p role={refreshResult.includes('parcial')?'alert':'status'}>{refreshResult}</p>}
     <div className="fiscal-days" role="tablist" aria-label="Prazo de envio">
       {buckets.map(value=><button key={value} role="tab" aria-selected={chosenDay===value} className={chosenDay===value?'active':''}
-        onClick={()=>setDay(value)}>{tabLabel(value)} <span>{byDay.get(value)?.length??0}</span></button>)}
+        onClick={()=>setDay(value)}>{tabLabel(value)} <span>{totals.get(value)?.size??0}</span></button>)}
     </div>
-    <div className="toolbar fiscal-toolbar"><label>Buscar pedido ou cliente<input value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/></label>
+    {!globalSearch&&summary&&<p className="fiscal-breakdown">{summary}</p>}
+    <div className="toolbar fiscal-toolbar"><label>Buscar pedido ou cliente<input placeholder="Pedido, carrinho, envio ou cliente" value={query} maxLength={120} onChange={e=>setQuery(e.target.value)}/></label>
       <label>Situação da etiqueta<select value={labelFilter} onChange={e=>setLabelFilter(e.target.value as LabelState|'')}>
         <option value="">Todas</option>{Object.entries(labelStateNames).map(([value,name])=><option key={value} value={value}>{name}</option>)}
       </select></label>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('csv')}>Exportar CSV</button>
       <button disabled={!dayOrders.length} onClick={()=>void exportRows('xlsx')}>Exportar XLSX</button></div>
+    {(query||labelFilter)&&<p role="status">{globalSearch?'Busca em todas as datas · ':''}{new Set(dayOrders.map(row=>saleKey(row,agenda[row.id]))).size} envio(s) · {dayOrders.length} pedido(s)</p>}
     {agendaProgress<agendaTotal&&<p role="status">Atualizando prazos em segundo plano: {agendaProgress} de {agendaTotal} vendas. Os dados já salvos permanecem disponíveis.</p>}
-    {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Elas aparecem em “Sem prazo” e serão consultadas novamente automaticamente.</p>}
+    {failedDeadlines>0&&<p role="alert">Não foi possível consultar o prazo de {failedDeadlines} venda(s). Os últimos dados disponíveis foram mantidos. Envios sem data ficam em “Sem prazo”.</p>}
     {coverage&&coverage.missing_paid>0&&<p role="status">{coverage.missing_paid} venda(s) paga(s) sem pedido integrado no ERP, excluindo envios Full:
       {' '}{coverage.insufficient_stock} por estoque insuficiente, {coverage.unmapped_line} por produto sem vínculo
       {coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line>0&&
         ` e ${coverage.missing_paid-coverage.insufficient_stock-coverage.unmapped_line} aguardando diagnóstico`}.
       Esta é uma pendência de integração no ERP, separada da quantidade ainda a despachar em cada dia.</p>}
-    <div className="toolbar fiscal-actions"><button disabled={!visible.length||invoiceBusy} onClick={()=>setSelected(visible.map(row=>row.id))}>
+    <div className="toolbar fiscal-actions"><button disabled={!eligible.length||invoiceBusy||refreshing} onClick={()=>setSelected(eligible.slice(0,50).map(row=>row.id))}>
       Selecionar pedidos desta página</button><button disabled={!selected.length||invoiceBusy} onClick={()=>setSelected([])}>Limpar seleção</button>
       <span>{selectedRows.length} de {visible.length} selecionados</span>
-      <button disabled={!selectedRows.length||invoiceBusy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
-      <button disabled={!selectedRows.length||invoiceBusy||selectedRows.some(row=>!['ready_to_print','printed'].includes(agenda[row.id]?.shipmentSubstatus??''))}
+      <button disabled={!selectedRows.length||refreshing||invoiceBusy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
+      <button disabled={!selectedRows.length||refreshing||invoiceBusy||selectedRows.some(row=>!['ready_to_print','printed'].includes(agenda[row.id]?.shipmentSubstatus??''))}
         onClick={()=>void downloadInvoiceFile('label',selectedRows)}>Baixar etiquetas</button></div>
     {invoiceMessage&&<p role="status">{invoiceMessage}</p>}
     {queueError&&<p role="alert">{orders.length?'Falha ao atualizar a fila fiscal. Exibindo os últimos pedidos carregados.':'Não foi possível carregar a fila fiscal.'}</p>}
@@ -284,17 +325,18 @@ function OrderList({organizationId,active}:{organizationId:string;active:boolean
         labelFilter?'Nenhum pedido com essa situação de etiqueta neste dia.':'Nenhuma venda nesta página.'}</p>:
       <div className="table-scroll"><table><thead><tr><th>Selecionar</th><th>Pedido</th><th>Cliente</th><th>Enviar até (Brasília)</th><th>Etiqueta</th><th>Total</th><th>NF-e</th><th>Detalhes</th></tr></thead>
       <tbody>{visible.map(row=><tr key={row.id}><td><input type="checkbox" aria-label={`Selecionar pedido ${row.external_order_id}`}
-        checked={selected.includes(row.id)} disabled={row.channel!=='ML'||row.status!=='paid'||invoiceBusy}
-        onChange={()=>toggle(row.id)}/></td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}</td><td>{row.customer_name??'—'}</td>
+        checked={selected.includes(row.id)} disabled={!eligible.includes(row)||refreshing||invoiceBusy}
+        onChange={()=>toggle(row.id)}/></td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}
+        {(agenda[row.id]?.shipmentId||row.shipment_id)&&<div>Envio {agenda[row.id]?.shipmentId??row.shipment_id}</div>}</td><td>{row.customer_name??'—'}</td>
       <td>{agenda[row.id]?.dispatchAt?new Date(agenda[row.id].dispatchAt!).toLocaleString('pt-BR',{timeZone:zone}):
         agenda[row.id]?.error?'Prazo indisponível':'A confirmar'}</td>
       <td>{labelStateNames[labelState(agenda[row.id])]}</td>
       <td>{row.currency&&row.total_minor!=null?`${row.currency} ${(row.total_minor/100).toFixed(2)}`:'—'}</td>
-      <td>{invoiceSummary(invoiceResults[row.id])}
-        {invoiceResults[row.id]?.invoice?.status==='authorized'&&<span> <button disabled={invoiceBusy}
+      <td>{row.status==='cancelled'||isCancelled(agenda[row.id])?'Venda cancelada':invoiceSummary(invoiceResults[row.id])}
+        {!isCancelled(agenda[row.id])&&invoiceResults[row.id]?.invoice?.status==='authorized'&&<span> <button disabled={invoiceBusy}
           onClick={()=>void downloadInvoiceFile('document',[row],'xml')}>XML</button> <button disabled={invoiceBusy}
           onClick={()=>void downloadInvoiceFile('document',[row],'danfe')}>DANFE</button></span>}</td>
-      <td>{row.source==='snapshot'?'Pendente de integração':<OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/>}</td></tr>)}</tbody></table></div>}
+      <td>{row.source==='snapshot'?(row.status==='cancelled'?'Mercado Livre':'Pendente de integração'):<OrderDetails orderId={row.id} externalId={row.external_order_id} organizationId={organizationId}/>}</td></tr>)}</tbody></table></div>}
     {pages.length>1&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
       <span>Página {currentPage+1} de {pages.length}</span><button disabled={currentPage+1>=pages.length}
         onClick={()=>{setPage(currentPage+1);setSelected([])}}>Próxima</button></div>}

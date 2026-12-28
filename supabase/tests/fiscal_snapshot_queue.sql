@@ -1,7 +1,7 @@
 begin;
 create extension if not exists pgtap with schema extensions;
 set local search_path=public,extensions;
-select plan(20);
+select plan(26);
 \ir fixtures/inventory.psql
 update organization_members set role='owner' where organization_id=md5('inv-org')::uuid;
 insert into marketplace_accounts(organization_id,channel,id,name)
@@ -79,5 +79,19 @@ select is((select count(*) from (
   select ml_private.fiscal_snapshot_id(s.org,s.account,s.id),s.payload->>'status'
   from ml_private.snapshots s where s.org=md5('inv-org')::uuid and s.id='1003'
 ) fiscal_orders),2::bigint,'invoice lookup combines canonical status enum and snapshot text');
+insert into ml_private.snapshots(org,account,kind,id,updated,payload) values
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'fiscal_order','1006',now(),'{"status":"paid","shipmentId":"2006","pack":"76"}'),
+ (md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'fiscal_order','1004',now()-interval '2 hours','{"status":"paid","shipmentId":"2004"}');
+insert into ml_private.fiscal_snapshot_agenda(org,account,kind,external_order_id,shipment_id)
+ values(md5('inv-org')::uuid,md5('ml-fiscal')::uuid,'fiscal_order','1006','2006');
+set local role authenticated;
+select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,'')),6::bigint,'includes cancellations, deduplicates operational and discovered sales');
+select is((select status from fiscal_queue(md5('inv-org')::uuid,0,500,'') where external_order_id='1002'),'cancelled','cancelled sale remains identifiable');
+select is((select shipment_id from fiscal_queue(md5('inv-org')::uuid,0,500,'') where external_order_id='1006'),'2006','discovered sale searchable by shipment');
+select is((select shipment_id from fiscal_queue(md5('inv-org')::uuid,0,500,'') where external_order_id='1001'),'2001','canonical order uses shipment from snapshot');
+select is((select count(*) from fiscal_queue(md5('inv-org')::uuid,0,500,
+ (select queue_cursor from fiscal_queue(md5('inv-org')::uuid,0,2,'') offset 1))),4::bigint,'cursor resumes after the previous page');
+select throws_ok($$select * from fiscal_queue(md5('other-org')::uuid,0,500,'')$$,
+ '42501','Sem permissão para consultar pedidos','cursor does not bypass organization checks');
 select * from finish();
 rollback;

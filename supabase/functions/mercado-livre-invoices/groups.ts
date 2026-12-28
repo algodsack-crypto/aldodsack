@@ -1,13 +1,11 @@
 export function invoiceGroups(orders:Array<{id:string;pack_id?:number|null}>,packs:Map<number,string[]>){
-  const selected=new Set(orders.map(order=>order.id));
   const groups=new Map<string,{ids:string[];complete:boolean}>();
   for(const order of orders){
     const key=order.pack_id?`pack:${order.pack_id}`:`order:${order.id}`;
     if(groups.has(key))continue;
+    const ids=order.pack_id?orders.filter(item=>item.pack_id===order.pack_id).map(item=>item.id):[order.id];
     const pack=order.pack_id?packs.get(order.pack_id):null;
-    const complete=!order.pack_id||!!pack?.length&&pack.every(id=>selected.has(id));
-    const ids=complete&&pack?pack:order.pack_id?
-      orders.filter(item=>item.pack_id===order.pack_id).map(item=>item.id):[order.id];
+    const complete=order.pack_id==null||pack?.length===ids.length&&ids.every(id=>pack.includes(id));
     groups.set(key,{ids,complete});
   }
   return [...groups].map(([key,group])=>({key,...group}));
