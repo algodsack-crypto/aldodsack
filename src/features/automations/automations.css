@@ -1,0 +1,64 @@
+.automation-center { container-type: inline-size; }
+.automation-center time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.auto-live, .auto-row small {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
+.auto-live::before {
+  content: "";
+  display: inline-block;
+  width: .5rem;
+  height: .5rem;
+  margin-right: .5rem;
+  border-radius: 50%;
+  background: var(--color-success);
+}
+.auto-live.stale::before { background: var(--danger); }
+.automation-center > p:is([role="alert"], [role="status"]) {
+  padding: .75rem 1rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-raised);
+  border-left: 3px solid var(--color-info);
+}
+.automation-center > p[role="alert"] { border-color: var(--danger); }
+.auto-routines .surface-body { padding-block: 0; }
+.auto-row {
+  display: grid;
+  grid-template-columns: minmax(15rem, 2fr) 1.1fr 1fr 1fr auto;
+  align-items: center;
+  gap: 1rem;
+  padding-block: 1.15rem;
+}
+.auto-row + .auto-row { border-top: 1px solid var(--border); }
+.auto-row small { display: block; margin-block: .15rem; }
+.auto-row h3 { font-size: var(--font-size-base); margin: 0; }
+.auto-name, .auto-buttons, .auto-filters { display: flex; align-items: center; gap: .6rem; }
+.auto-icon {
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
+  color: var(--focus);
+  background: var(--color-brand-100);
+  border-radius: var(--radius-md);
+}
+.auto-buttons, .auto-filters { flex-wrap: wrap; justify-content: flex-end; }
+.auto-filters select { width: auto; }
+.auto-filters button[aria-pressed="true"] { color: var(--danger); border-color: currentColor; background: var(--color-danger-soft); }
+.auto-more, .automation-center .dialog .auto-buttons { margin-top: 1rem; }
+.automation-center .surface-actions { max-width: 100%; }
+@container (max-width: 65rem) {
+  .auto-row { grid-template-columns: 1.5fr 1fr 1fr; gap: .75rem; }
+  .auto-name { grid-column: 1 / 3; }
+  .auto-buttons { justify-content: flex-start; }
+  .auto-row .auto-buttons { grid-column: 3; grid-row: 2; flex-direction: column; align-items: stretch; }
+  .auto-row > div:nth-child(4) { grid-column: 2; }
+  .auto-row > div:nth-child(2) { grid-column: 3; grid-row: 1; }
+}
+@container (max-width: 39rem) {
+  .auto-row { grid-template-columns: 1fr 1fr; }
+  .auto-row > div:nth-child(2), .auto-row .auto-buttons { grid-column: 1 / -1; grid-row: auto; }
+  .auto-row .auto-buttons { flex-direction: row; }
+  .auto-filters { justify-content: flex-start; }
+}

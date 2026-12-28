@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import App from './App';
+import OrganizationScope from './features/organizations/OrganizationScope';
 
 const { rpc, memberships, filter, abortSignal } = vi.hoisted(() => ({
   rpc: vi.fn(async (name: string) => ({
@@ -13,6 +14,9 @@ const { rpc, memberships, filter, abortSignal } = vi.hoisted(() => ({
   abortSignal: vi.fn(),
 }));
 vi.mock('./features/auth/useSession', () => ({ useSession: () => ({ userId: 'user' }) }));
+vi.mock('./features/automations/AutomationsPage', () => ({
+  default: () => <OrganizationScope>{id => <h1>Automações de {id}</h1>}</OrganizationScope>,
+}));
 vi.mock('./features/update/UpdateBanner', () => ({ default: () => null }));
 vi.mock('./lib/supabase', () => ({ supabase: {
   rpc,
@@ -34,6 +38,21 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.clearAllMocks();
+});
+
+it('abre a Central de automações em Operação e acompanha a organização selecionada', async () => {
+  memberships.mockResolvedValueOnce([
+    { organization_id: 'other', business_role: 'operator' },
+    { organization_id: 'mine', business_role: 'viewer' },
+  ]);
+  render(<App />);
+  const operation = within(screen.getByRole('region', { name: 'Operação' }));
+  const button = operation.getByRole('button', { name: 'Central de automações' });
+  fireEvent.click(button);
+  expect(await screen.findByRole('heading', { name: 'Automações de other' })).toBeTruthy();
+  expect(button.getAttribute('aria-current')).toBe('page');
+  fireEvent.change(screen.getByLabelText('Organização'), { target: { value: 'mine' } });
+  expect(screen.getByRole('heading', { name: 'Automações de mine' })).toBeTruthy();
 });
 
 it('mostra a espera e o erro na NF-e e abre a fila autorizada após nova tentativa na mesma tela', async () => {

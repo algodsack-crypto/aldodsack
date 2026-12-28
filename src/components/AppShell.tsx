@@ -3,7 +3,7 @@ import { canPerform, type BusinessRole } from '../lib/permissions';
 import BrandLogo from './BrandLogo';
 import Icon, { type IconName } from './Icon';
 
-export type AppRoute = 'home' | 'dashboard' | 'catalog' | 'inventory' | 'mappings' | 'orders' | 'pricing' | 'listings' | 'sync' | 'reports' | 'integrations' | 'setup' | 'settings' | 'ai';
+export type AppRoute = 'home' | 'dashboard' | 'catalog' | 'inventory' | 'mappings' | 'orders' | 'automations' | 'pricing' | 'listings' | 'sync' | 'reports' | 'integrations' | 'setup' | 'settings' | 'ai';
 
 type NavigationItem = {
   route: AppRoute;
@@ -23,6 +23,7 @@ const groups: Array<{ label: string; items: NavigationItem[] }> = [
     { route: 'catalog', label: 'Catálogo', icon: 'catalog', module: 'catalog' },
     { route: 'inventory', label: 'Estoque', icon: 'inventory', module: 'inventory' },
     { route: 'orders', label: 'Emissão de NF-e', icon: 'orders', module: 'orders' },
+    { route: 'automations', label: 'Central de automações', icon: 'automations', module: 'orders' },
   ] },
   { label: 'Canais', items: [
     { route: 'mappings', label: 'Vínculos', icon: 'mappings', module: 'mappings' },

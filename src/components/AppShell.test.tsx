@@ -15,6 +15,13 @@ beforeEach(() => {
 
 const route: AppRoute = 'dashboard';
 
+it.each(['administrator', 'manager', 'operator', 'viewer'] as const)(
+  'permite que %s acesse a Central de automações com leitura de pedidos',
+  role => {
+    expect(isRouteAllowed(role, 'automations')).toBe(true);
+  },
+);
+
 it('oferece navegação agrupada, preserva foco e informa permissões', async () => {
   const onNavigate = vi.fn();
   const { rerender } = render(

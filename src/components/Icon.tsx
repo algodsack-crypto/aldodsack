@@ -1,6 +1,6 @@
 import type { ReactNode, SVGProps } from 'react';
 
-export type IconName = 'home' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right' | 'edit' | 'archive' | 'trash' | 'send' | 'plus' | 'clip';
+export type IconName = 'home' | 'automations' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right' | 'edit' | 'archive' | 'trash' | 'send' | 'plus' | 'clip';
 
 const paths: Record<IconName, ReactNode> = {
   home: <><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5M9 21v-7h6v7"/></>,
@@ -12,6 +12,7 @@ const paths: Record<IconName, ReactNode> = {
   mappings: <><path d="M9 15 15 9"/><path d="M7.5 17.5 5 20a3.5 3.5 0 0 1-5-5l4-4a3.5 3.5 0 0 1 5 0"/><path d="m16.5 6.5 2.5-2.5a3.5 3.5 0 0 1 5 5l-4 4a3.5 3.5 0 0 1-5 0"/></>,
   pricing: <><path d="M20 13 11 22l-9-9V4h9l9 9Z"/><circle cx="7" cy="9" r="1.5"/></>,
   listings: <><path d="M4 4h16v16H4z"/><path d="M8 8h8M8 12h8M8 16h5"/></>,
+  automations: <><path d="M21 12a9 9 0 1 0-9 9M12 7v5l-3 2"/><path d="m16 15 6 3.5-6 3.5z"/></>,
   sync: <><path d="M20 7h-6V1"/><path d="M20 7a9 9 0 0 0-15.5-3M4 17h6v6"/><path d="M4 17a9 9 0 0 0 15.5 3"/></>,
   integrations: <><path d="M8 3v5H3M16 3v5h5M8 21v-5H3M16 21v-5h5"/><path d="M8 8h8v8H8z"/></>,
   setup: <><path d="M12 2v4M12 18v4M4.9 4.9l2.8 2.8M16.3 16.3l2.8 2.8M2 12h4M18 12h4M4.9 19.1l2.8-2.8M16.3 7.7l2.8-2.8"/><circle cx="12" cy="12" r="3"/></>,
