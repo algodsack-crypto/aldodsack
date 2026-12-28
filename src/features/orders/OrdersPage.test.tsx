@@ -1,3 +1,4 @@
+import {dispatchGroups,dispatchSummary,type AgendaResult} from './dispatchAgenda';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -39,9 +40,9 @@ it('separa prazos pelo dia de Brasília e mantém atrasados e sem prazo',()=>{
     expect(agendaBucket({orders:['1'],dispatchAt:`${date}T15:00:00-03:00`,labelAt:null,
       shipmentStatus:'ready_to_ship',shipmentSubstatus:substatus},today)).toBe('completed');
   expect(agendaBucket({orders:['1'],dispatchAt:`${today}T15:00:00-03:00`,labelAt:null,
-    shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed',orderStatus:'cancelled'},today)).toBe('excluded');
+    shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed',orderStatus:'cancelled'},today)).toBe(today);
   expect(agendaBucket({orders:['1'],dispatchAt:`${tomorrow}T15:00:00-03:00`,labelAt:null,
-    shipmentStatus:'cancelled',shipmentSubstatus:null},today)).toBe('excluded');
+    shipmentStatus:'cancelled',shipmentSubstatus:null},today)).toBe(tomorrow);
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'in_warehouse'},today)).toBe('excluded');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'ready_to_ship',shipmentSubstatus:'in_packing_list',logisticType:'fulfillment'},today)).toBe('excluded');
   expect(agendaBucket({orders:['1'],dispatchAt:null,labelAt:null,shipmentStatus:'delivered',shipmentSubstatus:null,logisticType:'fulfillment'},today)).toBe('excluded');
@@ -58,7 +59,7 @@ it('usa prazos salvos imediatamente e prioriza atualização de envios próximos
   const cached=row('cached',{dispatch_at:near,shipment_status:'ready_to_ship',logistic_type:'drop_off',agenda_checked_at:fresh});
   expect(agendaBucket(cachedAgenda(cached),today)).toBe(localDay(near));
   expect(agendaBucket(cachedAgenda(row('cancelled-cache',{dispatch_at:near,agenda_checked_at:fresh,
-    remote_order_status:'cancelled'})),today)).toBe('excluded');
+    remote_order_status:'cancelled'})),today)).toBe(localDay(near));
   const queue=agendaRefreshQueue([
     row('later',{dispatch_at:later,logistic_type:'drop_off',agenda_checked_at:stale}),
     row('new',{}),
@@ -138,5 +139,29 @@ it('avisa quando a consulta dos prazos falha em vez de mostrar dias vazios sem e
   invoke.mockResolvedValue({data:null,error:Error('agenda_unavailable')});
   render(<OrdersPage/>);
   expect(await screen.findByRole('alert')).toHaveProperty('textContent',expect.stringContaining('4 venda(s)'));
-  expect(screen.getByRole('tab',{name:/Sem prazo 4/})).toBeTruthy();
+  expect(screen.getByRole('tab',{name:/Sem prazo 3/})).toBeTruthy();
+});
+
+it('reconcilia 294 pedidos do dia com 295 envios, incluindo pacotes, atrasos e cancelamentos',()=>{
+  const rows:Order[]=[],agenda:Record<string,AgendaResult>={};
+  function add(shipmentId:string,shipmentSubstatus:string,options:Partial<AgendaResult>={}){
+    const id=String(rows.length);
+    rows.push({id,external_order_id:id,channel:'ML',status:'paid',marketplace_account_id:'loja'});
+    agenda[id]={orders:[id],shipmentId,dispatchAt:`${today}T15:00:00-03:00`,labelAt:null,
+      shipmentStatus:'ready_to_ship',shipmentSubstatus,...options};
+  }
+  for(let i=0;i<291;i++)add(String(i%279),'printed');
+  for(let i=0;i<3;i++)add('nf-'+i%2,'invoice_pending');
+  expect(rows.length).toBe(294);
+  for(let i=0;i<13;i++)add('c-'+i,'printed',{orderStatus:'cancelled'});
+  add('atrasado','ready_to_print',{dispatchAt:'2020-01-01T15:00:00-03:00'});
+  add('full','printed',{logisticType:'fulfillment'});
+  add('postado','dropped_off');
+  const {totals,byDay}=dispatchGroups(rows,agenda,today);
+  const summary=dispatchSummary(byDay.get(today)!,agenda,today);
+  expect(summary).toContain('NF-e para gerenciar (2)');
+  expect(summary).toContain('Prontas para enviar (279)');
+  expect(totals.get(today)?.size).toBe(295);
+  expect(totals.get('cancelled')?.size).toBe(13);
+  expect(totals.get('overdue')?.size).toBe(1);
 });

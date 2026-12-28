@@ -29,3 +29,12 @@ test('limita consultas simultâneas sem alterar a ordem dos pedidos',async()=>{
   deepStrictEqual(result,[2,4,6,8,10]);
   deepStrictEqual(max,2);
 });
+
+test('exige os mesmos pedidos do carrinho, sem omissões, duplicatas ou vendas de outro grupo',()=>{
+  const orders=[{id:'1',pack_id:42},{id:'2',pack_id:42},{id:'3',pack_id:43}];
+  for(const members of [['1'],['1','1'],['1','3'],['1','2','3']]){
+    deepStrictEqual(invoiceGroups(orders,new Map([[42,members],[43,['3']]])),[
+      {key:'pack:42',ids:['1','2'],complete:false},{key:'pack:43',ids:['3'],complete:true},
+    ]);
+  }
+});

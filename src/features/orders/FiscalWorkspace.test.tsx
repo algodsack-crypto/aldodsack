@@ -225,3 +225,53 @@ it('não troca uma autorização por uma resposta automática anterior à emiss�
     expect(screen.getByText(/Autorizada/)).toBeTruthy();
   }finally{confirm.mockRestore()}
 });
+
+it('encontra o pacote pelo envio, carrinho e pedido, mantendo todos os itens e bloqueando canceladas',async()=>{
+  const cached={dispatch_at:`${localDay(new Date())}T15:00:00-03:00`,shipment_status:'ready_to_ship',
+    shipment_substatus:'invoice_pending',logistic_type:'xd_drop_off',agenda_checked_at:new Date().toISOString()};
+  mockQueue([{...ana,...cached,shipment_id:'48800000001',pack_id:'2000000000000001'},
+    {...bia,...cached,shipment_id:'48800000001',pack_id:'2000000000000001'},
+    {...cached,id:'c',channel:'ML',status:'cancelled',remote_order_status:'cancelled',external_order_id:'103',
+      shipment_id:'48800000002',sla_checked_at:new Date().toISOString()}]);
+  render(<FiscalWorkspace {...scope} active/>);
+  expect(await screen.findByRole('tab',{name:'Hoje 2'})).toBeTruthy();
+  expect(screen.getByRole('tab',{name:'Canceladas 1'})).toBeTruthy();
+  expect(screen.getByText(/Não enviar/,{selector:'td'})).toBeTruthy();
+  expect(screen.getByLabelText('Selecionar pedido 103')).toHaveProperty('disabled',true);
+  await userEvent.click(screen.getByRole('button',{name:'Selecionar pedidos desta página'}));
+  expect(screen.getByLabelText('Selecionar pedido 103')).toHaveProperty('checked',false);
+  const search=screen.getByLabelText('Buscar pedido ou cliente');
+  for(const number of ['#48800000001','2000000000000001','101']){
+    await userEvent.clear(search);
+    await userEvent.type(search,number);
+    expect(screen.getByText('Ana')).toBeTruthy();
+    expect(screen.getByText('Bia')).toBeTruthy();
+    expect(screen.queryByText('Venda cancelada')).toBeNull();
+  }
+});
+
+it('Atualizar busca vendas do canal, lê a fila inteira com cursor e força prazos e notas fora da página',async()=>{
+  mockQueue([]);
+  render(<FiscalWorkspace {...scope} active/>);
+  await screen.findByText('Nenhuma venda do Mercado Livre.');
+  const rows=Array.from({length:501},(_,i)=>({...bia,id:String(i),external_order_id:String(i+100),
+    queue_cursor:'cursor-'+i,agenda_checked_at:new Date().toISOString(),logistic_type:'xd_drop_off',
+    shipment_status:'ready_to_ship',dispatch_at:`${localDay(new Date())}T15:00:00-03:00`}));
+  rpc.mockImplementation(async(name,{result_after})=>({data:name==='fiscal_queue'?
+    result_after==='cursor-499'?rows.slice(500):rows.slice(0,500):[]}));
+  invoke.mockImplementation(async(_name,{body})=>{
+    if(body.action==='accounts')return {data:{accountIds:['store'],through:Date.now()}};
+    if(body.action==='discover')return {data:{count:0}};
+    return {data:{results:body.orderIds.map((id:string)=>({orders:[String(Number(id)+100)],
+      dispatchAt:rows[0].dispatch_at,shipmentStatus:'ready_to_ship',shipmentSubstatus:'printed'}))}};
+  });
+  await userEvent.click(screen.getByRole('button',{name:'Atualizar'}));
+  await screen.findByText(/Fila completa atualizada/);
+  expect(screen.getByRole('tab',{name:'Hoje 501'})).toBeTruthy();
+  const requests=invoke.mock.calls.map(([,options])=>options.body);
+  expect(requests.filter(r=>r.action==='discover')).toHaveLength(30);
+  expect(requests.filter(r=>r.action==='agenda'&&r.force).flatMap(r=>r.orderIds)).toHaveLength(501);
+  expect(requests.some(r=>r.action==='status'&&r.orderIds.includes('500'))).toBe(true);
+  expect(requests.some(r=>r.action==='emit'||r.action==='label')).toBe(false);
+  expect(rpc).toHaveBeenCalledWith('fiscal_queue',expect.objectContaining({result_after:'cursor-499'}));
+});

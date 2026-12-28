@@ -3,11 +3,18 @@ import { loadProviderConfiguration } from '../_shared/integrations/provider-conf
 import { rotate } from '../mercado-livre-oauth/index.ts';
 import { rotationStore } from '../mercado-livre-oauth/store.ts';
 import { json, preflight, corsHeaders } from '../_shared/integrations/helpers.ts';
+import { discoverSales } from './discovery.ts';
 import { existingInvoiceState, invoiceGroups, mapInBatches } from './groups.ts';
 import { invoiceDocumentPath } from './documents.ts';
 import { shipmentSchedule, slaDeadline, shipmentDispatched } from './agenda.ts';
 
-type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string; source:'order'|'snapshot' };
+type AgendaCache = { shipment_id:string|null; dispatch_at:string|null; label_available_at:string|null;
+  shipment_status:string|null; shipment_substatus:string|null; logistic_type:string|null; remote_order_status:string|null;
+  checked_at:string; sla_checked_at:string|null };
+type Order = { id:string; external_order_id:string; marketplace_account_id:string; status:string; source:'order'|'snapshot';
+  snapshot_kind:string|null; snapshot_status:string|null; snapshot_shipment_id:string|null; snapshot_pack:string|null; agenda:AgendaCache|null };
+const locallyCancelled=(order:Order)=>order.status==='cancelled'||order.snapshot_status==='cancelled';
+const cachedCancellation=(row:AgendaCache|null)=>row?.remote_order_status==='cancelled'||row?.shipment_status==='cancelled';
 type RemoteOrder = { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
 type Invoice = { id?:number|string; site_id?:string; status?:string; invoice_number?:number; invoice_series?:string;
   attributes?:{invoice_key?:string;danfe_location?:string;xml_location?:string}; errors?:Array<{code?:string;description?:string}> };
@@ -16,7 +23,10 @@ const validId = (value:unknown):value is string => typeof value==='string'&&/^[1
 const safeInvoice = (value:Invoice)=>({status:value.status??'unknown',id:String(value.id??''),number:value.invoice_number??null,
   series:value.invoice_series??null,key:value.attributes?.invoice_key??null,
   error:value.errors?.map(item=>item.description??item.code??'Erro fiscal').join('; ')||null});
-class InvoiceLookupError extends Error { constructor(readonly status:number){super('invoice_lookup_failed')} }
+class InvoiceLookupError extends Error {
+  readonly status:number;
+  constructor(status:number){super('invoice_lookup_failed');this.status=status}
+}
 
 async function authenticate(request:Request,org:string){
   const bearer=request.headers.get('authorization');if(!bearer?.startsWith('Bearer '))return null;
@@ -34,26 +44,52 @@ Deno.serve(async request=>{
   const db=database();
   try{
     const body=await request.json() as Record<string,unknown>;
-    const org=body.org,action=body.action,ids=body.orderIds;
-    if(!validUuid(org)||!['agenda','status','emit','document','label'].includes(String(action))||!Array.isArray(ids)||
-      ids.length<1||ids.length>50||ids.some(id=>!validUuid(id))||new Set(ids).size!==ids.length)return json({error:'invalid_request'},400);
+    const org=body.org,action=body.action,ids=Array.isArray(body.orderIds)?body.orderIds:[];
+    const scan=action==='discover';
+    if(!validUuid(org)||typeof action!=='string'||!['accounts','discover','agenda','status','emit','document','label'].includes(action))
+      return json({error:'invalid_request'},400);
+    if(scan&&(!validUuid(body.account)||typeof body.part!=='number'||!Number.isInteger(body.part)||body.part<0||body.part>=30||
+      typeof body.through!=='number'||!Number.isSafeInteger(body.through)||body.through>Date.now()||Date.now()-body.through>3600000))
+      return json({error:'invalid_window'},400);
+    if(!scan&&action!=='accounts'&&(ids.length<1||ids.length>50||
+      ids.some(id=>!validUuid(id))||new Set(ids).size!==ids.length))return json({error:'invalid_request'},400);
     const actor=await authenticate(request,org);if(!actor)return json({error:'unauthorized'},401);
     const permission=action==='emit'?'write':'read';
     const [allowed]=await db`select 1 from organization_members m where m.organization_id=${org} and m.user_id=${actor}
       and exists(select 1 from role_permissions p where p.role=m.business_role and (p.module='orders' or p.module='*')
         and (p.action=${permission} or p.action='*'))`;
     if(!allowed)return json({error:'forbidden'},403);
-    const orders=await db`select id,external_order_id,marketplace_account_id,status::text,'order'::text source from public.orders
-      where organization_id=${org} and channel='ML' and id=any(${ids}::uuid[])
+    if(action==='accounts'){
+      const accounts=await db`select m.account from ml_private.accounts m join marketplace_accounts a
+        on(a.organization_id,a.channel,a.id)=(m.org,'ML',m.account)
+        where m.org=${org} and a.status='connected' and not m.recovery order by m.account`;
+      return json({accountIds:accounts.map(row=>row.account),through:Date.now()});
+    }
+    const orders=scan?[]:await db`select o.id,o.external_order_id,o.marketplace_account_id,o.status::text,'order'::text source,
+        s.kind snapshot_kind,s.payload->>'status' snapshot_status,s.payload->>'shipmentId' snapshot_shipment_id,s.payload->>'pack' snapshot_pack,
+        to_jsonb(a) agenda
+      from public.orders o
+      left join ml_private.fiscal_sales s on (s.org,s.account,s.id)=
+        (o.organization_id,o.marketplace_account_id,o.external_order_id)
+      left join ml_private.fiscal_agenda a on (a.org,a.order_id)=(o.organization_id,o.id)
+      where o.organization_id=${org} and o.channel='ML' and o.id=any(${ids}::uuid[])
       union all
-      select ml_private.fiscal_snapshot_id(s.org,s.account,s.id),s.id,s.account,s.payload->>'status','snapshot'::text
-      from ml_private.snapshots s where s.org=${org} and s.kind='order' and s.payload->>'status'='paid'
+      select ml_private.fiscal_snapshot_id(s.org,s.account,s.id),s.id,s.account,coalesce(o.status::text,s.payload->>'status'),
+        'snapshot'::text,s.kind,s.payload->>'status',s.payload->>'shipmentId',s.payload->>'pack',to_jsonb(a)
+      from ml_private.fiscal_sales s
+      left join public.orders o on o.organization_id=s.org and o.channel='ML' and o.external_order_id=s.id
+      left join ml_private.fiscal_snapshot_agenda a on (a.org,a.account,a.external_order_id)=(s.org,s.account,s.id)
+      where s.org=${org}
+        and (s.payload->>'status'='paid' or (${action==='agenda'} and s.payload->>'status'='cancelled'))
         and ml_private.fiscal_snapshot_id(s.org,s.account,s.id)=any(${ids}::uuid[])
-        and not exists(select 1 from public.orders o
-          where o.organization_id=s.org and o.channel='ML' and o.external_order_id=s.id)` as unknown as Order[];
-    if(orders.length!==ids.length||orders.some(o=>!o.marketplace_account_id||!validId(o.external_order_id)))return json({error:'orders_unavailable'},400);
-    const accountIds=[...new Set(orders.map(o=>o.marketplace_account_id))];
+        and (o.id is null or (${action==='agenda'} and o.marketplace_account_id=s.account
+          and o.status::text<>s.payload->>'status'))` as unknown as Order[];
+    if((!scan&&orders.length!==ids.length)||orders.some(o=>!o.marketplace_account_id||!validId(o.external_order_id)))return json({error:'orders_unavailable'},400);
+    const accountIds=scan?[body.account as string]:[...new Set(orders.map(o=>o.marketplace_account_id))];
     if(accountIds.length!==1)return json({error:'select_one_account'},400);
+    if(new Set(orders.map(o=>o.external_order_id)).size!==orders.length)return json({error:'invalid_request'},400);
+    if((action==='emit'||action==='label')&&orders.some(o=>locallyCancelled(o)||cachedCancellation(o.agenda)))
+      return json({error:'order_cancelled'},409);
     const account=accountIds[0],configuration=await loadProviderConfiguration(db,org,'ML');
     if(!configuration?.clientId||!configuration.clientSecret)return json({error:'integration_unavailable'},503);
     let [stored]=await db`select m.* from ml_private.accounts m join marketplace_accounts a
@@ -75,6 +111,17 @@ Deno.serve(async request=>{
         ...(payload===undefined?{}:{'Content-Type':'application/json'})},...(payload===undefined?{}:{body:JSON.stringify(payload)})});
       return response;
     }
+    if(scan){
+      const to=(body.through as number)-(body.part as number)*172800000;
+      const count=await discoverSales(api,seller,to-172800000,to,async rows=>{
+        await db`insert into ml_private.snapshots as stored(org,account,kind,id,updated,payload)
+          select ${org}::uuid,${account}::uuid,'fiscal_order',sale->>'id',(sale->>'updatedAt')::timestamptz,sale
+          from jsonb_array_elements(${db.json(rows)}::jsonb) as sale
+          on conflict(org,account,kind,id) do update set updated=excluded.updated,payload=excluded.payload
+          where excluded.updated>stored.updated`;
+      });
+      return json({count});
+    }
     async function invoiceFor(id:string){
       const response=await api(`/users/${seller}/invoices/orders/${id}`);
       if(response.status===404)return null;
@@ -82,105 +129,109 @@ Deno.serve(async request=>{
       const value=await response.json() as Invoice|Invoice[];
       return Array.isArray(value)?value[0]??null:value;
     }
+    async function orderFor(id:string){
+      const response=await api('/orders/'+id);
+      if(!response.ok)throw Error('order_lookup_failed');
+      const value=await response.json() as RemoteOrder;
+      if(String(value.id)!==id||String(value.seller?.id)!==seller)throw Error('order_ownership');
+      return value;
+    }
+    async function shipmentFor(id:string,allowMissing=false){
+      const response=await api('/shipments/'+id);
+      if(allowMissing&&response.status===404)return null;
+      if(!response.ok)throw Error('shipment_unavailable');
+      const payload=await response.json();
+      const schedule=shipmentSchedule(payload,id,seller);
+      const limit=payload.lead_time?.estimated_handling_limit?.date;
+      return {...schedule,handlingLimit:typeof limit==='string'&&Number.isFinite(Date.parse(limit))?new Date(limit).toISOString():null};
+    }
     if(action==='agenda'){
-      const snapshotIds=orders.filter(order=>order.source==='snapshot').map(order=>order.external_order_id);
-      const [canonicalCache,snapshotCache]=await Promise.all([
-        db`select * from ml_private.fiscal_agenda where org=${org} and order_id=any(${ids}::uuid[])`,
-        snapshotIds.length?db`select ml_private.fiscal_snapshot_id(org,account,external_order_id) order_id,
-          shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,
-          remote_order_status
-          from ml_private.fiscal_snapshot_agenda where org=${org} and external_order_id=any(${snapshotIds}::text[])`:[],
-      ]);
-      const cached=[...canonicalCache,...snapshotCache];
-      const byId=new Map(cached.map(row=>[String(row.order_id),row]));
+      const force=body.force===true;
       const results=await mapInBatches(orders,5,async order=>{
-        const row=byId.get(order.id);
-        const completed=shipmentDispatched(row?.shipment_status??null,row?.shipment_substatus??null)||
-          row?.shipment_status==='cancelled'||row?.remote_order_status==='cancelled';
+        const row=order.agenda,localCancelled=locallyCancelled(order);
+        const completed=shipmentDispatched(row?.shipment_status??null,row?.shipment_substatus??null)||cachedCancellation(row);
         const maxAge=completed?24*60*60_000:5*60_000;
-        const fresh=row&&(!!row.logistic_type||row.remote_order_status==='cancelled')&&
-          (completed||row.sla_checked_at)&&Date.now()-new Date(row.checked_at).getTime()<maxAge;
-        if(fresh)return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
-          shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus,logisticType:row.logistic_type,
-          orderStatus:row.remote_order_status};
+        const fresh=row&&(!localCancelled||row.remote_order_status==='cancelled')&&
+          (cachedCancellation(row)?row.shipment_id&&row.sla_checked_at:row.logistic_type&&(completed||row.sla_checked_at))&&
+          Date.now()-Date.parse(row.checked_at)<maxAge;
+        const cached={orders:[order.external_order_id],shipmentId:row?.shipment_id??null,
+          dispatchAt:row?.dispatch_at??null,labelAt:row?.label_available_at??null,
+          shipmentStatus:row?.shipment_status??null,shipmentSubstatus:row?.shipment_substatus??null,
+          logisticType:row?.logistic_type??null,orderStatus:localCancelled?'cancelled':row?.remote_order_status??null};
+        if(!force&&fresh)return cached;
+        let orderStatus=cached.orderStatus;
         try{
-          const remote=await api('/orders/'+order.external_order_id);
-          if(!remote.ok)throw Error('order_unavailable');
-          const value=await remote.json() as RemoteOrder;
-          if(String(value.id)!==order.external_order_id||String(value.seller?.id)!==seller)throw Error('order_ownership');
-          const orderStatus=typeof value.status==='string'?value.status:null;
-          let shipmentId:string|null=null,dispatchAt:string|null=null,labelAt:string|null=null,slaCheckedAt:string|null=null;
-          let shipmentStatus:string|null=null,shipmentSubstatus:string|null=null,logisticType='';
-          if(orderStatus!=='cancelled'&&value.shipping?.id){
-            shipmentId=String(value.shipping.id);
-            const response=await api('/shipments/'+shipmentId);
-            if(!response.ok)throw Error('shipment_unavailable');
-            const shipment=shipmentSchedule(await response.json(),shipmentId,seller);
-            labelAt=shipment.labelAt;
-            shipmentStatus=shipment.shipmentStatus;shipmentSubstatus=shipment.shipmentSubstatus;logisticType=shipment.logisticType;
-            if(logisticType==='fulfillment'||shipmentSubstatus==='in_warehouse'||
-              shipmentDispatched(shipmentStatus,shipmentSubstatus))slaCheckedAt=new Date().toISOString();
-            else if(shipmentStatus!=='cancelled'){
+          const value=await orderFor(order.external_order_id);
+          if(!localCancelled&&typeof value.status==='string'&&value.status)orderStatus=value.status;
+          const cancelled=orderStatus==='cancelled';
+          const shipmentId=value.shipping?.id!=null?String(value.shipping.id):
+            cancelled||cachedCancellation(row)?cached.shipmentId??order.snapshot_shipment_id:null;
+          if(shipmentId!=null&&!validId(shipmentId))throw Error('invalid_shipment');
+          const shipment=shipmentId?await shipmentFor(shipmentId,cancelled):null;
+          const preserve=cancelled||shipment?.shipmentStatus==='cancelled'||
+            (!shipment?.shipmentStatus&&cached.shipmentStatus==='cancelled');
+          const changed=row?.shipment_id&&row.shipment_id!==shipmentId;
+          const previous=preserve&&!changed?row:null;
+          const labelAt=shipment?.labelAt??previous?.label_available_at??null;
+          const shipmentStatus=shipment?.shipmentStatus||previous?.shipment_status||null;
+          const shipmentSubstatus=shipment?.shipmentSubstatus||previous?.shipment_substatus||null;
+          const logisticType=shipment?.logisticType||previous?.logistic_type||'';
+          const closed=logisticType==='fulfillment'||shipmentSubstatus==='in_warehouse'||
+            shipmentDispatched(shipmentStatus,shipmentSubstatus);
+          let dispatchAt=(preserve||closed)&&!changed?cached.dispatchAt:null;
+          let slaCheckedAt=previous?.sla_checked_at??null;
+          if(shipmentId){
+            if(preserve||!closed){
               const slaResponse=await api('/shipments/'+shipmentId+'/sla');
-              if(!slaResponse.ok&&slaResponse.status!==404)throw Error('sla_unavailable');
-              if(slaResponse.ok)dispatchAt=slaDeadline(await slaResponse.json());
-              slaCheckedAt=new Date().toISOString();
+              if(!slaResponse.ok&&slaResponse.status!==404&&!(preserve&&slaResponse.status===400))throw Error('sla_unavailable');
+              if(slaResponse.ok)dispatchAt=slaDeadline(await slaResponse.json())??dispatchAt;
+              if(preserve&&!dispatchAt)dispatchAt=shipment?.handlingLimit??null;
             }
+            slaCheckedAt=new Date().toISOString();
           }
+          // A different shipment cannot inherit fields from the original one.
+          if(preserve&&changed&&((row.dispatch_at&&!dispatchAt)||(row.label_available_at&&!labelAt)||
+            (row.shipment_status&&!shipmentStatus)||(row.shipment_substatus&&!shipmentSubstatus)||
+            (row.logistic_type&&!logisticType)))throw Error('incomplete_replacement_shipment');
+          // Do not overwrite a newer refresh with fields from an older cache read.
           if(order.source==='snapshot'){
-            await db`insert into ml_private.fiscal_snapshot_agenda(org,account,external_order_id,shipment_id,dispatch_at,label_available_at,
+            await db`insert into ml_private.fiscal_snapshot_agenda as current_agenda(org,account,kind,external_order_id,shipment_id,dispatch_at,label_available_at,
               shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,remote_order_status)
-              values(${org},${account},${order.external_order_id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt},${orderStatus})
-              on conflict(org,account,external_order_id) do update set shipment_id=excluded.shipment_id,
+              values(${org},${account},${order.snapshot_kind},${order.external_order_id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt},${orderStatus})
+              on conflict(org,account,external_order_id) do update set kind=excluded.kind,shipment_id=excluded.shipment_id,
                 dispatch_at=excluded.dispatch_at,label_available_at=excluded.label_available_at,
                 shipment_status=excluded.shipment_status,shipment_substatus=excluded.shipment_substatus,
                 logistic_type=excluded.logistic_type,checked_at=now(),sla_checked_at=excluded.sla_checked_at,
-                remote_order_status=excluded.remote_order_status`;
+                remote_order_status=excluded.remote_order_status
+                where current_agenda.checked_at=${row?.checked_at??null}::timestamptz`;
           }else{
-            await db`insert into ml_private.fiscal_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,remote_order_status)
+            await db`insert into ml_private.fiscal_agenda as current_agenda(org,order_id,shipment_id,dispatch_at,label_available_at,shipment_status,shipment_substatus,logistic_type,checked_at,sla_checked_at,remote_order_status)
               values(${org},${order.id},${shipmentId},${dispatchAt},${labelAt},${shipmentStatus},${shipmentSubstatus},${logisticType},now(),${slaCheckedAt},${orderStatus})
               on conflict(org,order_id) do update set shipment_id=excluded.shipment_id,dispatch_at=excluded.dispatch_at,
                 label_available_at=excluded.label_available_at,shipment_status=excluded.shipment_status,
                 shipment_substatus=excluded.shipment_substatus,logistic_type=excluded.logistic_type,
-                checked_at=now(),sla_checked_at=excluded.sla_checked_at,remote_order_status=excluded.remote_order_status`;
+                checked_at=now(),sla_checked_at=excluded.sla_checked_at,remote_order_status=excluded.remote_order_status
+                where current_agenda.checked_at=${row?.checked_at??null}::timestamptz`;
           }
-          return {orders:[order.external_order_id],dispatchAt,labelAt,shipmentStatus,shipmentSubstatus,logisticType,orderStatus};
+          return {orders:[order.external_order_id],shipmentId,dispatchAt,labelAt,shipmentStatus,shipmentSubstatus,logisticType,orderStatus};
         }catch{
-          if(row?.logistic_type==='fulfillment'||row?.shipment_substatus==='in_warehouse')
-            return {orders:[order.external_order_id],dispatchAt:row.dispatch_at,labelAt:row.label_available_at,
-              shipmentStatus:row.shipment_status,shipmentSubstatus:row.shipment_substatus,logisticType:row.logistic_type,
-              orderStatus:row.remote_order_status};
-          return {orders:[order.external_order_id],error:'Prazo indisponível no Mercado Livre.'};
+          if(!force&&orderStatus!=='cancelled'&&(row?.logistic_type==='fulfillment'||row?.shipment_substatus==='in_warehouse'))return cached;
+          return {...cached,orderStatus,error:'Prazo indisponível no Mercado Livre.'};
         }
       });
       return json({results});
     }
-    if(action==='document'||action==='label'){
-      if(action==='label'){
-        const shipmentIds=[];
-        for(const order of orders){
-          const remote=await api('/orders/'+order.external_order_id);if(!remote.ok)return json({error:'order_unavailable'},502);
-          const data=await remote.json() as RemoteOrder;
-          if(String(data.seller?.id)!==seller||!data.shipping?.id)return json({error:'label_unavailable'},409);
-          shipmentIds.push(data.shipping.id);
-        }
-        const file=await api(`/shipment_labels?shipment_ids=${[...new Set(shipmentIds)].join(',')}&response_type=pdf`);
-        if(!file.ok)return json({error:'label_unavailable'},409);
-        return new Response(file.body,{headers:{...corsHeaders,'Content-Type':'application/pdf',
-          'Content-Disposition':'attachment; filename="Etiquetas-Mercado-Livre.pdf"'}});
-      }
+    if(action==='document'){
       if(orders.length!==1)return json({error:'select_one_order'},400);
       const order=orders[0],invoice=await invoiceFor(order.external_order_id);
-      if(action==='document'){
-        if(!invoice||invoice.status!=='authorized')return json({error:'invoice_not_authorized'},409);
-        const kind=body.kind==='xml'?'xml':body.kind==='danfe'?'danfe':null;
-        const path=kind?invoiceDocumentPath(invoice,seller,kind):null;
-        if(!path)return json({error:'document_unavailable'},404);
-        const file=await api(path);if(!file.ok)return json({error:'document_unavailable'},502);
-        return new Response(file.body,{headers:{...corsHeaders,'Content-Type':kind==='xml'?'application/xml':'application/pdf',
-          'Content-Disposition':`attachment; filename="NF-${order.external_order_id}.${kind==='xml'?'xml':'pdf'}"`,
-          'Cache-Control':'no-store'}});
-      }
+      if(!invoice||invoice.status!=='authorized')return json({error:'invoice_not_authorized'},409);
+      const kind=body.kind==='xml'?'xml':body.kind==='danfe'?'danfe':null;
+      const path=kind?invoiceDocumentPath(invoice,seller,kind):null;
+      if(!path)return json({error:'document_unavailable'},404);
+      const file=await api(path);if(!file.ok)return json({error:'document_unavailable'},502);
+      return new Response(file.body,{headers:{...corsHeaders,'Content-Type':kind==='xml'?'application/xml':'application/pdf',
+        'Content-Disposition':`attachment; filename="NF-${order.external_order_id}.${kind==='xml'?'xml':'pdf'}"`,
+        'Cache-Control':'no-store'}});
     }
     if(action==='status')return json({results:await mapInBatches(orders,5,async order=>{
       try{const invoice=await invoiceFor(order.external_order_id);
@@ -188,30 +239,44 @@ Deno.serve(async request=>{
       }catch(error){return {orders:[order.external_order_id],error:error instanceof InvoiceLookupError&&error.status===403
         ?'Acesso à NF-e negado pelo Mercado Livre (HTTP 403).':'Não foi possível consultar a NF-e.'}}
     })});
+    if(action!=='emit'&&action!=='label')return json({error:'invalid_request'},400);
     const remoteOrders=await mapInBatches(orders,5,async order=>{
-      const response=await api('/orders/'+order.external_order_id);if(!response.ok)throw Error('order_lookup_failed');
-      const value=await response.json() as RemoteOrder;
-      if(String(value.id)!==order.external_order_id||String(value.seller?.id)!==seller)throw Error('order_ownership');
-      return {id:order.external_order_id,pack_id:value.pack_id,status:value.status,localStatus:order.status};
+      const value=await orderFor(order.external_order_id);
+      const shipmentId=String(value.shipping?.id??'');
+      const shipment=value.status==='paid'&&validId(shipmentId)?await shipmentFor(shipmentId):null;
+      const hasShipment=value.shipping?.id!=null||!!order.snapshot_shipment_id||!!order.agenda?.shipment_id;
+      const blocked=value.status!=='paid'||order.status!=='paid'||
+        (hasShipment&&(!shipment?.shipmentStatus||shipment.shipmentStatus==='cancelled'));
+      return {id:order.external_order_id,pack_id:value.pack_id,expectedPack:order.snapshot_pack,shipmentId,blocked};
     });
+    if(action==='label'){
+      if(remoteOrders.some(order=>order.blocked||!order.shipmentId))return json({error:'label_unavailable'},409);
+      const shipmentIds=[...new Set(remoteOrders.map(order=>order.shipmentId))];
+      const file=await api(`/shipment_labels?shipment_ids=${shipmentIds.join(',')}&response_type=pdf`);
+      if(!file.ok)return json({error:'label_unavailable'},409);
+      return new Response(file.body,{headers:{...corsHeaders,'Content-Type':'application/pdf',
+        'Content-Disposition':'attachment; filename="Etiquetas-Mercado-Livre.pdf"'}});
+    }
+    if(remoteOrders.some(o=>o.pack_id!=null&&(!Number.isSafeInteger(o.pack_id)||o.pack_id<=0)||
+      o.expectedPack!=null&&String(o.pack_id)!==o.expectedPack))return json({error:'pack_mismatch'},409);
     const packIds=[...new Set(remoteOrders.map(o=>o.pack_id).filter((id):id is number=>Number.isSafeInteger(id)&&Number(id)>0))];
     const packs=new Map<number,string[]>();
     for(const pack of packIds){
       const response=await api('/packs/'+pack);if(!response.ok)throw Error('pack_lookup_failed');
-      const value=await response.json() as {orders?:Array<{id:number}>};
+      const value=await response.json() as {id?:number;orders?:Array<{id:number}>};
+      if(value.id!=null&&String(value.id)!==String(pack))return json({error:'pack_mismatch'},409);
       packs.set(pack,(value.orders??[]).map(o=>String(o.id)));
     }
     const groups=invoiceGroups(remoteOrders,packs);
     async function processGroup(group:typeof groups[number]){
+      if(group.ids.some(id=>remoteOrders.find(o=>o.id===id)?.blocked!==false))
+        return {orders:group.ids,error:'Pedido sem pagamento confirmado ou envio indisponível.'};
       const existing=await mapInBatches(group.ids,5,invoiceFor);
       const invoiceState=existingInvoiceState(existing);
       if(invoiceState==='partial')return {orders:group.ids,error:'NF-e encontrada apenas em parte do carrinho. Confira as notas no Mercado Livre.'};
       if(invoiceState==='divergent')return {orders:group.ids,error:'Notas divergentes no carrinho. Confira as notas no Mercado Livre.'};
       if(invoiceState==='complete')return {orders:group.ids,invoice:safeInvoice(existing[0]!),source:'existing'};
       if(!group.complete)return {orders:group.ids,error:'Selecione todos os pedidos do mesmo carrinho para emitir uma única NF-e.'};
-      if(group.ids.some(id=>{const value=remoteOrders.find(o=>o.id===id);return value?.status!=='paid'||value.localStatus!=='paid'})){
-        return {orders:group.ids,error:'Pedido ainda não está pago.'};
-      }
       const [reserved]=await db`insert into ml_private.invoice_attempts(org,account,group_key,order_ids,status)
         values(${org},${account},${group.key},${db.json(group.ids)},'started')
         on conflict(org,account,group_key) do update set status='started',updated_at=now(),error_code=null

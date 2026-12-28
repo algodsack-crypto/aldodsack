@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { agendaBucket, cachedAgenda, labelState, localDay, type Order } from '../orders/dispatchAgenda';
+import { agendaBucket, cachedAgenda, isCancelled, labelState, localDay, type Order } from '../orders/dispatchAgenda';
 import credentialPattern from './credential-pattern.txt?raw';
 import { MAX_TOOL_LIMIT, MAX_TOOL_OFFSET, MAX_TOOL_OUTPUT_BYTES, readToolCatalog, type ReadSource, type ReadTool } from './toolCatalog';
 
@@ -208,7 +208,7 @@ export async function createReadToolGateway(
             seen.add(row.id);
             const agenda = cachedAgenda(row);
             const bucket = agendaBucket(agenda, today);
-            if (bucket === 'excluded') continue;
+            if (bucket === 'excluded' || isCancelled(agenda)) continue;
             const state = labelState(agenda);
             const summary = counts.get(bucket) ?? { orders: 0 };
             summary.orders++;
