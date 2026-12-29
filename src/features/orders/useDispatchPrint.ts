@@ -4,8 +4,8 @@ import { supabase } from '../../lib/supabase';
 import { labelState, type Order, type AgendaResult, type LabelState } from './dispatchAgenda';
 import { groupPrintLot, rankDispatch, type Parcel, type DispatchItem, type PrintKind, type PrintLot } from './dispatchPlan';
 import type { DispatchPreviewData } from './DispatchPreview';
-import { batchSize, pdfPreview, position, prepareDispatch, printer, productList } from './dispatchPrint';
-import { zplBytes } from './zpl';
+import { printChunk, batchSize, pdfPreview, position, prepareDispatch, printer, productList } from './dispatchPrint';
+import { zplBytes,type ShippingDocument } from './zpl';
 import { fiscalRead } from './useFiscalPoll';
 
 type Lot=PrintLot & {
@@ -13,7 +13,7 @@ type Lot=PrintLot & {
   pending?:{kind:PrintKind;from:number;end:number;single?:number};
   jobs?:{kind:PrintKind;from:number;end:number;single?:number;at:string;manual?:boolean}[];
 };
-type Preview = DispatchPreviewData & {id:number;key:string;pages?:string[];plan:Lot};
+type Preview = DispatchPreviewData & {id:number;key:string;pages?:string[];documents?:(ShippingDocument|undefined)[];plan:Lot};
 function signature(parcel:Parcel){
   return JSON.stringify([parcel.shipment,parcel.mixed,parcel.rows.map(r=>[
     r.external_order_id,productList((parcel.lines??[]).filter(line=>line.order_id===r.id)),
@@ -180,12 +180,16 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       if(!current())return;
       plan=checkPagination(plan,pair.positions);
       const pages=kind==='label'?(single===undefined?pair.labels:[pair.labels[single]]):pair.sheets;
+      const documents=kind==='sheet'?[]:single===undefined?pair.documents:[pair.documents[single]];
       const total=pages.length;
       const from=number!==undefined||plan[kind]===total?0:plan[kind];
       if(!total||from>=total)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
       const image=kind==='sheet'?await pdfPreview(pages[from]):undefined;
       if(kind==='sheet'&&!image)throw Error('Não foi possível gerar a prévia.');
-      if(current())setPreview({...base,plan,from,total,image,pages,progress:'',verified:true});
+      const extras=documents.slice(from);
+      const declarations=extras.filter(d=>d?.kind==='declaration').length;
+      const danfes=extras.filter(d=>d?.kind==='danfe').length;
+      if(current())setPreview({...base,plan,from,total,image,pages,documents,declarations,danfes,progress:'',verified:true});
     }catch(error){
       if(current())setPreview({...base,progress:'',error:typeof error==='string'?error:
         error instanceof Error?error.message:'Não foi possível preparar a impressão.'});
@@ -206,11 +210,12 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       setMessage('Conferência registrada. Nenhuma impressão foi iniciada.');
     }catch(e){setMessage((e as Error).message)}
   }
-  async function confirmPrint(){
+  async function confirmPrint(includeDanfe=true){
     if(!active||running.current||!preview?.verified||(preview.kind==='sheet'&&!preview.image)||preview.id!==generation.current||
       !preview.pages||preview.from===undefined||!preview.total||preview.key!==key||changed>=0||!loaded||
       JSON.stringify(preview.plan)!==JSON.stringify(lot))return;
     const {kind,from,total,pages,individual:single}=preview;
+    const documents=(preview.documents??[]).map(doc=>doc?.kind==='danfe'&&!includeDanfe?undefined:doc);
     running.current=true;
     const token=++generation.current;
     setPreview(undefined);
@@ -222,15 +227,15 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       await printer(destination,[]);
       let next=preview.plan;
       const size=kind==='label'?zebraJobSize:batchSize(kind);
-      for(let i=from;i<total;i+=size){
+      for(let i=from;i<total;){
         if(!mounted.current||token!==generation.current)return;
-        const end=Math.min(i+size,total);
-        const chunk=pages.slice(i,end);
-        if(chunk.length!==end-i)throw Error('Lote incompleto. Confira os envios.');
+        if(pages.length!==total||kind==='label'&&documents.length!==total)throw Error('Lote incompleto. Confira os envios.');
+        const {end,chunk}=printChunk(pages,documents,i,size);
         next=save({...next,uncertain:kind,pending:{kind,from:i,end,single}});
         setMessage(printers[kind]+' · '+(single?'posição '+position(single):'enviando '+(i+1)+' a '+end+' de '+total));
         await printer(destination,chunk);
         next=settle(next);
+        i=end;
       }
       const unit=kind==='label'?(total-from===1?'envio em ZPL II':'envios em ZPL II'):(total-from===1?'página':'páginas');
       setMessage(printers[kind]+' · '+(single?'posição '+position(single):total-from+' '+unit)+' na fila de impressão.');
@@ -246,11 +251,14 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     setSending(true);
     try{
       const plan=freeze();
-      const {labels:pages,positions}=await prepareDispatch(org,'label',printable,current,setMessage);
+      const {labels:pages,documents,positions}=await prepareDispatch(org,'label',printable,current,setMessage);
       if(!current())return;
       assertCurrent();
       checkPagination(plan,positions);
-      const file=new Blob(pages.flatMap(page=>[zplBytes(page),'\r\n']),{type:'application/octet-stream'});
+      const file=new Blob(pages.flatMap((page,i)=>{
+        const extra=documents[i]?.page;
+        return extra?[zplBytes(page),'\r\n',zplBytes(extra),'\r\n']:[zplBytes(page),'\r\n'];
+      }),{type:'application/octet-stream'});
       const url=URL.createObjectURL(file);
       const link=document.createElement('a');
       link.href=url;

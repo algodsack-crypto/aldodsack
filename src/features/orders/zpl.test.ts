@@ -102,12 +102,27 @@ it('separa o DANFE simplificado anexo à etiqueta do Mercado Envios sem mexer no
     '^FS^FDDANFE SIMPLIFICADO^FS^FDDANFE SIMPLIFICADO^FS');
   const archive=zipSync({'Etiqueta de envio.txt':strToU8(shipping+danfe),'Controle.pdf':strToU8('%PDF-1.4')});
   for(const data of [archive,strToU8(shipping+danfe)]){
-    expect(atob(shippingZpl(base64(data),'123'))).toBe(shipping);
+    expect(shippingZpl(base64(data),'123')).toEqual({label:btoa(shipping),document:{kind:'danfe',page:btoa(danfe)}});
   }
-  expect(shippingZpl(btoa(shipping),'123')).toBe(btoa(shipping));
+  expect(shippingZpl(btoa(shipping),'123')).toEqual({label:btoa(shipping)});
   for(const extra of [danfe+danfe,shipping+danfe,shipping,danfe.replace(key,'2'.repeat(44)),
     danfe.replace('^XZ',qr+'^XZ'),danfe.replace('^XZ','^PQ2^XZ'),label('^FDDANFE SIMPLIFICADO^FS')])
     expect(()=>shippingZpl(btoa(shipping+extra),'123')).toThrow();
   expect(()=>shippingZpl(btoa(danfe),'123')).toThrow();
   expect(()=>shippingZpl(btoa(shipping+danfe),'456')).toThrow();
+});
+
+it('reconhece declaração de conteúdo em ZPL com acentos e preserva cada página oficial',()=>{
+  const shipment=strToU8(label(qr));
+  const doc=strToU8(label('^CI28^FDDECLARAÇÃO DE CONTEÚDO^FS^FDRemetente^FS^FDDestinatário^FS^FDQuantidade^FS^FDEnvio: 123^FS'));
+  for(const input of [Uint8Array.from([...shipment,...doc]),zipSync({'declaração.txt':doc,'envio.zpl':shipment})]){
+    expect(shippingZpl(base64(input),'123')).toEqual({label:base64(shipment),document:{kind:'declaration',page:base64(doc)}});
+  }
+  const hex=label('^CI28^FH^FDDeclara_C3_A7_C3_A3o de Conte_C3_BAdo^FS^FDRemetente^FS^FDDestinatario^FS^FDValor^FS');
+  expect(shippingZpl(btoa(label(qr)+hex),'123').document?.page).toBe(btoa(hex));
+  for(const unsafe of [qr,'^FDEnvio: 456^FS','^PQ2','^JUS','^FD! U1 getvar^FS','^BC^FD123^FS']){
+    const extra=hex.replace('^XZ',unsafe+'^XZ');
+    expect(()=>shippingZpl(btoa(label(qr)+extra),'123')).toThrow();
+  }
+  expect(()=>shippingZpl(btoa(label(qr)+hex+hex),'123')).toThrow();
 });

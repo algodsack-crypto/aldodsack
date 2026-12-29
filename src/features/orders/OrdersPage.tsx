@@ -443,7 +443,7 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
       <small>O Mercado Livre pode marcar as etiquetas do lote como impressas ao fornecer o ZPL II para impressão na Zebra ou download.</small>
     </div>}
     {active&&printing.preview&&<DispatchPreview preview={printing.preview}
-      onCancel={printing.cancelPreview} onConfirm={()=>void printing.confirmPrint()}/>}
+      onCancel={printing.cancelPreview} onConfirm={includeDanfe=>void printing.confirmPrint(includeDanfe)}/>}
     {printing.message&&<p role="status">{printing.message}</p>}
     {invoiceMessage&&<p role="status">{invoiceMessage}</p>}
     {queueError&&<p role="alert">{orders.length?'Falha ao atualizar a fila fiscal. Exibindo os últimos pedidos carregados.':'Não foi possível carregar a fila fiscal.'}</p>}
