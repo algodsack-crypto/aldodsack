@@ -6,16 +6,16 @@ import { pickingOutput,pickingSheets,type PickingBlock } from './pickingSheet';
 
 import { checkUniqueLabels,checkZplShipment,unpackZpl } from './zpl';
 
-type PrintResult={shipment:string;pdf?:string;zpl2?:string;orders:{
+type PrintResult={shipment:string;zpl2?:string;orders:{
   id:string;products?:DispatchItem[];buyer?:string;pack:string|null;items?:PickingBlock['items'];
 }[]};
 
-export async function labelPreview(page:string){
+export async function pdfPreview(page:string){
   if(!isTauri())throw Error('Abra o aplicativo no Windows para visualizar a etiqueta.');
-  return invoke<string>('dispatch_label_preview',{page});
+  return invoke<string>('dispatch_pdf_preview',{page});
 }
 
-export async function printer(kind:PrintKind,pages:string[]){
+export async function printer(kind:PrintKind|'sheet_pdf',pages:string[]){
   if(!isTauri())throw Error('Abra o aplicativo no Windows para imprimir.');
   await invoke('dispatch_print',{kind,pages});
 }
@@ -66,9 +66,9 @@ function verifyProducts(parcel:Parcel,result:PrintResult){
 }
 
 type Progress=(value:string)=>void;
-async function requestGroup(org:string,kind:PrintKind,group:Parcel[],current:()=>boolean,progress:Progress,preview:boolean,paired:boolean){
+async function requestGroup(org:string,kind:PrintKind,group:Parcel[],current:()=>boolean,progress:Progress,paired:boolean){
   const rows=group.flatMap(parcel=>parcel.rows);
-  const body={org,action:'dispatch',kind,...(kind==='label'?{format:'zpl2',preview}:{}),paired,
+  const body={org,action:'dispatch',kind,...(kind==='label'?{format:'zpl2'}:{}),paired,
     orderIds:rows.map(row=>row.id),shipments:group.flatMap(parcel=>parcel.rows.map(()=>parcel.shipment))};
   const range=position(group[0].number)+(group.length>1?' a '+position(group[group.length-1].number):'');
   let failed:Parcel|undefined;
@@ -95,23 +95,21 @@ async function requestGroup(org:string,kind:PrintKind,group:Parcel[],current:()=
 
 // Even if the provider returns rows out of order, append in frozen shipment order only.
 export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],current:()=>boolean,progress:Progress,
-  preview=false,pairedBlocks?:PickingBlock[]){
-  let previewPdf:string|undefined;
+  pairedBlocks?:PickingBlock[]){
   const labels:string[]=[],blocks:PickingBlock[]=pairedBlocks??[];
   let prepared=0;
   for(const group of dispatchBatches(parcels)){
     progress('Conferindo envios no Mercado Livre · '+prepared+' de '+parcels.length);
-    const results=await requestGroup(org,kind,group,current,progress,preview,!!pairedBlocks);
+    const results=await requestGroup(org,kind,group,current,progress,!!pairedBlocks);
     if(!current())throw Error('Lote interrompido.');
     for(const parcel of group){
       try{
         const checked=checkBlock(parcel,results,kind);
         if(typeof checked==='string')labels.push(checked);
-        else blocks.push(checked);
-        if(pairedBlocks){
-          const block=checkBlock(parcel,results,'sheet');
+        if(pairedBlocks||kind==='sheet'){
+          const block=typeof checked==='string'?checkBlock(parcel,results,'sheet'):checked;
           if(typeof block==='string')throw Error('Folha ausente.');
-          verifyProducts(parcel,results.find(r=>r.shipment===parcel.shipment)!);
+          if(pairedBlocks)verifyProducts(parcel,results.find(r=>r.shipment===parcel.shipment)!);
           blocks.push(block);
         }
       }catch(error){
@@ -119,13 +117,9 @@ export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],curr
       }
     }
     if(results.length!==group.length)throw Error(position(group[0].number)+' · resposta com envios adicionais.');
-    if(kind==='label'&&preview){
-      previewPdf=results[0]?.pdf;
-      if(parcels.length!==1||!previewPdf?.startsWith('JVBERi0'))throw Error(position(group[0].number)+' · Prévia oficial indisponível.');
-    }
     prepared+=group.length;
   }
-  return {pages:kind==='label'?labels:pickingSheets(blocks),previewPdf};
+  return {pages:kind==='label'||pairedBlocks?labels:pickingSheets(blocks)};
 }
 
 export function batchSize(kind:PrintKind){return kind==='label'?50:10}
@@ -135,7 +129,7 @@ async function validateFiles(kind:PrintKind,pages:string[]){
     const batch=pages.slice(i,i+batchSize(kind));
     try{
       if(!isTauri())throw Error('Abra o aplicativo no Windows para validar a impressão.');
-      await invoke('dispatch_validate',{kind,pages:batch});
+      await invoke('dispatch_validate',{kind:kind==='sheet'?'sheet_pdf':kind,pages:batch});
     }catch(e){
       const message=e instanceof Error?e.message:String(e);
       const file=Number(/Arquivo (\d+)/.exec(message)?.[1]??1);
@@ -144,11 +138,10 @@ async function validateFiles(kind:PrintKind,pages:string[]){
   }
 }
 
-export async function prepareDispatch(org:string,parcels:Parcel[],current:()=>boolean,progress:Progress,
-  previewIndex?:number,single?:number){
-  const blocks:PickingBlock[]=[],labels:string[]=[];
+export async function prepareDispatch(org:string,kind:PrintKind,parcels:Parcel[],current:()=>boolean,progress:Progress,
+  single?:number){
+  const blocks:PickingBlock[]=[];
   const ids=new Set<string>(),orders=new Set<string>();
-  let pdf:string|undefined;
   for(const [i,p] of parcels.entries()){
     if(p.number!==i+1||!p.shipment||ids.has(p.shipment))throw Error(position(i+1)+' · envio ausente ou repetido.');
     ids.add(p.shipment);
@@ -157,36 +150,27 @@ export async function prepareDispatch(org:string,parcels:Parcel[],current:()=>bo
       orders.add(r.external_order_id);
     }
   }
-  // The PDF is requested only for the first label actually going to the printer.
-  const chunks=previewIndex===undefined?[parcels]:
-    [parcels.slice(0,previewIndex),parcels.slice(previewIndex,previewIndex+1),parcels.slice(previewIndex+1)];
-  for(const [i,chunk] of chunks.entries()){
-    if(!chunk.length)continue;
-    const result=await printPages(org,'label',chunk,current,progress,previewIndex!==undefined&&i===1,blocks);
-    labels.push(...result.pages);
-    if(result.previewPdf)pdf=result.previewPdf;
-  }
-  progress('Comparando etiquetas e folhas A4…');
+  const {pages:labels}=await printPages(org,kind,parcels,current,progress,blocks);
+  progress(kind==='label'?'Comparando etiquetas e posições do lote…':'Gerando o PDF das folhas A4…');
   const seen=new Set<string>();
   for(const [i,label] of labels.entries()){
     try{await checkUniqueLabels([label],seen)}
     catch{throw Error(position(i+1)+' · Etiqueta repetida ou inválida.')}
   }
-  const output=pickingOutput(blocks);
+  const output=pickingOutput(blocks,kind==='sheet'&&single===undefined?'pdf':'layout');
   const sequence=output.positions.flat();
-  if(!parcels.length||sequence.length!==parcels.length||labels.length!==parcels.length||
-    output.pages.length!==output.positions.length)throw Error('Quantidade de etiquetas e posições A4 divergente.');
+  if(!parcels.length||sequence.length!==parcels.length||blocks.length!==parcels.length||
+    (kind==='label'&&labels.length!==parcels.length))throw Error('Quantidade de envios divergente do lote.');
   for(const [i,p] of parcels.entries()){
     if(sequence[i]!==p.number||blocks[i]?.shipment!==p.shipment||
       JSON.stringify(blocks[i]?.orders)!==JSON.stringify(p.rows.map(row=>row.external_order_id)))
       throw Error(position(i+1)+' · Sequência da Brother divergente.');
   }
-  await validateFiles('label',labels);
-  await validateFiles('sheet',output.pages);
   let sheets=output.pages;
-  if(single!==undefined){
-    sheets=pickingOutput([blocks[single]]).pages;
+  if(kind==='sheet'){
+    if(single!==undefined)sheets=pickingOutput([blocks[single]],'pdf').pages;
+    if(sheets.length!==(single===undefined?output.positions.length:1))throw Error('Quantidade de folhas A4 divergente.');
     await validateFiles('sheet',sheets);
-  }
-  return {labels,sheets,pdf,positions:output.positions};
+  }else await validateFiles('label',labels);
+  return {labels,sheets,positions:output.positions};
 }

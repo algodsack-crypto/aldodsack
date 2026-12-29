@@ -193,3 +193,22 @@ it('bloqueia posição duplicada antes de gerar imagens', () => {
   expect(() => pickingOutput([block, block])).toThrow(/posição 1.*duplicada/i);
   expect(pages).toHaveLength(0);
 });
+
+it('gera PDF A4 com o mesmo agrupamento da conferência e posições válidas no índice',()=>{
+  const {ctx}=recordCanvas();
+  const pixels=vi.fn(()=>({width:1240,height:1754,data:new Uint8ClampedArray(1240*1754*4).fill(255)}));
+  Object.assign(ctx,{getImageData:pixels});
+  const layout=pickingOutput([block],'layout');
+  expect(pixels).not.toHaveBeenCalled();
+  const output=pickingOutput([block],'pdf');
+  expect(output.positions).toEqual(layout.positions);
+  expect(output.pages).toHaveLength(1);
+  const pdf=atob(output.pages[0]);
+  expect(pdf).toMatch(/^%PDF-1.4/);
+  expect(pdf).toContain('/MediaBox [0 0 595.276 841.890]');
+  expect(pdf).toContain('/Width 1240 /Height 1754');
+  const xref=Number(/startxref\n(\d+)\n%%EOF/.exec(pdf)![1]);
+  const index=pdf.slice(xref).split('\n');
+  expect(index[0]).toBe('xref');
+  for(let i=1;i<=5;i++)expect(pdf.slice(Number(index[i+2].slice(0,10)),Number(index[i+2].slice(0,10))+7)).toBe(i+' 0 obj');
+});

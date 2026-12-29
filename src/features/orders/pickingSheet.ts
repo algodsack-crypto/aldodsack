@@ -1,3 +1,5 @@
+import { pickingPdf } from './pickingPdf';
+
 export type PickingBlock = {
   number: number;
   shipment: string;
@@ -137,16 +139,18 @@ export function pickingSheets(blocks: PickingBlock[]): string[] {
   return render(blocks, true).pages;
 }
 
-export function pickingOutput(blocks: PickingBlock[]): { pages: string[]; positions: number[][] } {
+type OutputFormat = 'png' | 'pdf' | 'layout';
+
+export function pickingOutput(blocks: PickingBlock[], format: OutputFormat = 'png'): { pages: string[]; positions: number[][] } {
   const seen = new Set<number>();
   for (const block of blocks) {
     if (seen.has(block.number)) throw new Error(`Posição ${block.number} duplicada no lote.`);
     seen.add(block.number);
   }
-  return render(blocks, false);
+  return render(blocks, false, format);
 }
 
-function render(blocks: PickingBlock[], allowContinuation: boolean) {
+function render(blocks: PickingBlock[], allowContinuation: boolean, format: OutputFormat = 'png') {
   if (!blocks.length) return { pages: [], positions: [] };
   const canvas = document.createElement('canvas');
   canvas.width = pixels.width;
@@ -169,6 +173,9 @@ function render(blocks: PickingBlock[], allowContinuation: boolean) {
     units === 1 ? '1 unidade de venda' : units + ' unidades de venda',
   ].join(' · ');
   const pages = paginate(ctx, blocks, allowContinuation);
+
+  const positions = pages.map(page => page.map(section => section.position));
+  if (format === 'layout') return { pages: [], positions };
 
   const print = (line: Line, x: number, y: number, align: CanvasTextAlign = 'left', limit = width) => {
     ctx.font = font(line);
@@ -214,9 +221,10 @@ function render(blocks: PickingBlock[], allowContinuation: boolean) {
     band(796, 0.6, rule);
     print({ text: 'Antes de embalar, confira todos os itens e quantidades.', size: 8.5, color: muted }, margin, 813);
     print({ text: `Página ${index + 1} de ${pages.length}`, size: 9, bold: true }, margin + width, 813, 'right');
+    if (format === 'pdf') return pickingPdf(ctx.getImageData(0, 0, canvas.width, canvas.height));
     const png = canvas.toDataURL('image/png');
     if (!png.startsWith('data:image/png;base64,')) throw new Error('Falha ao gerar PNG da lista de separação.');
     return png.slice(png.indexOf(',') + 1);
   });
-  return { pages: images, positions: pages.map(page => page.map(section => section.position)) };
+  return { pages: images, positions };
 }

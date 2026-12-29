@@ -381,3 +381,13 @@ test('falha na conferência pareada só expõe o identificador solicitado',async
   strictEqual(status,503);
   deepStrictEqual(body,{error:'dispatch_check',shipment:'55'});
 });
+
+test('Brother confere envio e SKU sem acessar etiquetas ou marcar impressão',async()=>{
+  const remote={order_items:[{item:{id:'MLB1',variation_id:123,title:'Manta',seller_sku:'ABC'},quantity:2}]};
+  const {result,paths,labels}=await invoke('dispatch',{remote,shipment:ready,extra:{kind:'sheet',shipments:['55'],paired:true}});
+  deepStrictEqual(paths,['/orders/11','/shipments/55']);
+  deepStrictEqual(labels,[]);
+  deepStrictEqual(result.orders[0].products,[{order_id:id,product_key:'sku:ABC:variant',quantity:2}]);
+  strictEqual(result.orders[0].items[0].quantity,2);
+  strictEqual(result.zpl2,undefined);
+});

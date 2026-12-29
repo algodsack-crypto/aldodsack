@@ -46,9 +46,14 @@ function positiveId(value:unknown){
     typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
 }
 
-// A number in an address, tracking barcode or order reference is not proof of shipment.
-function shipmentField(field:string,shipment:string){
+// Only match a whole barcode payload, never a substring of an address or order number.
+function shipmentField(field:string,shipment:string,barcode:string){
   const json=field.trim().replace(/^[LMQH]A,\s*/,'');
+  if(barcode==='BC'&&field.trim().replace(/^>(?:9|:|;)/,'')===shipment)return true;
+  if(barcode==='BQ'&&positiveId(json)){
+    if(json!==shipment)throw Error();
+    return true;
+  }
   if(!json.startsWith('{')){
     if(/"(shipment_id|sender_id|hash_code)"\s*:/.test(json))throw Error();
     return false;
@@ -58,7 +63,7 @@ function shipmentField(field:string,shipment:string){
   const qr=JSON.parse(json);
   // ML uses flat objects. JSON.parse alone silently discards duplicate keys.
   if(json.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.length!==Object.keys(qr).length)throw Error();
-  const marked=positiveId(qr.sender_id)||typeof qr.hash_code==='string'&&qr.hash_code.trim().length>0;
+  const marked=barcode==='BQ'||positiveId(qr.sender_id)||typeof qr.hash_code==='string'&&qr.hash_code.trim().length>0;
   if(!Object.hasOwn(qr,'shipment_id')&&(!marked||!Object.hasOwn(qr,'id')))throw Error();
   for(const key of ['shipment_id','id']){
     if(Object.hasOwn(qr,key)&&(!positiveId(qr[key])||String(qr[key])!==shipment))throw Error();
@@ -75,7 +80,7 @@ export function checkZplShipment(encoded:string,shipment:string){
     const commands=raw.split('^');
     if(commands[0].trim())throw Error();
     let inside=false,printable=false,quantity=false,confirmed=false;
-    let blocks=0,labels=0,hex='';
+    let blocks=0,labels=0,hex='',barcode='';
     for(let i=1;i<commands.length;i++){
       const code=commands[i].slice(0,2),arg=commands[i].slice(2).trim();
       if(code==='XA'&&!inside&&!arg){inside=true;continue}
@@ -84,7 +89,7 @@ export function checkZplShipment(encoded:string,shipment:string){
         if(printable)labels++;
         if(++blocks>100||labels>1)throw Error();
         inside=printable=false;
-        hex='';
+        hex=barcode='';
       }else if(code==='PQ'){
         if(quantity||!/^1(,0,1,[YN])?$/.test(arg))throw Error();
         quantity=true;
@@ -92,23 +97,28 @@ export function checkZplShipment(encoded:string,shipment:string){
         if(hex||!/^[!-~]?$/.test(arg))throw Error();
         hex=arg||'_';
       }else if(code==='FS'&&!arg){
-        hex='';
+        hex=barcode='';
+      }else if(/^B[0-9A-Z]$/.test(code)){
+        // ^BY sets dimensions. It does not select a barcode symbology.
+        if(code!=='BY')barcode=code;
       }else if(code==='FD'){
         if(commands[i+1]?.slice(0,2)!=='FS')throw Error();
         // Decode ^FH only for inspection. The original bytes go to WritePrinter.
         const field=hex?arg.replace(new RegExp('\\x'+hex.charCodeAt(0).toString(16)+'([\\da-fA-F]{2})','g'),
           (_,pair)=>String.fromCharCode(parseInt(pair,16))):arg;
-        if(shipmentField(field,shipment))confirmed=true;
+        if(shipmentField(field,shipment,barcode))confirmed=true;
         printable=true;
       }else if(/^(SN|G[BCDES])$/.test(code)||code==='GF'&&arg.startsWith('A,')){
         printable=true;
       }else if(!(code==='MC'&&arg==='Y')&&
-        !/^(CI|LH|LL|LS|LT|PW|PO|PM|FW|FO|FT|FP|FR|FB|FX|TB|CF|LR|[AB][0-9A-Z])$/.test(code))throw Error();
+        !/^(CI|LH|LL|LS|LT|PW|PO|PM|FW|FO|FT|FP|FR|FB|FX|TB|CF|LR|A[0-9A-Z])$/.test(code))throw Error();
     }
-    if(inside||labels!==1||!confirmed)throw Error();
+    if(inside||labels!==1)throw Error();
+    if(confirmed)return;
   }catch{
     throw Error('Etiqueta ZPL II inválida ou divergente. Confira o envio no Mercado Livre.');
   }
+  throw Error('Não foi possível identificar o envio no código da etiqueta ZPL II. Confira a etiqueta no Mercado Livre.');
 }
 
 // Keep only digests between Windows jobs, not the entire day's ZPL.

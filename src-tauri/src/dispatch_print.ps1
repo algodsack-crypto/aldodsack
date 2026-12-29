@@ -39,12 +39,22 @@ function Add-PrintPage([byte[]] $bytes, $location) {
     $printPages.Add($bytes)
 }
 
-function Convert-PdfPage($pdf, $index, $asAction, $location) {
+function Convert-PdfPage($pdf, $index, $asAction, $location, [switch] $sheet) {
     $page = $target = $null
     try {
         $script:failure = "Não foi possível ler as dimensões da $location."
         $page = $pdf.GetPage($index)
-        # WinRT measures the page in 96 dpi units. The ZD220 prints at 203 dpi.
+        # WinRT uses 96 dpi units. Allow 1 mm for rounding PDF page dimensions.
+        if ($sheet) {
+            $w = [double]$page.Size.Width * 25.4 / 96
+            $h = [double]$page.Size.Height * 25.4 / 96
+            if ([Math]::Abs([Math]::Min($w, $h) - 210) -gt 1 -or
+                [Math]::Abs([Math]::Max($w, $h) - 297) -gt 1) {
+                $script:failure = "A $location deve ter tamanho A4."
+                throw 'A4'
+            }
+        }
+        # Keep the 203 dpi preview resolution for printing too.
         $width = [Math]::Round([double]$page.Size.Width * 203 / 96)
         $height = [Math]::Round([double]$page.Size.Height * 203 / 96)
         if (!($width -ge 1 -and $height -ge 1) -or [double]::IsInfinity($width * $height)) { throw 'size' }
@@ -71,7 +81,7 @@ function Convert-PdfPage($pdf, $index, $asAction, $location) {
     }
 }
 
-function Convert-Pdf([byte[]] $bytes) {
+function Convert-Pdf([byte[]] $bytes, $number = 1, [switch] $sheet) {
     $script:failure = 'Não foi possível iniciar o renderizador de PDF do Windows.'
     Add-Type -AssemblyName System.Runtime.WindowsRuntime
     $pdfType = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType=WindowsRuntime]
@@ -84,27 +94,34 @@ function Convert-Pdf([byte[]] $bytes) {
         $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and
         $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction'
     }
-    $script:failure = "Não foi possível abrir o PDF 1. Use um PDF válido sem senha."
+    $script:failure = "Não foi possível abrir o PDF $number. Use um PDF válido sem senha."
     $source = $null
     try {
         $source = [IO.WindowsRuntimeStreamExtensions]::AsRandomAccessStream([IO.MemoryStream]::new($bytes, $false))
         $operation = $pdfType::LoadFromStreamAsync($source)
         $task = $asTask.MakeGenericMethod($pdfType).Invoke($null, @($operation))
         $pdf = $task.GetAwaiter().GetResult()
+        if ($sheet -and $pdf.PageCount -ne 1) {
+            $script:failure = "O PDF $number deve conter uma única página A4."
+            throw 'pages'
+        }
         if ($pdf.PageCount -lt 1) { throw 'empty' }
-        $png = Convert-PdfPage $pdf 0 $asAction 'página 1 do PDF 1'
+        $png = Convert-PdfPage $pdf 0 $asAction "página 1 do PDF $number" -sheet:$sheet
         return ,$png
     } finally {
         if ($source) { $source.Dispose() }
     }
 }
 
-function Add-PrintBatch($pages) {
+function Add-PrintBatch($pages, $kind = 'sheet') {
     $number = 0
     foreach ($encoded in $pages) {
         $number++
         $script:failure = "Não foi possível decodificar o arquivo $number."
         $bytes = [Convert]::FromBase64String($encoded)
+        if ($kind -eq 'sheet_pdf') {
+            $bytes = Convert-Pdf $bytes $number -sheet
+        }
         Add-PrintPage $bytes "página do arquivo $number"
     }
 }
@@ -141,7 +158,7 @@ try {
     $brother = '(?<![a-z0-9])DCP[ _-]*T530DW(?![a-z0-9])'
     switch ($request.kind) {
         'label' { $model = 'Zebra ZD220'; $pattern = $zebra; $other = $brother }
-        'sheet' { $model = 'Brother DCP-T530DW'; $pattern = $brother; $other = $zebra }
+        { $_ -in 'sheet', 'sheet_pdf' } { $model = 'Brother DCP-T530DW'; $pattern = $brother; $other = $zebra }
         default { throw 'kind' }
     }
 
@@ -194,7 +211,7 @@ try {
     if ($area.Width -le 0 -or $area.Height -le 0) { throw 'paper' }
 
     # Decode the entire batch before opening a job.
-    Add-PrintBatch $request.pages
+    Add-PrintBatch $request.pages $request.kind
     if ($printPages.Count) {
         $failure = "Falha no envio à $model. Confira a fila antes de repetir o lote."
         $document.add_PrintPage(${function:Write-Page})
