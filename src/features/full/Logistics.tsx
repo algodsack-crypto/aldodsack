@@ -7,7 +7,7 @@ import type { Item, Shipment } from './types';
 import {
   beforeDispatch, blocked, canScan, fiscal, itemName, newBox, pack, receipt, scanItem,
   statusNames, suggested, transitions, type Packing, type Schedule,
-} from './logistics';
+} from './shipmentPlan';
 import './logistics.css';
 
 type Section='new'|'shipments'|'check'|'print';

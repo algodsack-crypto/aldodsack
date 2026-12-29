@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import FullPrint from './FullPrint';
 import { printer } from '../orders/dispatchPrint';
-import { enqueue, printPlan, type Progress } from './fullPrint';
+import { enqueue, printPlan, type Progress } from './printManifest';
 import { sheetJob } from './fullPrintSheets';
 import { labelJob } from './fullPrintZpl';
 import { qr, code128 } from './fullPrintCodes';

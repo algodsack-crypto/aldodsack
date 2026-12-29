@@ -1,4 +1,4 @@
-import { requireBoxes, titles, type Job, type Plan, type SheetKind } from './fullPrint';
+import { requireBoxes, titles, type Job, type Plan, type SheetKind } from './printManifest';
 
 type Sheet = { heading:string; detail:string; rows:{lines:string[]; count:string; check:boolean}[] };
 type Row = Plan['products'][number];

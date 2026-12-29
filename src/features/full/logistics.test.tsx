@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import Logistics from './Logistics';
-import { newBox, pack, receipt, scanItem, suggested } from './logistics';
+import { newBox, pack, receipt, scanItem, suggested } from './shipmentPlan';
 import type { Item, Shipment } from './types';
 
 const rpc=vi.hoisted(()=>vi.fn());

@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Dialog from '../../components/Dialog';
 import { printer } from '../orders/dispatchPrint';
-import { enqueue, printPlan, titles, type Job, type Kind, type Plan, type Progress } from './fullPrint';
+import { enqueue, printPlan, titles, type Job, type Kind, type Plan, type Progress } from './printManifest';
 import { sheetJob } from './fullPrintSheets';
 import { labelJob } from './fullPrintZpl';
 import type { Item, Shipment } from './types';

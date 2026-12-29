@@ -1,5 +1,5 @@
 import { unpackZpl } from '../orders/zpl';
-import { requireBoxes, type Job, type LabelKind, type Plan } from './fullPrint';
+import { requireBoxes, type Job, type LabelKind, type Plan } from './printManifest';
 import { code128, qr } from './fullPrintCodes';
 
 type Draw = (c:CanvasRenderingContext2D) => void;
