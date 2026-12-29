@@ -1,8 +1,9 @@
 import type { ReactNode, SVGProps } from 'react';
 
-export type IconName = 'home' | 'automations' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right' | 'edit' | 'archive' | 'trash' | 'send' | 'plus' | 'clip';
+export type IconName = 'home' | 'full' | 'automations' | 'dashboard' | 'reports' | 'catalog' | 'inventory' | 'orders' | 'mappings' | 'pricing' | 'listings' | 'sync' | 'integrations' | 'setup' | 'settings' | 'ai' | 'search' | 'menu' | 'collapse' | 'logout' | 'alert' | 'check' | 'arrow-right' | 'edit' | 'archive' | 'trash' | 'send' | 'plus' | 'clip';
 
 const paths: Record<IconName, ReactNode> = {
+  full: <><path d="M3 7l9-5 9 5v10l-9 5-9-5zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5V13"/></>,
   home: <><path d="M3 10.5 12 3l9 7.5"/><path d="M5.5 9.5V21h13V9.5M9 21v-7h6v7"/></>,
   dashboard: <><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="4" rx="1"/><rect x="14" y="11" width="7" height="10" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></>,
   reports: <><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></>,

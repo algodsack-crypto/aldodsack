@@ -9,6 +9,7 @@ import OrganizationScope from '../organizations/OrganizationScope';
 import './automations.css';
 
 const definitions = {
+  full: { name: 'Mercado Livre FULL', icon: 'full', run: 'Consultar o próximo lote de saldos, vendas, recomendações e movimentações do FULL. Esta ação apenas consulta o Mercado Livre.' },
   invoices: { name: 'Emissão de NF-e', icon: 'orders', run: 'Solicitar a emissão de notas reais para pedidos aptos. O limite de 50 pedidos por ciclo inclui as emissões automáticas. Pedidos em processamento ficam de fora.' },
   orders: { name: 'Sincronização de pedidos', icon: 'sync', run: 'Adicionar à fila uma consulta das vendas criadas nos últimos 10 minutos.' },
   stock: { name: 'Atualização de estoque', icon: 'inventory', run: 'Enviar até 50 anúncios para conferência. O saldo do ERP poderá ser publicado no Mercado Livre.' },
@@ -50,10 +51,11 @@ function health(r: Routine, connected: boolean, now: string): [StatusTone, strin
 function canCommand(r: Routine, command: Command) {
   if (command === 'pause') return !r.paused;
   if (command === 'resume') return r.paused && r.configured;
-  return !r.paused && r.configured && !(r.kind === 'invoices' && (r.running || r.used >= 50));
+  return !r.paused && r.configured && !((r.kind === 'full' && r.running) || r.kind === 'invoices' && (r.running || r.used >= 50));
 }
 
 function volume(kind: Kind, n: number) {
+  if (kind === 'full') return n === 1 ? '1 saldo conferido' : n+' saldos conferidos';
   if (kind === 'invoices') return n === 1 ? '1 pedido enviado' : n+' pedidos enviados';
   if (kind === 'recovery') return n === 1 ? '1 pedido na fila' : n+' pedidos na fila';
   return n === 1 ? '1 tarefa' : n+' tarefas';
@@ -106,7 +108,7 @@ export function AutomationWorkspace({ org }: { org: string }) {
       const timeout=setTimeout(()=>controller?.abort(),12000);
       try {
         if(!supabase) throw Error();
-        const {data:result,error}=await supabase.rpc('automation_center',{org_id:org}).abortSignal(controller.signal);
+        const {data:result,error}=await supabase.rpc('automation_center_v2',{org_id:org}).abortSignal(controller.signal);
         if(error||!Array.isArray(result?.accounts))throw Error();
         if(alive){setData(result);setFailed(false)}
       } catch { if(alive)setFailed(true) }
@@ -131,8 +133,8 @@ export function AutomationWorkspace({ org }: { org: string }) {
     setBusy(true);
     setMessage('');
     try{
-      const {data:result,error}=await supabase.rpc('automation_action',{
-        org_id:org,account_id:account.id,routine:action.kind,command:action.command
+      const {data:result,error}=await supabase.rpc(action.kind==='full'?'full_action':'automation_action',{
+        org_id:org,account_id:account.id,...(action.kind==='full'?{}:{routine:action.kind}),command:action.command
       }).abortSignal(AbortSignal.timeout(20000));
       if(error) {
         setMessage(error.code==='22023'?error.message:'Não foi possível confirmar a ação. Confira o histórico antes de repetir.');

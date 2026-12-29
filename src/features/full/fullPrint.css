@@ -1,0 +1,8 @@
+.full-print, .full-print-preview { display: grid; gap: .75rem; margin-top: 1rem; overflow-wrap: anywhere; min-width: 0; }
+.full-print p, .full-print-preview p { margin: 0; }
+.full-print-actions { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center; }
+.full-print-actions label { display: grid; gap: .3rem; min-width: 0; }
+.full-print-actions input { max-width: 100%; min-width: 0; }
+.full-print-actions input[type=number] { width: 6rem; }
+.full-print-preview img { background: white; max-height: 46dvh; max-width: 100%; margin: auto; object-fit: contain; }
+.full-print-preview [role=alert], .full-print [role=alert] { padding: .7rem; border-left: 3px solid var(--color-warning); background: var(--color-warning-soft); }
