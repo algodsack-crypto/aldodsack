@@ -86,6 +86,26 @@ export function rankDispatch(rows:Order[],agenda:Record<string,AgendaResult>,ite
   return {parcels,index};
 }
 
+// Only simple shipments actually in this lot determine the picking order.
+// Day totals include mixed packages and unselected sales and are for reporting only.
+export function groupPrintLot(parcels:Parcel[]){
+  const groups=new Map<string,{units:number;shipments:number}>();
+  for(const parcel of parcels){
+    if(parcel.mixed)continue;
+    const group=groups.get(parcel.product)??{units:0,shipments:0};
+    group.units+=parcel.units;
+    group.shipments++;
+    groups.set(parcel.product,group);
+  }
+  const ordered=[...parcels].sort((a,b)=>{
+    if(a.mixed||b.mixed)return Number(a.mixed)-Number(b.mixed)||compare(a.key,b.key);
+    const left=groups.get(a.product)!,right=groups.get(b.product)!;
+    return Number(left.shipments===1)-Number(right.shipments===1)||
+      right.units-left.units||compare(a.product,b.product)||compare(a.key,b.key);
+  });
+  return {ordered,groups};
+}
+
 // Account and provider request limits never split a shipment or change the print order.
 export function dispatchBatches(parcels:Parcel[]){
   const batches:Parcel[][]=[];

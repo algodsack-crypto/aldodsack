@@ -288,9 +288,17 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
   const dayCount=dispatchedCount+pendingCount;
   const printing=useDispatchPrint(organizationId,chosenDay,byDay.get(chosenDay)??[],agenda,query,labelFilter,selected,orders,active&&!queueError);
   const dayOrders=searchSales(byDay.get(chosenDay)??[],agenda,query,labelFilter)
-    .sort((left,right)=>printing.loaded?
+    .sort((left,right)=>{
+      // Selecting a checkbox must not move rows to a different page mid-selection.
+      if(printing.loaded){
+        const a=printing.tablePositions.get(printing.index.get(left.id)?.key??'');
+        const b=printing.tablePositions.get(printing.index.get(right.id)?.key??'');
+        if(a!==b)return (a??Infinity)-(b??Infinity);
+      }
+      return printing.loaded?
       (printing.index.get(left.id)?.number??0)-(printing.index.get(right.id)?.number??0):
-      (agenda[left.id]?.dispatchAt??'').localeCompare(agenda[right.id]?.dispatchAt??''));
+      (agenda[left.id]?.dispatchAt??'').localeCompare(agenda[right.id]?.dispatchAt??'');
+    });
   const summary=useMemo(()=>dispatchSummary(byDay.get(chosenDay)??[],agenda,today),[byDay,chosenDay,agenda,today]);
   const pages=fiscalPages(dayOrders);
   const currentPage=Math.min(page,Math.max(0,pages.length-1));
@@ -449,6 +457,8 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
         <td>{printing.loaded&&printing.index.has(row.id)?<div className="dispatch-item">
           <strong>{printing.positions.has(printing.index.get(row.id)!.key)&&
             'Lote #'+String(printing.positions.get(printing.index.get(row.id)!.key)).padStart(3,'0')+' · '}{printing.index.get(row.id)!.title}</strong>
+          {printing.positions.has(printing.index.get(row.id)!.key)&&!printing.index.get(row.id)!.mixed&&
+            <span>{printing.groups.get(printing.index.get(row.id)!.product)?.shipments} envio(s) simples no lote · {printing.groups.get(printing.index.get(row.id)!.product)?.units} un.</span>}
           <span>{printing.index.get(row.id)!.count>0?printing.index.get(row.id)!.count+' un. vendidas no dia · ':''}
             {printing.index.get(row.id)!.units||'—'} un. no envio</span>
           </div>:'—'}</td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}

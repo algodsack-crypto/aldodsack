@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { labelState, type Order, type AgendaResult, type LabelState } from './dispatchAgenda';
-import { rankDispatch, type Parcel, type DispatchItem, type PrintKind, type PrintLot } from './dispatchPlan';
+import { groupPrintLot, rankDispatch, type Parcel, type DispatchItem, type PrintKind, type PrintLot } from './dispatchPlan';
 import type { DispatchPreviewData } from './DispatchPreview';
 import { batchSize, labelPreview, position, prepareDispatch, printer, productList } from './dispatchPrint';
 import { zplBytes } from './zpl';
@@ -88,14 +88,19 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
   const parcels=plan.parcels;
   const selectedSet=new Set(selected);
   const matches=parcels.filter(p=>p.ready&&p.rows.some(row=>selectedSet.has(row.id)));
-  const candidates=selected.length?matches:parcels.filter(p=>p.ready&&(!filter||p.rows.some(r=>labelState(agenda[r.id])===filter)));
+  const available=parcels.filter(p=>p.ready&&(!filter||p.rows.some(r=>labelState(agenda[r.id])===filter)));
+  const candidates=selected.length?matches:available;
   // One position per shipment, shared by the table, ZPL, preview and A4.
   const byKey=new Map(parcels.map(p=>[p.key,p]));
   const included=lot?lot.keys.flatMap(key=>byKey.get(key)??[]):candidates;
-  const printable=included.map((p,i)=>({...p,number:i+1}));
+  const {ordered,groups}=groupPrintLot(included);
+  const printable=(lot?included:ordered).map((p,i)=>({...p,number:i+1}));
   const members=printable.map(p=>p.rows.map(row=>row.external_order_id).sort());
   const signatures=printable.map(signature);
   const positions=new Map((lot?.keys??printable.map(p=>p.key)).map((key,i)=>[key,i+1]));
+  // Keep the day table stable as the operator selects rows across a page.
+  const tablePositions=selected.length&&!lot?
+    new Map(groupPrintLot(available).ordered.map((p,i)=>[p.key,i+1])):positions;
   const invalid=lot&&(!lot.keys.length||new Set(lot.keys).size!==lot.keys.length||lot.reverse||
     lot.label>lot.keys.length||lot.sheet>lot.keys.length||
     (lot.id&&(!Array.isArray(lot.products)||lot.products.length!==lot.keys.length||!Array.isArray(lot.members))));
@@ -258,6 +263,6 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       setMessage(error instanceof Error?error.message:'Falha ao baixar o lote ZPL II.');
     }finally{running.current=false;setSending(false)}
   }
-  return {...plan,positions,lot,downloadZpl,hint,disabled:disabled||!!lot?.uncertain,busy,message,print,preview,
+  return {...plan,positions,tablePositions,groups,lot,downloadZpl,hint,disabled:disabled||!!lot?.uncertain,busy,message,print,preview,
     cancelPreview,confirmPrint,clear,loaded,individual,setIndividual,resolveJob};
 }

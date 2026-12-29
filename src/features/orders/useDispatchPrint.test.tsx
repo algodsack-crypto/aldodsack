@@ -229,3 +229,29 @@ it('baixa etiquetas sem imprimir nem avançar o lote',async()=>{
   expect(jobs('label')).toEqual([]);
   expect(v.result.current.lot).toMatchObject({label:0,sheet:0});
 });
+
+it.each(['label','sheet'] as const)('agrupa apenas o lote e deixa vendas únicas antes dos mistos, começando por %s',async first=>{
+  const data=orders(17),states=agenda(data);
+  const lines=['A','B','C','D','B','C','B','E','A','F','A','A','A','A','A','A','A'];
+  const item=(id:string)=>({...product(id),product_key:'sku:'+lines[Number(id)-1]+':var',
+    quantity:id==='4'?12:id==='3'?4:id==='9'?8:1});
+  states['10'].shipmentId='9';
+  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map(item)}));
+  api.mockImplementation((fn,args)=>{
+    const result=respond(fn,args);
+    for(const shipment of result.data.results)for(const row of shipment.orders){
+      row.products=[item(row.id)];
+      row.items[0].quantity=row.products[0].quantity;
+      row.items[0].sku=row.products[0].product_key;
+    }
+    return result;
+  });
+  // A has many sales outside the selection and eight units in a mixed shipment.
+  // Only one simple A is in this lot. D is a single sale of twelve units.
+  const v=setup(data,states,data.slice(0,10).map(row=>row.id));
+  await print(v,first);
+  await print(v,first==='label'?'sheet':'label');
+  const expected=['3','6','2','5','7','4','1','8','9'];
+  expect(jobs('label').flat()).toEqual(expected.map(zpl));
+  expect(jobs('sheet').flat().join(',')).toBe(expected.map((id,i)=>(i+1)+'='+id).join(','));
+});
