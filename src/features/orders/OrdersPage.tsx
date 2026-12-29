@@ -416,8 +416,9 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
           onClick={()=>void printing.print('label')}>Imprimir etiquetas</button>
         <button title="Brother DCP-T530DW" disabled={printing.disabled||invoiceBusy||refreshing||queueError}
           onClick={()=>void printing.print('sheet')}>Imprimir folhas</button>
-        <button disabled={printing.disabled||invoiceBusy||refreshing||queueError}
-          onClick={()=>void printing.print('both')}>Imprimir nas duas</button>
+        <button title="Etiquetas na Zebra e folhas A4 na Brother, na mesma ordem"
+          disabled={printing.disabled||invoiceBusy||refreshing||queueError}
+          onClick={()=>void printing.print('both')}>Imprimir Tudo</button>
       </>}</div>
     {printing.hint&&<div className="toolbar fiscal-print">
       <strong>{printing.hint}</strong>
