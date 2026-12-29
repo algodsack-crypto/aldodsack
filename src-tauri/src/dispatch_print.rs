@@ -30,6 +30,13 @@ fn decode_page(page: &str, number: usize) -> Result<Vec<u8>, String> {
         .map_err(|_| format!("Base64 inválido no arquivo {number}."))
 }
 
+fn check_pdf(bytes: &[u8], number: usize) -> Result<(), String> {
+    if !bytes.starts_with(b"%PDF-") {
+        return Err(format!("Arquivo {number} inválido. Use PDF sem senha."));
+    }
+    Ok(())
+}
+
 // Only inline label commands. Never allow control-prefix changes, downloads or stored formats.
 fn zpl_blocks(bytes: &[u8]) -> Option<usize> {
     if bytes.iter().any(|&b| {
@@ -88,7 +95,8 @@ pub(crate) fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, Str
     let (files, mib) = match kind {
         "label" => (50, 40),
         "sheet" => (20, 48),
-        _ => return Err("Tipo de impressão inválido. Use label ou sheet.".into()),
+        "sheet_pdf" => (10, 48),
+        _ => return Err("Tipo de impressão inválido. Use label, sheet ou sheet_pdf.".into()),
     };
     if pages.len() > files {
         return Err(format!("O lote de impressão aceita até {files} arquivos."));
@@ -118,6 +126,8 @@ pub(crate) fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, Str
                 return Err(format!("Arquivo {number} excede 100 blocos ZPL II."));
             }
             labels.push(bytes);
+        } else if kind == "sheet_pdf" {
+            check_pdf(&bytes, number)?;
         } else if !valid_png(&bytes) {
             return Err(format!(
                 "Arquivo {number} inválido. Use PNG de até 5 megapixels e 8192 pixels por lado."
@@ -129,7 +139,7 @@ pub(crate) fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, Str
 
 pub fn send(kind: &str, pages: &[String]) -> Result<(), String> {
     let labels = validate(kind, pages)?;
-    if kind == "sheet" {
+    if kind != "label" {
         return run(Request::Print { kind, pages }).map(|_| ());
     }
     // PowerShell only discovers the device. ZPL never leaves Rust before WritePrinter.
@@ -247,9 +257,7 @@ mod winspool {
 }
 
 pub fn preview(page: &str) -> Result<String, String> {
-    if !decode_page(page, 1)?.starts_with(b"%PDF-") {
-        return Err("Etiqueta inválida. Use PDF sem senha.".into());
-    }
+    check_pdf(&decode_page(page, 1)?, 1)?;
     run(Request::Preview { page })
 }
 
@@ -257,7 +265,7 @@ pub fn preview(page: &str) -> Result<String, String> {
 fn run(request: Request<'_>) -> Result<String, String> {
     Err(match request {
         Request::Print { .. } => "A impressão direta está disponível apenas no Windows.",
-        Request::Preview { .. } => "A prévia da etiqueta está disponível apenas no Windows.",
+        Request::Preview { .. } => "A prévia está disponível apenas no Windows.",
     }
     .into())
 }
@@ -274,7 +282,10 @@ fn parse_response(request: &Request<'_>, success: bool, response: &str) -> Resul
             .filter(|name| !name.trim().is_empty() && !name.contains(['\r', '\n', '\0']))
             .map(str::to_owned)
             .ok_or_else(|| "Fila da Zebra ZD220 inválida.".into()),
-        Request::Print { kind: "sheet", .. } if success && response == "OK" => Ok(String::new()),
+        Request::Print {
+            kind: "sheet" | "sheet_pdf",
+            ..
+        } if success && response == "OK" => Ok(String::new()),
         Request::Print { .. } => {
             Err("Falha no serviço de impressão. Confira a fila antes de repetir.".into())
         }
@@ -282,7 +293,7 @@ fn parse_response(request: &Request<'_>, success: bool, response: &str) -> Resul
             if success && STANDARD.decode(response).is_ok_and(|png| valid_png(&png)) {
                 Ok(response.into())
             } else {
-                Err("Não foi possível gerar a prévia da etiqueta.".into())
+                Err("Não foi possível gerar a prévia.".into())
             }
         }
     }
@@ -320,7 +331,7 @@ fn run(request: Request<'_>) -> Result<String, String> {
         Request::Print { .. } => {
             "Não foi possível confirmar o envio. Confira a fila antes de repetir."
         }
-        Request::Preview { .. } => "Não foi possível gerar a prévia da etiqueta.",
+        Request::Preview { .. } => "Não foi possível gerar a prévia.",
     })?;
     parse_response(
         &request,
@@ -384,11 +395,12 @@ mod tests {
             assert!(parse_response(&preflight, true, invalid).is_err());
         }
         assert!(parse_response(&preflight, false, "QUEUE Zebra").is_err());
-        let sheet = Request::Print {
-            kind: "sheet",
-            pages: &[],
-        };
-        assert!(parse_response(&sheet, true, "OK\r\n").is_ok());
+        for kind in ["sheet", "sheet_pdf"] {
+            let sheet = Request::Print { kind, pages: &[] };
+            assert!(parse_response(&sheet, true, "OK\r\n").is_ok());
+            assert!(parse_response(&sheet, false, "OK").is_err());
+            assert!(parse_response(&sheet, true, "QUEUE Zebra").is_err());
+        }
         assert!(parse_response(&preflight, false, "OK").is_err());
         assert!(parse_response(&preflight, true, PNG).is_err());
         assert_eq!(
@@ -397,24 +409,94 @@ mod tests {
         );
     }
 
+    fn blank_pdf(sizes: &[(u32, u32)]) -> String {
+        let count = sizes.len();
+        let size = count + 3;
+        let kids = (3..size).map(|i| format!("{i} 0 R ")).collect::<String>();
+        let mut objects = vec![
+            "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+            format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"),
+        ];
+        for (width, height) in sizes {
+            objects.push(format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Resources << >> >>"
+            ));
+        }
+        let mut pdf = "%PDF-1.4\n".to_owned();
+        let mut xref = format!("xref\n0 {size}\n0000000000 65535 f \n");
+        for (i, object) in objects.iter().enumerate() {
+            xref.push_str(&format!("{:010} 00000 n \n", pdf.len()));
+            pdf.push_str(&format!("{} 0 obj {object} endobj\n", i + 1));
+        }
+        let offset = pdf.len();
+        STANDARD.encode(format!(
+            "{pdf}{xref}trailer\n<< /Size {size} /Root 1 0 R >>\nstartxref\n{offset}\n%%EOF\n"
+        ))
+    }
+
     #[cfg(windows)]
     #[test]
     fn preview_renders_a_single_page_at_zebra_resolution_without_a_printer() {
-        // One by two inches. Explicit LF keeps xref offsets stable on Windows.
-        let pdf = concat!(
-            "%PDF-1.4\n",
-            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
-            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
-            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 72 144] /Resources << >> >> endobj\n",
-            "xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000058 00000 n \n0000000115 00000 n \n",
-            "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n202\n%%EOF\n",
-        );
-        let encoded = preview(&STANDARD.encode(pdf)).unwrap();
+        let encoded = preview(&blank_pdf(&[(72, 144)])).unwrap();
         let png = STANDARD.decode(encoded).unwrap();
         assert!(valid_png(&png));
         assert_eq!(&png[16..20], &203_u32.to_be_bytes());
         assert_eq!(&png[20..24], &406_u32.to_be_bytes());
         assert!(png.ends_with(b"IEND\xaeB\x60\x82"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn brother_renders_only_single_page_a4_pdfs_in_order_without_a_printer() {
+        // Load just the functions, excluding printer discovery and PrintDocument.
+        let (functions, _) = include_str!("dispatch_print.ps1")
+            .split_once("$document = $null")
+            .unwrap();
+        let script = format!(
+            r#"{functions}
+Add-Type -AssemblyName System.Drawing
+Add-PrintBatch @('{portrait}', '{landscape}') 'sheet_pdf'
+foreach ($invalid in '{letter}', '{multiple}') {{
+    try {{
+        Add-PrintBatch @($invalid) 'sheet_pdf'
+        throw 'Accepted invalid sheet'
+    }} catch {{
+        if ($failure -notlike '*A4*') {{ throw }}
+    }}
+}}
+foreach ($png in $printPages) {{ [Console]::WriteLine([Convert]::ToBase64String($png)) }}
+"#,
+            portrait = blank_pdf(&[(595, 842)]),
+            landscape = blank_pdf(&[(842, 595)]),
+            letter = blank_pdf(&[(612, 792)]),
+            multiple = blank_pdf(&[(595, 842); 2]),
+        );
+        let output = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoLogo",
+                "-NoProfile",
+                "-NonInteractive",
+                "-MTA",
+                "-Command",
+                &script,
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let portraits: Vec<_> = stdout
+            .lines()
+            .map(|line| {
+                let png = STANDARD.decode(line).unwrap();
+                assert!(valid_png(&png));
+                png[16..20] < png[20..24]
+            })
+            .collect();
+        assert_eq!(portraits, [true, false]);
     }
 
     #[cfg(windows)]
@@ -429,7 +511,7 @@ mod tests {
 
     #[test]
     fn preflight_only_accepts_known_devices() {
-        for kind in ["label", "sheet"] {
+        for kind in ["label", "sheet", "sheet_pdf"] {
             assert!(validate(kind, &[]).is_ok());
         }
         assert!(validate("default", &[]).is_err());
@@ -441,6 +523,37 @@ mod tests {
     fn rejects_oversized_batch_before_decoding() {
         let pages = vec!["A".repeat(48 * MIB / 7 + 1); 7];
         assert!(validate("sheet", &pages).unwrap_err().contains("48 MiB"));
+        assert!(
+            validate("sheet_pdf", &pages)
+                .unwrap_err()
+                .contains("48 MiB")
+        );
+    }
+
+    #[test]
+    fn brother_pdf_checks_every_file_and_returns_no_raw_data() {
+        let pdf = blank_pdf(&[(595, 842)]);
+        assert!(
+            validate("sheet_pdf", &vec![pdf.clone(); 10])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            validate("sheet_pdf", &vec![pdf.clone(); 11]).unwrap_err(),
+            "O lote de impressão aceita até 10 arquivos."
+        );
+        for invalid in [
+            String::new(),
+            PNG.into(),
+            STANDARD.encode(LABEL),
+            STANDARD.encode(b"not %PDF-1.7"),
+            "data:application/pdf;base64,JVBERi0=".into(),
+            "JVBERi0=\n".into(),
+            "A".repeat(FILE_BASE64_LIMIT + 1),
+        ] {
+            let error = validate("sheet_pdf", &[pdf.clone(), invalid]).unwrap_err();
+            assert!(error.contains('2'), "{error}");
+        }
     }
 
     #[test]

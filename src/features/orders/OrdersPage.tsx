@@ -440,7 +440,7 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
             job.manual?'conferência manual':'enviado à fila'}</div>)}
         </details>}
       </>}
-      <small>Ao preparar qualquer prévia, o Mercado Livre pode marcar as etiquetas do lote como impressas.</small>
+      <small>O Mercado Livre pode marcar as etiquetas do lote como impressas ao fornecer o ZPL II para a prévia da Zebra ou para download.</small>
     </div>}
     {active&&printing.preview&&<DispatchPreview preview={printing.preview}
       onCancel={printing.cancelPreview} onConfirm={()=>void printing.confirmPrint()}/>}
@@ -475,6 +475,6 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
     {pages.length>1&&<div className="toolbar fiscal-pagination"><button disabled={currentPage===0} onClick={()=>{setPage(currentPage-1);setSelected([])}}>Anterior</button>
       <span>Página {currentPage+1} de {pages.length}</span><button disabled={currentPage+1>=pages.length}
         onClick={()=>{setPage(currentPage+1);setSelected([])}}>Próxima</button></div>}
-    <p className="fiscal-hint">Zebra ZD220 em ZPL II para etiquetas e Brother DCP-T530DW para folhas A4. Sem seleção, o lote inclui os envios liberados em todas as páginas do dia, respeitando o filtro de etiqueta. Encerre o lote para mudar a seleção.</p>
+    <p className="fiscal-hint">Zebra ZD220 em ZPL II para etiquetas e Brother DCP-T530DW em PDF para folhas A4. Sem seleção, o lote inclui os envios liberados em todas as páginas do dia, respeitando o filtro de etiqueta. Encerre o lote para mudar a seleção.</p>
   </Surface></div>;
 }

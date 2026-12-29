@@ -42,8 +42,11 @@ it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => 
 });
 
 it('Zebra distingue o ZPL II do PDF de referência sem tratar a quantidade de envios como páginas', () => {
-  render(<DispatchPreview preview={{ ...preview, count: 2, total: 2, image }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  render(<DispatchPreview preview={{ ...preview, count: 2, total: 2, image, verified: true }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
   expect(screen.getByText('2 envios')).toBeTruthy();
+  expect(screen.getByText('Sincronização verificada')).toBeTruthy();
+  expect(screen.getByText('2 etiquetas · 2 posições na Brother')).toBeTruthy();
+  expect(screen.getByText(/Mercado Livre pode marcar/)).toBeTruthy();
   expect(screen.getByText('2 arquivos ZPL II')).toBeTruthy();
   expect(screen.getByText('Impressão em ZPL II')).toBeTruthy();
   expect(screen.getByText(/Prévia da primeira etiqueta a imprimir/i)).toBeTruthy();
@@ -69,8 +72,12 @@ it('Zebra retoma pelo envio seguinte e distingue a reimpressão completa da parc
 it('Brother explica quando os dois envios do lote cabem em uma página A4', () => {
   const onConfirm = vi.fn();
   render(<DispatchPreview preview={{ ...preview, kind: 'sheet', printer: 'Brother DCP-T530DW',
-    count: 2, total: 1, image }} onCancel={vi.fn()} onConfirm={onConfirm} />);
+    count: 2, total: 1, image, verified: true }} onCancel={vi.fn()} onConfirm={onConfirm} />);
   expect(screen.getByText('2 envios')).toBeTruthy();
+  expect(screen.getByText('Posições do lote verificadas')).toBeTruthy();
+  expect(screen.getByText(/Cada posição corresponde aos pedidos do respectivo envio/)).toBeTruthy();
+  expect(screen.getByText(/mesmo PDF A4 que será enviado à Brother/)).toBeTruthy();
+  expect(screen.queryByText(/etiqueta|ZPL|sincronização|duplicidades|divergências/i)).toBeNull();
   expect(screen.getByText('1 página')).toBeTruthy();
   expect(screen.getByText(/2 envios cabem em uma única página A4/)).toBeTruthy();
   expect(screen.getByText(/prévia mostra apenas a primeira página a imprimir/i)).toBeTruthy();
@@ -81,13 +88,27 @@ it('Brother explica quando os dois envios do lote cabem em uma página A4', () =
   expect(onConfirm).toHaveBeenCalledTimes(1);
 });
 
+it('Brother só confirma as posições após a verificação e mantém a posição da reimpressão individual', () => {
+  const data: DispatchPreviewData = { ...preview, kind: 'sheet', printer: 'Brother DCP-T530DW',
+    reprint: true, individual: 7, progress: 'Preparando prévia…' };
+  const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
+  const { rerender } = render(<DispatchPreview preview={data} {...actions} />);
+  expect(screen.queryByText(/etiqueta|ZPL|posições do lote verificadas/i)).toBeNull();
+
+  rerender(<DispatchPreview preview={{ ...data, image, verified: true, total: 1 }} {...actions} />);
+  expect(screen.getByRole('img', { name: /Posição #007/ })).toBeTruthy();
+  expect(screen.getByText('Somente a posição #007 será enviada.')).toBeTruthy();
+  expect(screen.getByText(/PDF A4/)).toBeTruthy();
+  expect(screen.queryByText(/etiqueta|ZPL|primeira página|cabem/i)).toBeNull();
+});
+
 it('destaca a reimpressão, mostra a primeira página restante e permite ampliar e ajustar a folha', async () => {
   const user = userEvent.setup();
   render(<DispatchPreview preview={{ ...preview, kind: 'sheet', printer: 'Brother DCP-T530DW',
     reprint: true, image, from: 2, total: 5 }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
   expect(screen.getByRole('alert').textContent).toMatch(/reimpressão.*fila do Windows/i);
   expect(screen.getByText('Brother DCP-T530DW')).toBeTruthy();
-  expect(screen.getByText(/Mercado Livre pode marcar/)).toBeTruthy();
+  expect(screen.queryByText(/Mercado Livre pode marcar|Posições do lote verificadas/)).toBeNull();
   expect(screen.getByText('Página 3 de 5')).toBeTruthy();
   expect(screen.getByText('3 páginas')).toBeTruthy();
   const page = screen.getByRole('img', { name: /folha A4/i });

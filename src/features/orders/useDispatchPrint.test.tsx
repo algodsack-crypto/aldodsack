@@ -11,14 +11,14 @@ vi.mock('@tauri-apps/api/core',()=>({isTauri:()=>true,invoke:native}));
 vi.mock('../../lib/supabase',()=>({supabase:{rpc,functions:{invoke:api}}}));
 // Stand in for canvas and the Windows spooler. Keep the actual planner, network client,
 // ZPL parser, cross-printer preflight, persistence and job splitting active.
-vi.mock('./pickingSheet',()=>({pickingOutput:(blocks:PickingBlock[])=>{
+vi.mock('./pickingSheet',()=>({pickingOutput:(blocks:PickingBlock[],format:string)=>{
   const pages:string[]=[],positions:number[][]=[];
   for(let i=0;i<blocks.length;i+=8){
     const part=blocks.slice(i,i+8);
     pages.push(part.map(b=>b.number+'='+b.shipment).join(','));
     positions.push(part.map(b=>b.number));
   }
-  return {pages,positions};
+  return {pages:format==='pdf'?pages.map(p=>btoa('%PDF-'+p)):[],positions};
 }}));
 const zpl=(shipment:string)=>btoa('^XA^BQN,2,5^FDLA,{"id":"'+shipment+'","sender_id":1}^FS^XZ');
 const orders=(count:number)=>Array.from({length:count},(_,i)=>({
@@ -40,8 +40,8 @@ function respond(_fn:string,{body}:Request){
   }))}};
 }
 function jobs(kind:string):string[][]{
-  return native.mock.calls.filter(([cmd,args])=>cmd==='dispatch_print'&&args.kind===kind&&args.pages.length)
-    .map(([,args])=>args.pages);
+  return native.mock.calls.filter(([cmd,args])=>cmd==='dispatch_print'&&args.kind===(kind==='sheet'?'sheet_pdf':kind)&&args.pages.length)
+    .map(([,args])=>kind==='sheet'?args.pages.map((p:string)=>atob(p).slice(5)):args.pages);
 }
 function setup(data=orders(3),states=agenda(data),selected:string[]=[]){
   return renderHook(({rows,day})=>useDispatchPrint('org',day,rows,states,'','',selected,rows),
@@ -69,7 +69,7 @@ beforeEach(()=>{
 });
 afterEach(()=>{vi.unstubAllGlobals();cleanup();localStorage.clear();vi.restoreAllMocks();native.mockReset();api.mockReset();rpc.mockReset()});
 
-it.each([1,33,50,51,100,101,133,286])('confere %i envios antes do primeiro bloco e mantém a sequência completa',async n=>{
+it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro bloco e mantém a sequência completa',async n=>{
   const data=orders(n===33?35:n),states=agenda(data);
   if(n===33){states['34'].shipmentId='32';states['35'].shipmentId='33'}
   const v=setup(data,states);
@@ -170,7 +170,7 @@ it.each(['ZPL duplicado','variação','ausente','repetido','nativo'])('bloqueia 
     cmd==='dispatch_validate'&&args.pages[0]===zpl('51')?Promise.reject('Arquivo 1 inválido'):spool(cmd,args));
   const v=setup(orders(51));
   await ready(v);
-  await act(()=>v.result.current.print('sheet'));
+  await act(()=>v.result.current.print(reason==='ZPL duplicado'||reason==='nativo'?'label':'sheet'));
   expect(v.result.current.preview?.error).toContain('#051');
   await act(()=>v.result.current.confirmPrint());
   expect(jobs('label')).toEqual([]);
@@ -254,4 +254,32 @@ it.each(['label','sheet'] as const)('agrupa apenas o lote e deixa vendas únicas
   const expected=['3','6','2','5','7','4','1','8','9'];
   expect(jobs('label').flat()).toEqual(expected.map(zpl));
   expect(jobs('sheet').flat().join(',')).toBe(expected.map((id,i)=>(i+1)+'='+id).join(','));
+});
+
+it('Brother entrega o mesmo PDF da prévia e mantém o lote mesmo se o ZPL da posição 001 divergir',async()=>{
+  api.mockImplementation((fn,args)=>{
+    const result=respond(fn,args);
+    for(const row of result.data.results)row.zpl2=zpl('99999');
+    return result;
+  });
+  const v=setup(orders(17));
+  await print(v,'sheet');
+  for(const [,args] of api.mock.calls){
+    expect(args.body).toMatchObject({kind:'sheet',paired:true});
+    expect(args.body).not.toHaveProperty('format');
+    expect(args.body).not.toHaveProperty('preview');
+  }
+  const pdf=native.mock.calls.find(([cmd])=>cmd==='dispatch_label_preview')![1].page;
+  const printed=native.mock.calls.filter(([cmd,args])=>cmd==='dispatch_print'&&args.pages.length);
+  expect(printed).toHaveLength(1);
+  expect(printed[0][1].kind).toBe('sheet_pdf');
+  expect(printed[0][1].pages[0]).toBe(pdf);
+  expect(atob(pdf)).toMatch(/^%PDF-1=1/);
+  expect(printed[0][1].pages).toHaveLength(3);
+  expect(native.mock.calls.some(([,args])=>args.kind==='label')).toBe(false);
+  const lot=v.result.current.lot?.id;
+  await act(()=>v.result.current.print('label'));
+  expect(v.result.current.preview?.error).toContain('#001');
+  expect(jobs('label')).toEqual([]);
+  expect(v.result.current.lot).toMatchObject({id:lot,label:0,sheet:3});
 });

@@ -3,7 +3,7 @@ import { supabase } from '../../lib/supabase';
 import { labelState, type Order, type AgendaResult, type LabelState } from './dispatchAgenda';
 import { groupPrintLot, rankDispatch, type Parcel, type DispatchItem, type PrintKind, type PrintLot } from './dispatchPlan';
 import type { DispatchPreviewData } from './DispatchPreview';
-import { batchSize, labelPreview, position, prepareDispatch, printer, productList } from './dispatchPrint';
+import { batchSize, pdfPreview, position, prepareDispatch, printer, productList } from './dispatchPrint';
 import { zplBytes } from './zpl';
 import { fiscalRead } from './useFiscalPoll';
 
@@ -176,14 +176,14 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     try{
       const single=number===undefined?undefined:number-1;
       const first=single??(plan.label===printable.length?0:plan.label);
-      const pair=await prepareDispatch(org,printable,current,progress,kind==='label'?first:undefined,single);
+      const pair=await prepareDispatch(org,kind,printable,current,progress,kind==='label'?first:undefined,single);
       if(!current())return;
       plan=checkPagination(plan,pair.positions);
       const pages=kind==='label'?(single===undefined?pair.labels:[pair.labels[single]]):pair.sheets;
       const total=pages.length;
       const from=number!==undefined||plan[kind]===total?0:plan[kind];
       if(!total||from>=total)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
-      const image=kind==='label'?await labelPreview(pair.pdf!):pages[from];
+      const image=await pdfPreview(kind==='label'?pair.pdf!:pages[from]);
       if(!image)throw Error('Não foi possível gerar a prévia.');
       if(current())setPreview({...base,plan,from,total,image,pages,progress:'',verified:true});
     }catch(error){
@@ -218,7 +218,8 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     setMessage('Verificando '+printers[kind]+'…');
     try{
       assertCurrent();
-      await printer(kind,[]);
+      const destination=kind==='sheet'?'sheet_pdf':'label';
+      await printer(destination,[]);
       let next=preview.plan;
       const size=batchSize(kind);
       for(let i=from;i<total;i+=size){
@@ -228,7 +229,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
         if(chunk.length!==end-i)throw Error('Lote incompleto. Confira os envios.');
         next=save({...next,uncertain:kind,pending:{kind,from:i,end,single}});
         setMessage(printers[kind]+' · '+(single?'posição '+position(single):'enviando '+(i+1)+' a '+end+' de '+total));
-        await printer(kind,chunk);
+        await printer(destination,chunk);
         next=settle(next);
       }
       const unit=kind==='label'?(total-from===1?'envio em ZPL II':'envios em ZPL II'):(total-from===1?'página':'páginas');
@@ -245,7 +246,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     setSending(true);
     try{
       const plan=freeze();
-      const {labels:pages,positions}=await prepareDispatch(org,printable,current,setMessage);
+      const {labels:pages,positions}=await prepareDispatch(org,'label',printable,current,setMessage);
       if(!current())return;
       assertCurrent();
       checkPagination(plan,positions);

@@ -354,7 +354,7 @@ Deno.serve(async request=>{
     if(action==='dispatch'){
       const {kind,shipments:expected,format,preview}=body;
       const paired=body.paired===true;
-      if(paired&&(kind!=='label'||format!=='zpl2'))return json({error:'invalid_request'},400);
+      if(paired&&kind==='label'&&format!=='zpl2')return json({error:'invalid_request'},400);
       if((kind!=='sheet'&&kind!=='label')||!Array.isArray(expected)||expected.length!==ids.length||
         !expected.every(validId))return json({error:'invalid_request'},400);
       const shipments=[...new Set(expected)];

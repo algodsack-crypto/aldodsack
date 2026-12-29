@@ -10,12 +10,12 @@ type PrintResult={shipment:string;pdf?:string;zpl2?:string;orders:{
   id:string;products?:DispatchItem[];buyer?:string;pack:string|null;items?:PickingBlock['items'];
 }[]};
 
-export async function labelPreview(page:string){
+export async function pdfPreview(page:string){
   if(!isTauri())throw Error('Abra o aplicativo no Windows para visualizar a etiqueta.');
   return invoke<string>('dispatch_label_preview',{page});
 }
 
-export async function printer(kind:PrintKind,pages:string[]){
+export async function printer(kind:PrintKind|'sheet_pdf',pages:string[]){
   if(!isTauri())throw Error('Abra o aplicativo no Windows para imprimir.');
   await invoke('dispatch_print',{kind,pages});
 }
@@ -107,11 +107,10 @@ export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],curr
       try{
         const checked=checkBlock(parcel,results,kind);
         if(typeof checked==='string')labels.push(checked);
-        else blocks.push(checked);
-        if(pairedBlocks){
-          const block=checkBlock(parcel,results,'sheet');
+        if(pairedBlocks||kind==='sheet'){
+          const block=typeof checked==='string'?checkBlock(parcel,results,'sheet'):checked;
           if(typeof block==='string')throw Error('Folha ausente.');
-          verifyProducts(parcel,results.find(r=>r.shipment===parcel.shipment)!);
+          if(pairedBlocks)verifyProducts(parcel,results.find(r=>r.shipment===parcel.shipment)!);
           blocks.push(block);
         }
       }catch(error){
@@ -125,7 +124,7 @@ export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],curr
     }
     prepared+=group.length;
   }
-  return {pages:kind==='label'?labels:pickingSheets(blocks),previewPdf};
+  return {pages:kind==='label'||pairedBlocks?labels:pickingSheets(blocks),previewPdf};
 }
 
 export function batchSize(kind:PrintKind){return kind==='label'?50:10}
@@ -135,7 +134,7 @@ async function validateFiles(kind:PrintKind,pages:string[]){
     const batch=pages.slice(i,i+batchSize(kind));
     try{
       if(!isTauri())throw Error('Abra o aplicativo no Windows para validar a impressão.');
-      await invoke('dispatch_validate',{kind,pages:batch});
+      await invoke('dispatch_validate',{kind:kind==='sheet'?'sheet_pdf':kind,pages:batch});
     }catch(e){
       const message=e instanceof Error?e.message:String(e);
       const file=Number(/Arquivo (\d+)/.exec(message)?.[1]??1);
@@ -144,7 +143,7 @@ async function validateFiles(kind:PrintKind,pages:string[]){
   }
 }
 
-export async function prepareDispatch(org:string,parcels:Parcel[],current:()=>boolean,progress:Progress,
+export async function prepareDispatch(org:string,kind:PrintKind,parcels:Parcel[],current:()=>boolean,progress:Progress,
   previewIndex?:number,single?:number){
   const blocks:PickingBlock[]=[],labels:string[]=[];
   const ids=new Set<string>(),orders=new Set<string>();
@@ -162,31 +161,30 @@ export async function prepareDispatch(org:string,parcels:Parcel[],current:()=>bo
     [parcels.slice(0,previewIndex),parcels.slice(previewIndex,previewIndex+1),parcels.slice(previewIndex+1)];
   for(const [i,chunk] of chunks.entries()){
     if(!chunk.length)continue;
-    const result=await printPages(org,'label',chunk,current,progress,previewIndex!==undefined&&i===1,blocks);
+    const result=await printPages(org,kind,chunk,current,progress,previewIndex!==undefined&&i===1,blocks);
     labels.push(...result.pages);
     if(result.previewPdf)pdf=result.previewPdf;
   }
-  progress('Comparando etiquetas e folhas A4…');
+  progress(kind==='label'?'Comparando etiquetas e posições do lote…':'Gerando o PDF das folhas A4…');
   const seen=new Set<string>();
   for(const [i,label] of labels.entries()){
     try{await checkUniqueLabels([label],seen)}
     catch{throw Error(position(i+1)+' · Etiqueta repetida ou inválida.')}
   }
-  const output=pickingOutput(blocks);
+  const output=pickingOutput(blocks,kind==='sheet'&&single===undefined?'pdf':'layout');
   const sequence=output.positions.flat();
-  if(!parcels.length||sequence.length!==parcels.length||labels.length!==parcels.length||
-    output.pages.length!==output.positions.length)throw Error('Quantidade de etiquetas e posições A4 divergente.');
+  if(!parcels.length||sequence.length!==parcels.length||blocks.length!==parcels.length||
+    (kind==='label'&&labels.length!==parcels.length))throw Error('Quantidade de envios divergente do lote.');
   for(const [i,p] of parcels.entries()){
     if(sequence[i]!==p.number||blocks[i]?.shipment!==p.shipment||
       JSON.stringify(blocks[i]?.orders)!==JSON.stringify(p.rows.map(row=>row.external_order_id)))
       throw Error(position(i+1)+' · Sequência da Brother divergente.');
   }
-  await validateFiles('label',labels);
-  await validateFiles('sheet',output.pages);
   let sheets=output.pages;
-  if(single!==undefined){
-    sheets=pickingOutput([blocks[single]]).pages;
+  if(kind==='sheet'){
+    if(single!==undefined)sheets=pickingOutput([blocks[single]],'pdf').pages;
+    if(sheets.length!==(single===undefined?output.positions.length:1))throw Error('Quantidade de folhas A4 divergente.');
     await validateFiles('sheet',sheets);
-  }
+  }else await validateFiles('label',labels);
   return {labels,sheets,pdf,positions:output.positions};
 }

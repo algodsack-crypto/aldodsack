@@ -78,3 +78,19 @@ it('rejeita uma etiqueta já vista no bloco de 50 anterior',async()=>{
     await expect(checkUniqueLabels([pages[12]],seen)).rejects.toThrow(/repetida/);
   }finally{vi.unstubAllGlobals()}
 });
+
+it('aceita o ID do envio no QR compacto e no código de barras sem exigir sender_id ou hash_code',()=>{
+  const shipment='48859464279';
+  const compact='^BQN,2,5^FDLA,{"id":"'+shipment+'","t":"lm","s":"abc","a":"def"}^FS';
+  for(const barcode of [compact,'^BQN,2,5^FDMA,'+shipment+'^FS','^BCN,125,N,N,N^FD>:'+shipment+'^FS',
+    '^BCN,100,Y,N,N^FD'+shipment+'^FS','^BQN,2,5^FH^FDQA,{"id":"'+shipment+'"}^FS']){
+    const encoded=btoa(label('^CI28^FO45,65'+barcode));
+    expect(unpackZpl(encoded)).toBe(encoded);
+    checkZplShipment(encoded,shipment);
+    expect(()=>checkZplShipment(encoded,'48859464278')).toThrow(/envio/);
+  }
+  expect(()=>check('^FD'+shipment+'^FS',shipment)).toThrow();
+  expect(()=>check('^BCN,120^FD'+shipment+'0^FS',shipment)).toThrow();
+  expect(()=>check('^BCN,120^FD'+shipment+'^FS'+compact.replace(shipment,'48859464278'),shipment)).toThrow(/divergente/);
+  expect(()=>check('^BQN,2,5^FS^FD'+shipment+'^FS',shipment)).toThrow();
+});

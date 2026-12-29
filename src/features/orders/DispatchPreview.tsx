@@ -53,17 +53,24 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
             {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {unit}</dd></div>}
           </dl>
           {image && preview.verified && <div className="dispatch-scope" role="status">
-            <strong>Sincronização verificada</strong>
-            <p>{count} etiquetas · {count} posições na Brother</p>
-            <p>Sem duplicidades ou divergências.</p>
+            {label ? <>
+              <strong>Sincronização verificada</strong>
+              <p>{count} etiquetas · {count} posições na Brother</p>
+              <p>Sem duplicidades ou divergências.</p>
+            </> : <>
+              <strong>Posições do lote verificadas</strong>
+              <p>Cada posição corresponde aos pedidos do respectivo envio.</p>
+            </>}
             {preview.individual&&<p>Somente a posição #{String(preview.individual).padStart(3,'0')} será enviada.</p>}
           </div>}
           {image && <div className="dispatch-scope">
             <p>{preview.individual?'Prévia da posição escolhida.':label?'Prévia da primeira etiqueta a imprimir.':'A prévia mostra apenas a primeira página a imprimir.'}</p>
-            {label && <p><strong>Impressão em ZPL II</strong> na Zebra. A imagem é a versão em PDF do mesmo envio, fornecida pelo Mercado Livre. O layout pode variar.</p>}
+            {label
+              ? <p><strong>Impressão em ZPL II</strong> na Zebra. A imagem é a versão em PDF do mesmo envio, fornecida pelo Mercado Livre. O layout pode variar.</p>
+              : <p>A prévia usa o mesmo PDF A4 que será enviado à Brother.</p>}
             {!preview.individual && !label && total === 1 && count > 1 && <p>Os {count} envios cabem em uma única página A4.</p>}
           </div>}
-          <p className="dispatch-label-note">Ao conferir o lote, o Mercado Livre pode marcar as etiquetas como impressas.</p>
+          {label && <p className="dispatch-label-note">Ao conferir o lote, o Mercado Livre pode marcar as etiquetas como impressas.</p>}
           {reprint && <div className="dispatch-warning" role="alert" id={warningId}>
             <strong><Icon name="alert" />Possível reimpressão</strong>
             Confira a fila do Windows para evitar cópias duplicadas.
