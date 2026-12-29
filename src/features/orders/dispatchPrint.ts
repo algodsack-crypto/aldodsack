@@ -4,7 +4,7 @@ import { fiscalRead } from './useFiscalPoll';
 import { dispatchBatches,type DispatchItem,type Parcel,type PrintKind } from './dispatchPlan';
 import { pickingOutput,pickingSheets,type PickingBlock } from './pickingSheet';
 
-import { checkUniqueLabels,checkZplShipment,unpackZpl } from './zpl';
+import { checkUniqueLabels,shippingZpl } from './zpl';
 
 type PrintResult={shipment:string;zpl2?:string;orders:{
   id:string;products?:DispatchItem[];buyer?:string;pack:string|null;items?:PickingBlock['items'];
@@ -28,9 +28,7 @@ export function checkBlock(parcel:Parcel,results:PrintResult[],kind:PrintKind){
   const lines=parcel.rows.map(row=>result.orders.find(order=>order.id===row.external_order_id)!);
   if(kind==='label'){
     if(!result.zpl2)throw fail();
-    const label=unpackZpl(result.zpl2);
-    checkZplShipment(label,parcel.shipment);
-    return label;
+    return shippingZpl(result.zpl2,parcel.shipment);
   }
   const items=lines.flatMap(order=>order.items??[]);
   if(lines.some(order=>!order.items?.length)||items.some(item=>!item.title||!Number.isSafeInteger(item.quantity)||item.quantity<1)||
