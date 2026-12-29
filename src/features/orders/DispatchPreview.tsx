@@ -1,3 +1,4 @@
+import { zebraJobSize } from '../../lib/printLimits';
 import { useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import Dialog from '../../components/Dialog';
@@ -58,6 +59,8 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
               {!preview.individual && from > 0 && <p>{position}</p>}
               <p>{count} etiquetas · {count} posições na Brother</p>
               <p>Sem duplicidades ou divergências.</p>
+              {!preview.individual && remaining !== undefined && remaining > zebraJobSize &&
+                <p>Envio gradual para reduzir o aquecimento da Zebra. Mantenha o Gerenciador aberto até concluir.</p>}
             </> : <>
               <strong>Posições do lote verificadas</strong>
               <p>Cada posição corresponde aos pedidos do respectivo envio.</p>

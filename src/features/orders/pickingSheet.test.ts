@@ -1,3 +1,4 @@
+import { unzlibSync } from 'fflate';
 import { afterEach, expect, it, vi } from 'vitest';
 import { pickingOutput, pickingSheets, type PickingBlock } from './pickingSheet';
 
@@ -8,11 +9,16 @@ const block: PickingBlock = {
 
 afterEach(() => vi.restoreAllMocks());
 
+type CanvasLine = { text: string; x: number; y: number; font: string; align: string };
+
 function recordCanvas() {
-  const pages: { text: string; x: number; y: number; font: string; align: string }[][] = [];
-  let lines: typeof pages[number] = [];
+  const pages: CanvasLine[][] = [];
+  const colors = new Set<string>();
+  let lines: CanvasLine[] = [];
   const ctx = {
     font: '', textAlign: '', scale: vi.fn(), fillRect: vi.fn(), strokeRect: vi.fn(),
+    set fillStyle(color: string) { colors.add(color); },
+    set strokeStyle(color: string) { colors.add(color); },
     measureText(text: string) {
       return { width: Array.from(text).length * Number.parseFloat(this.font.split('px')[0].split(' ').pop()!) * 0.55 };
     },
@@ -27,7 +33,20 @@ function recordCanvas() {
     lines = [];
     return 'data:image/png;base64,' + btoa('png' + pages.length);
   });
-  return { pages, ctx };
+  return { pages, ctx, colors };
+}
+
+function expectPageNumber(page: CanvasLine[], number: number) {
+  const market = page.find(line => line.text === 'Mercado Livre')!;
+  expect(market.x).toBeGreaterThan(450);
+  expect(market.y).toBeLessThan(55);
+  const beside = page.filter(line => line.x > market.x && Math.abs(line.y - market.y) <= 5);
+  expect(beside.map(line => line.text)).toEqual([String(number)]);
+  expect(beside[0].align).toBe('right');
+  expect(beside[0].font).toMatch(/^bold 22(?:px|pt)\b/);
+  expect(beside[0].x).toBeGreaterThan(530);
+  const margins = page.filter(line => line.y < 108 || line.y > 795);
+  expect(margins.map(line => line.text).join(' ')).not.toMatch(/Página|\d+\s*(?:de|\/)\s*\d+/i);
 }
 
 it('não imprime uma página vazia', () => {
@@ -51,15 +70,21 @@ it('gera PNG em base64 puro, mantém a ordem recebida e soma pedidos, linhas e u
   expect(find('Mercado Livre').align).toBe('right');
   expect(find('CLIENTE E IDENTIFICAÇÃO').x).toBeLessThan(find('QTD.').x);
   expect(find('QTD.').x).toBeLessThan(find('PRODUTO / VARIAÇÃO').x);
-  const qty = find('4');
-  expect(qty.align).toBe('center');
-  expect(qty.font).toMatch(/bold 15px Arial/);
+  const qty = pages[0].find(line => line.text === '4' && line.align === 'center')!;
   expect(qty.x).toBe(find('QTD.').x);
+  expect(qty.font).toMatch(/bold 15px Arial/);
   expect(ctx.strokeRect).toHaveBeenCalledTimes(2);
   const [x, y, width, height] = ctx.strokeRect.mock.calls[1];
   expect(x + width / 2).toBe(qty.x);
   expect(y).toBeGreaterThan(qty.y);
   expect(width).toBe(height);
+});
+
+it('usa somente cores neutras no texto, nos fundos e nos contornos', () => {
+  const { colors } = recordCanvas();
+  pickingSheets([block, { ...block, number: 2, items: [item, item] }]);
+  expect(colors.size).toBeGreaterThan(1);
+  for (const color of colors) expect(color).toMatch(/^#([\da-f]{1,2})\1\1$/i);
 });
 
 it('leva o bloco inteiro para a próxima folha se couber nela', () => {
@@ -69,7 +94,7 @@ it('leva o bloco inteiro para a próxima folha se couber nela', () => {
   expect(pages).toHaveLength(2);
   pages.forEach((page, index) => {
     const texts = page.map(line => line.text);
-    expect(texts).toContain('Página ' + (index + 1) + ' de 2');
+    expectPageNumber(page, index + 1);
     expect(texts).toContain('4 pedidos · 16 linhas de produtos · 64 unidades de venda');
     expect(texts.filter(text => text.startsWith('Produto '))).toEqual(items.map(i => i.title));
     expect(texts.filter(text => /^00/.test(text))).toEqual([index ? '002. Bia' : '001. João Sá']);
@@ -104,7 +129,7 @@ it('quebra até palavras enormes sem perder conteúdo, repetir a quantidade ou o
     expect(part.y).toBeLessThan(795);
     expect(part.x + Array.from(part.text).length * 10.5 * 0.55).toBeLessThan(566);
   }
-  expect(all.filter(line => line.text === '4')).toHaveLength(1);
+  expect(all.filter(line => line.text === '4' && line.align === 'center')).toHaveLength(1);
   expect(ctx.strokeRect).toHaveBeenCalledTimes(1);
   expect(pages.at(-1)!.map(line => line.text)).toContain('SKU: REF-c/1');
 });
@@ -146,11 +171,17 @@ it('mantém sequência, totais e paginação global além de 20 páginas', () =>
   expect(texts.filter(text => text.startsWith('ML-'))).toEqual(blocks.flatMap(b => b.orders));
   expect(ctx.strokeRect).toHaveBeenCalledTimes(286);
   for (const [index, page] of pages.entries()) {
-    expect(page.map(line => line.text)).toEqual(expect.arrayContaining([
-      '286 pedidos · 286 linhas de produtos · 1144 unidades de venda',
-      `Página ${index + 1} de ${images.length}`,
-    ]));
+    expect(page.map(line => line.text)).toContain('286 pedidos · 286 linhas de produtos · 1144 unidades de venda');
+    expectPageNumber(page, index + 1);
   }
+});
+
+it('numera 37 folhas de 1 a 37 ao lado de Mercado Livre, sem total nem reinício', () => {
+  const { pages } = recordCanvas();
+  const blocks = Array.from({ length: 37 }, (_, i) => ({ ...block, number: i + 1, items: Array(8).fill(item) }));
+  expect(pickingOutput(blocks).pages).toHaveLength(37);
+  expect(pages).toHaveLength(37);
+  pages.forEach((page, index) => expectPageNumber(page, index + 1));
 });
 
 it.each([1, 33, 50, 51, 100, 133, 286])('mapeia as posições desenhadas por folha para %i envios', count => {
@@ -206,7 +237,14 @@ it('gera PDF A4 com o mesmo agrupamento da conferência e posições válidas no
   const pdf=atob(output.pages[0]);
   expect(pdf).toMatch(/^%PDF-1.4/);
   expect(pdf).toContain('/MediaBox [0 0 595.276 841.890]');
-  expect(pdf).toContain('/Width 1240 /Height 1754');
+  const image = pdf.slice(pdf.indexOf('/Subtype /Image'));
+  const dictionary = image.slice(0, image.indexOf('stream\n'));
+  expect(dictionary).toContain('/Width 1240 /Height 1754');
+  expect(dictionary).toContain('/ColorSpace /DeviceGray');
+  expect(dictionary).toMatch(/\/BitsPerComponent 8\b/);
+  const compressed = image.slice(dictionary.length + 'stream\n'.length, image.indexOf('\nendstream'));
+  const samples = unzlibSync(Uint8Array.from(compressed, byte => byte.charCodeAt(0)));
+  expect(samples.length).toBe(1240 * 1754);
   const xref=Number(/startxref\n(\d+)\n%%EOF/.exec(pdf)![1]);
   const index=pdf.slice(xref).split('\n');
   expect(index[0]).toBe('xref');

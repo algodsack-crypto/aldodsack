@@ -1,3 +1,4 @@
+import { zebraJobSize } from '../../lib/printLimits';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { labelState, type Order, type AgendaResult, type LabelState } from './dispatchAgenda';
@@ -220,7 +221,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       const destination=kind==='sheet'?'sheet_pdf':'label';
       await printer(destination,[]);
       let next=preview.plan;
-      const size=batchSize(kind);
+      const size=kind==='label'?zebraJobSize:batchSize(kind);
       for(let i=from;i<total;i+=size){
         if(!mounted.current||token!==generation.current)return;
         const end=Math.min(i+size,total);

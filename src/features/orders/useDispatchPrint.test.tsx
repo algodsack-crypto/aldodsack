@@ -90,10 +90,12 @@ it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro b
   expect(native.mock.calls.some(([cmd])=>cmd==='dispatch_pdf_preview')).toBe(false);
   expect(api.mock.calls.every(([,args])=>args.body.format==='zpl2'&&!('preview' in args.body))).toBe(true);
   expect(jobs('label')).toEqual([]);
+  expect(native.mock.calls.filter(([cmd])=>cmd==='dispatch_validate').map(([,args])=>args.pages.length))
+    .toEqual(Array.from({length:Math.ceil(n/50)},(_,i)=>Math.min(50,n-i*50)));
   expect(v.result.current.lot?.keys).toHaveLength(n);
   await act(()=>v.result.current.confirmPrint());
   const sequence=data.slice(0,n).map(r=>r.id);
-  expect(jobs('label').map(batch=>batch.length)).toEqual(Array.from({length:Math.ceil(n/50)},(_,i)=>Math.min(50,n-i*50)));
+  expect(jobs('label').map(batch=>batch.length)).toEqual(Array.from({length:Math.ceil(n/5)},(_,i)=>Math.min(5,n-i*5)));
   expect(jobs('label').flat()).toEqual(sequence.map(zpl));
   expect(v.result.current.lot?.label).toBe(n);
   await print(v,'sheet');
@@ -149,7 +151,7 @@ it('retoma só após conferência de bloco incerto, sem repetir o primeiro e sem
   vi.spyOn(window,'confirm').mockReturnValue(true);
   act(()=>v.result.current.resolveJob(false));
   await print(v,'label');
-  expect(jobs('label').map(b=>b.length)).toEqual([50,1,1]);
+  expect(jobs('label').map(b=>b.length)).toEqual([...Array(10).fill(5),1,1]);
   expect(v.result.current.lot?.label).toBe(51);
   await print(v,'sheet');
   await print(v,'label',13);
