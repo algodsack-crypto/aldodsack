@@ -206,6 +206,7 @@ try {
     if (!$paper) { throw 'A4' }
     $document.DefaultPageSettings.PaperSize = $paper
     $document.DefaultPageSettings.Landscape = $false
+    if ($request.kind -eq 'sheet_pdf') { $document.DefaultPageSettings.Color = $false }
     $failure = "Área imprimível inválida na $model. Confira o papel configurado no driver."
     $area = $document.DefaultPageSettings.PrintableArea
     if ($area.Width -le 0 -or $area.Height -le 0) { throw 'paper' }

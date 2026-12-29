@@ -22,7 +22,7 @@ const inset = 8;
 const top = 112;
 const leading = 14;
 const capacity = 48; // Linhas de 14 pt entre o cabeçalho e o rodapé.
-const teal = '#28545A', ink = '#203239', muted = '#536269', rule = '#CBD3D5';
+const ink = '#000000', muted = '#444444', rule = '#BDBDBD';
 
 type Line = { text: string; size: number; bold?: boolean; color?: string };
 type Row = { lines: Line[]; quantity?: number; height: number };
@@ -86,9 +86,9 @@ function paginate(ctx: CanvasRenderingContext2D, blocks: PickingBlock[], allowCo
       if (sections.length && !allowContinuation) {
         throw new Error(`O envio da posição ${block.number} não cabe em uma única folha A4.`);
       }
-      const background = index % 2 ? '#F3F6F6' : '#FFFFFF';
+      const background = index % 2 ? '#F5F5F5' : '#FFFFFF';
       const client = [...repeat];
-      if (sections.length) client.unshift({ text: repeat.length ? 'Continuação' : number + ' · Continuação', size: 9, bold: true, color: teal });
+      if (sections.length) client.unshift({ text: repeat.length ? 'Continuação' : number + ' · Continuação', size: 9, bold: true });
       const space = capacity - 1 - client.length;
       if (nextDetail < details.length) {
         client.push(...details.slice(nextDetail, nextDetail + space));
@@ -113,7 +113,7 @@ function paginate(ctx: CanvasRenderingContext2D, blocks: PickingBlock[], allowCo
         const continued = offset > 0;
         const chunk = lines.slice(offset, offset + capacity - (continued ? 2 : 1));
         offset += chunk.length;
-        if (continued) chunk.unshift({ text: 'Continuação do item', size: 9, bold: true, color: teal });
+        if (continued) chunk.unshift({ text: 'Continuação do item', size: 9, bold: true });
         const height = Math.max(3, chunk.length) + 1;
         if (section.height + height > capacity) section = nextSection();
         section.rows.push({ lines: chunk, quantity: continued ? undefined : item.quantity, height });
@@ -191,12 +191,19 @@ function render(blocks: PickingBlock[], allowContinuation: boolean, format: Outp
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width / scale, canvas.height / scale);
     print({ text: 'Controle de pedidos', size: 21, bold: true }, margin, 44);
-    print({ text: 'Mercado Livre', size: 13, bold: true, color: teal }, margin + width, 43, 'right');
-    print({ text: summary, size: 10, bold: true, color: teal }, margin, 62);
+    const pageNumber = { text: String(index + 1), size: 22, bold: true };
+    const right = margin + width;
+    ctx.font = font(pageNumber);
+    const divider = right - Math.max(26, ctx.measureText(pageNumber.text).width) - 10;
+    print({ text: 'Mercado Livre', size: 13, bold: true }, divider - 10, 42, 'right');
+    ctx.fillStyle = rule;
+    ctx.fillRect(divider, 27, 1, 20);
+    print(pageNumber, right, 45, 'right');
+    print({ text: summary, size: 10, bold: true }, margin, 62);
     print({ text: 'Confira o envio, a variação e a quantidade antes de marcar cada item.', size: 9, color: muted }, margin, 77);
 
-    band(top - 25, 25, teal);
-    const heading = { size: 9, bold: true, color: '#FFFFFF' };
+    band(top - 25, 25, '#E2E2E2');
+    const heading = { size: 9, bold: true };
     print({ ...heading, text: 'CLIENTE E IDENTIFICAÇÃO' }, margin + inset, top - 9);
     print({ ...heading, text: 'QTD.' }, qtyX, top - 9, 'center');
     print({ ...heading, text: 'PRODUTO / VARIAÇÃO' }, productX + inset, top - 9);
@@ -220,7 +227,6 @@ function render(blocks: PickingBlock[], allowContinuation: boolean, format: Outp
     }
     band(796, 0.6, rule);
     print({ text: 'Antes de embalar, confira todos os itens e quantidades.', size: 8.5, color: muted }, margin, 813);
-    print({ text: `Página ${index + 1} de ${pages.length}`, size: 9, bold: true }, margin + width, 813, 'right');
     if (format === 'pdf') return pickingPdf(ctx.getImageData(0, 0, canvas.width, canvas.height));
     const png = canvas.toDataURL('image/png');
     if (!png.startsWith('data:image/png;base64,')) throw new Error('Falha ao gerar PNG da lista de separação.');

@@ -418,7 +418,7 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
       <strong>{printing.hint}</strong>
       {printing.lot&&<>
         <button disabled={printing.busy} onClick={printing.clear}>Encerrar lote</button>
-        {printing.lot.uncertain?<div role="alert">
+        {printing.lot.uncertain&&!printing.busy?<div role="alert">
           Confira a fila do Windows. Resultado incerto na {printing.lot.uncertain==='label'?'Zebra':'Brother'}
           {printing.lot.pending&&(printing.lot.pending.single?' · posição '+printing.lot.pending.single:
             ' · bloco '+(printing.lot.pending.from+1)+' a '+printing.lot.pending.end)}.

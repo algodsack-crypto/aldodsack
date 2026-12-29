@@ -146,13 +146,62 @@ pub fn send(kind: &str, pages: &[String]) -> Result<(), String> {
     #[cfg(windows)]
     {
         let queue = run(Request::Print { kind, pages: &[] })?;
-        print_raw(winspool::Printer::open(&queue)?, &labels)
+        static NEXT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+        if labels.is_empty() {
+            return print_raw(winspool::Printer::open(&queue)?, &labels);
+        }
+        let mut next = NEXT
+            .lock()
+            .map_err(|_| "Reinicie o aplicativo para usar a Zebra.")?;
+        paced_job(
+            &mut next,
+            &labels,
+            std::time::Instant::now,
+            std::thread::sleep,
+            || print_raw(winspool::Printer::open(&queue)?, &labels),
+        )
     }
     #[cfg(not(windows))]
     {
         let _ = labels;
         Err("A impressão direta está disponível apenas no Windows.".into())
     }
+}
+
+// The ZD220 runs at 4 ips and does not document ^PR speed control. Limit
+// throughput to 3 ips between complete RAW jobs without changing label bytes.
+#[cfg(any(windows, test))]
+fn paced_job(
+    next: &mut Option<std::time::Instant>,
+    labels: &[Vec<u8>],
+    now: impl Fn() -> std::time::Instant,
+    sleep: impl FnOnce(std::time::Duration),
+    send: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if let Some(deadline) = *next {
+        let delay = deadline.saturating_duration_since(now());
+        if !delay.is_zero() {
+            sleep(delay);
+        }
+    }
+    // ^LL is the length in dots. Assume 150 mm for labels with no usable length.
+    let dots: u32 = labels
+        .iter()
+        .map(|label| {
+            label
+                .split(|&b| b == b'^')
+                .filter_map(|cmd| cmd.strip_prefix(b"LL"))
+                .filter_map(|arg| {
+                    let length = arg.split(|&b| b == b',').next()?.trim_ascii();
+                    std::str::from_utf8(length).ok()?.parse::<u32>().ok()
+                })
+                .rfind(|length| (1..=8000).contains(length))
+                .unwrap_or(1200)
+        })
+        .sum();
+    // Base each interval on the actual start so slow jobs never cause catch-up bursts.
+    *next = Some(now() + std::time::Duration::from_secs_f64(f64::from(dots) / (203.0 * 3.0)));
+    send()
 }
 
 #[cfg(any(windows, test))]
@@ -729,6 +778,45 @@ foreach ($png in $printPages) {{ [Console]::WriteLine([Convert]::ToBase64String(
         fn close(self) -> bool {
             self.record("close")
         }
+    }
+
+    #[test]
+    fn zebra_paces_complete_jobs_without_changing_bytes_or_replaying_failures() {
+        use std::cell::Cell;
+        use std::time::{Duration, Instant};
+        let clock = Cell::new(Instant::now());
+        let start = clock.get();
+        let mut next = None;
+        let wait = |delay| clock.set(clock.get() + delay);
+        let printer = MockPrinter::default();
+        let labels = vec![LABEL.as_bytes().to_vec(); 5];
+        paced_job(
+            &mut next,
+            &labels,
+            || clock.get(),
+            wait,
+            || print_raw(&printer, &labels),
+        )
+        .unwrap();
+        assert_eq!(clock.get(), start);
+        assert_eq!(printer.data.take(), labels);
+        clock.set(start + Duration::from_secs(1));
+        let short = vec![b"^XA^LL609,Y^FD1^FS^XZ".to_vec()];
+        paced_job(&mut next, &short, || clock.get(), wait, || Ok(())).unwrap();
+        assert_eq!(clock.get() - start, Duration::from_secs_f64(6000.0 / 609.0));
+        assert_eq!(next.unwrap() - clock.get(), Duration::from_secs(1));
+        let late = clock.get() + Duration::from_secs(20);
+        clock.set(late);
+        let result = paced_job(
+            &mut next,
+            &short,
+            || clock.get(),
+            wait,
+            || Err("fila".into()),
+        );
+        assert_eq!(result, Err("fila".into()));
+        assert_eq!(clock.get(), late);
+        assert_eq!(next, Some(late + Duration::from_secs(1)));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { zebraJobSize } from '../../lib/printLimits';
 import type { Box, Item, Shipment } from './types';
 
 export const titles = {
@@ -84,7 +85,7 @@ export async function enqueue(job: Job, start: number, end: number,
   while (start < end && current()) {
     const pages: string[] = [];
     let size = 0;
-    while (start + pages.length < end && pages.length < (label ? 50 : 10)) {
+    while (start + pages.length < end && pages.length < (label ? zebraJobSize : 10)) {
       const page = job.page(start + pages.length);
       if (!page || page.length > 8 * 1024 * 1024) throw Error('Arquivo inválido ou acima do limite de impressão.');
       if (size + page.length > limit) break;
