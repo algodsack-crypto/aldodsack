@@ -5,7 +5,7 @@ import { collectFull } from './full-api.ts';
 import { collectSales,dayOf,type Cursor } from './full-orders.ts';
 import { shipmentSchedule } from './agenda.ts';
 
-type State=Cursor & {offset?:number;lastOps?:string;lastListing?:string;lastInventory?:string;reportDay?:string};
+type State=Cursor & {offset?:number;lastOps?:string;opsByCode?:Record<string,string>;lastListing?:string;lastInventory?:string;reportDay?:string};
 export async function syncFull(db:Database,org:string,account:string,cycle:string,seller:string,
   api:(path:string)=>Promise<Response>,state:State) {
   const now=Date.now(),today=dayOf(now),yesterday=dayOf(now-86400000);
@@ -19,13 +19,19 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
   const listings=await db`select l.external_listing_id id from public.listings l
     where (l.organization_id,l.channel,l.account_id)=(${org},'ML',${account})
     order by l.external_listing_id<=${state.lastListing??''},l.external_listing_id limit 60`;
-  const inventory=await db`select i.inventory from ml_private.full_items i
-    where i.org=${org} and i.account=${account} and i.inventory is not null
-    group by i.inventory order by i.inventory<=${state.lastInventory??''},i.inventory limit 16`;
+  const inventory=await db`select i.inventory from (
+    select inventory from ml_private.full_stock where org=${org} and account=${account}
+    union select inventory from ml_private.full_items where org=${org} and account=${account} and inventory is not null
+    ) i order by i.inventory<=${state.lastInventory??''},i.inventory limit 16`;
+  const prior=state.opsByCode??{};
+  const start=dayOf(now-14*86400000);
+  const since=inventory.length<16?start:inventory.reduce((date,row)=>{
+    const last=prior[row.inventory];
+    return !last||last<dayOf(now-50*86400000)?(date<start?date:start):last<date?last:date;
+  },yesterday);
   const collected=await collectFull({seller,get,listings:listings.map(r=>r.id),
     inventories:inventory.map(r=>r.inventory),discover:true,offset:state.offset??0,
-    since:state.lastOps&&state.lastOps<yesterday&&state.lastOps>=dayOf(now-50*86400000)?state.lastOps:
-      state.lastOps?yesterday:dayOf(now-7*86400000),today,scroll:null});
+    since,today,scroll:null});
   const sales=stopped?{orders:[],next:state,errors:[]}:await collectSales(seller,get,state,now);
   const errors=new Set([...collected.errors,...sales.errors]);
   const next:State={...sales.next,offset:collected.offset};
@@ -34,7 +40,11 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
     next.lastListing=listings.at(-1)?.id??'';
     next.lastInventory=inventory.at(-1)?.inventory??'';
   }
-  if(!stopped&&!collected.errors.some(e=>e.startsWith('operations:')))next.lastOps=today;
+  if(!stopped&&!collected.errors.some(e=>e.startsWith('operations:'))){
+    next.lastOps=today;
+    next.opsByCode={...prior};
+    for(const row of collected.stocks)next.opsByCode[row.inventory]=today;
+  }
   const {items,plans,stocks,operations}=collected;
   const unique=<T>(rows:T[],key:(row:T)=>string)=>Array.from(new Map(rows.map(row=>[key(row),row])).values());
   // Persist one validated batch, never zero out a SKU after a failed read.

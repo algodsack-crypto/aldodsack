@@ -195,3 +195,18 @@ test('falhas HTTP das páginas não expõem corpo nem anulam as demais consultas
   assert.deepEqual(r.errors,['plans:503','operations:400']);
   assert.doesNotMatch(JSON.stringify(r),/privado/);
 });
+
+test('rotina do servidor consulta movimentos dos inventários confirmados, inclusive no scroll',async()=>{
+  let pages=0;
+  const r=await run({discover:true,inventories:['ABC123','XYZ456']},(path,params)=>{
+    if(path.startsWith('/inventories/'))return stock(path.split('/')[2]);
+    if(path===operations){
+      assert.equal(params.get('inventory_id'),'ABC123,XYZ456');
+      return pages++?movements([{...inbound,id:456,inventory_id:'XYZ456'}]):movements([inbound],'next');
+    }
+  });
+  assert.deepEqual(r.errors,[]);
+  assert.deepEqual(r.operations.map(m=>m.id),['123','456']);
+  const empty=await run({discover:true});
+  assert.ok(!empty.paths.some(path=>path.startsWith(operations)));
+});

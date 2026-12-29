@@ -82,7 +82,9 @@ function stock(body:unknown,inventory:string):Full['stocks'][number]{
   for(const entry of list(data.not_available_detail??[])){
     const {status,quantity}=object(entry);
     check(typeof status==='string' && /^[a-z][a-zA-Z_]{0,63}$/.test(status) && !(status in details));
-    details[status]=count(quantity);
+    const key=status==='damage'?'damaged':status;
+    check(!(key in details));
+    details[key]=count(quantity);
   }
   return {inventory,total,available,unavailable,details};
 }
@@ -208,19 +210,26 @@ export async function collectFull(input:Input):Promise<Full>{
     fail('operations','invalid');
     return output;
   }
+  // Only request movements of inventory codes confirmed by the seller's stock endpoint.
   // A scroll expires after five minutes, so finish paging in this invocation.
+  const codes=output.stocks.map(s=>s.inventory);
+  if(input.discover&&!codes.length)return output;
   for(let n=0;n<6&&!stopped;n++){
     const params=new URLSearchParams({seller_id:seller,date_from:since,date_to:today,limit:'1000'});
+    if(codes.length)params.set('inventory_id',codes.join(','));
     if(output.scroll)params.set('scroll',output.scroll);
-    const previous=output.scroll;
     await request('operations','/stock/fulfillment/operations/search?'+params,body=>{
-    const page=object(body), paging=object(page.paging), next=paging.scroll, rows=list(page.results);
-    check((next===null||typeof next==='string') && rows.length<=1000);
-    if(paging.total!==undefined)check(count(paging.total)>=rows.length);
-    for(const row of rows)parse('operations',()=>output.operations.push(operation(row,seller)));
-    output.scroll=next||null;
+      const page=object(body), paging=object(page.paging), next=paging.scroll, rows=list(page.results);
+      check((next===null||typeof next==='string') && rows.length<=1000);
+      if(paging.total!==undefined)check(count(paging.total)>=rows.length);
+      for(const row of rows)parse('operations',()=>{
+        const movement=operation(row,seller);
+        check(!codes.length||codes.includes(movement.inventory));
+        output.operations.push(movement);
+      });
+      output.scroll=next||null;
     });
-    if(!output.scroll||previous===output.scroll||output.errors.some(e=>e.startsWith('operations:')))break;
+    if(!output.scroll||output.errors.some(e=>e.startsWith('operations:')))break;
   }
   if(output.scroll&&!output.errors.some(e=>e.startsWith('operations:')))fail('operations','partial');
   return output;
