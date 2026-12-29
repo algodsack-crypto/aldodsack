@@ -156,3 +156,16 @@ it('distingue folhas físicas, documentos e posições e permite excluir somente
   fireEvent.click(confirmButton());
   expect(onConfirm).toHaveBeenCalledWith(false);
 });
+
+it('a confirmação conjunta exibe folhas e etiquetas e aguarda o PDF real da Brother',()=>{
+  const onConfirm=vi.fn();
+  render(<DispatchPreview preview={{...preview,kind:'both',printer:'Zebra + Brother',verified:true,
+    image,from:0,total:12,sheetFrom:0,sheetTotal:2,danfes:12,progress:''}} onConfirm={onConfirm} onCancel={vi.fn()}/>);
+  expect(screen.getByText('24 folhas ZPL II')).toBeTruthy();
+  expect(screen.getByText('Folhas A4')).toBeTruthy();
+  expect(confirmButton().disabled).toBe(true);
+  fireEvent.load(screen.getByRole('img',{name:/Página 1 de 2/}));
+  expect(screen.getByText(/O lote será encerrado/)).toBeTruthy();
+  fireEvent.click(confirmButton());
+  expect(onConfirm).toHaveBeenCalledWith(true);
+});

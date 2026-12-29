@@ -286,7 +286,7 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
   const pendingCount=totals.get(chosenDay)?.size??0;
   const dispatchedCount=dispatched??0;
   const dayCount=dispatchedCount+pendingCount;
-  const printing=useDispatchPrint(organizationId,chosenDay,byDay.get(chosenDay)??[],agenda,query,labelFilter,selected,orders,active&&!queueError);
+  const printing=useDispatchPrint(organizationId,chosenDay,byDay.get(chosenDay)??[],agenda,query,labelFilter,selected,orders,active&&!queueError,()=>setSelected([]));
   const dayOrders=searchSales(byDay.get(chosenDay)??[],agenda,query,labelFilter)
     .sort((left,right)=>{
       // Selecting a checkbox must not move rows to a different page mid-selection.
@@ -410,12 +410,26 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
       <button disabled={!selectedRows.length||refreshing||invoiceBusy||printing.busy} onClick={()=>void invoiceAction('emit')}>Emitir NF-e selecionadas</button>
       <button title="Salvar arquivo .zpl sem imprimir. O Mercado Livre pode marcar as etiquetas como impressas."
         disabled={printing.disabled||invoiceBusy||refreshing||queueError} onClick={()=>void printing.downloadZpl()}>Baixar Etiquetas</button>
-      <button title="Zebra ZD220 · ZPL II" disabled={printing.disabled||invoiceBusy||refreshing||queueError}
-        onClick={()=>void printing.print('label')}>Imprimir etiquetas</button>
-      <button title="Brother DCP-T530DW" disabled={printing.disabled||invoiceBusy||refreshing||queueError}
-        onClick={()=>void printing.print('sheet')}>Imprimir folhas</button></div>
+      {printing.lot?.remaining?.length?<button disabled={printing.disabled||invoiceBusy||refreshing||queueError}
+        onClick={()=>void printing.print('both')}>Retomar impressão pendente</button>:<>
+        <button title="Zebra ZD220 · ZPL II" disabled={printing.disabled||invoiceBusy||refreshing||queueError}
+          onClick={()=>void printing.print('label')}>Imprimir etiquetas</button>
+        <button title="Brother DCP-T530DW" disabled={printing.disabled||invoiceBusy||refreshing||queueError}
+          onClick={()=>void printing.print('sheet')}>Imprimir folhas</button>
+        <button disabled={printing.disabled||invoiceBusy||refreshing||queueError}
+          onClick={()=>void printing.print('both')}>Imprimir nas duas</button>
+      </>}</div>
     {printing.hint&&<div className="toolbar fiscal-print">
       <strong>{printing.hint}</strong>
+      {!printing.lot&&printing.lastLot?.id&&<>
+        <span>Último lote · {printing.lastLot.keys.length} envio(s)</span>
+        {printing.lastLot.label===0&&<button disabled={printing.busy||!printing.loaded||invoiceBusy||refreshing||queueError}
+          onClick={()=>printing.reopen('label')}>Imprimir etiquetas do último lote</button>}
+        {printing.lastLot.sheet===0&&<button disabled={printing.busy||!printing.loaded||invoiceBusy||refreshing||queueError}
+          onClick={()=>printing.reopen('sheet')}>Imprimir folhas do último lote</button>}
+        <button className="secondary" disabled={printing.busy||invoiceBusy||refreshing||queueError}
+          onClick={()=>printing.reopen()}>Reabrir último lote</button>
+      </>}
       {printing.lot&&<>
         <button disabled={printing.busy} onClick={printing.clear}>Encerrar lote</button>
         {printing.lot.uncertain&&!printing.busy?<div role="alert">
@@ -430,7 +444,7 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
             <label>Posição no lote<input type="number" min="1" max={printing.lot.keys.length}
               value={printing.individual} onChange={event=>printing.setIndividual(event.target.value)}/></label>
             {(['label','sheet'] as const).map(kind=><button key={kind} type="button"
-              disabled={printing.disabled||invoiceBusy||refreshing||!Number.isInteger(Number(printing.individual))||
+              disabled={printing.disabled||!!printing.lot?.remaining?.length||invoiceBusy||refreshing||!Number.isInteger(Number(printing.individual))||
                 Number(printing.individual)<1||Number(printing.individual)>printing.lot!.keys.length}
               onClick={()=>void printing.print(kind,Number(printing.individual))}>
               {kind==='label'?'Reimprimir etiqueta':'Reimprimir folha'}</button>)}

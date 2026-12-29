@@ -9,10 +9,12 @@ import { fiscalRead } from './useFiscalPoll';
 
 type Lot=PrintLot & {
   id?:string; products?:string[]; pagination?:number[][];
-  pending?:{kind:PrintKind;from:number;end:number;single?:number};
+  remaining?:PrintKind[];
+  pending?:{kind:PrintKind;from:number;end:number;single?:number;final?:boolean};
   jobs?:{kind:PrintKind;from:number;end:number;single?:number;at:string;manual?:boolean}[];
 };
-type Preview = DispatchPreviewData & {id:number;key:string;pages?:string[];documents?:(ShippingDocument|undefined)[];plan:Lot};
+type Output={kind:PrintKind;pages:string[];from:number;documents:(ShippingDocument|undefined)[]};
+type Preview = DispatchPreviewData & {id:number;key:string;outputs?:Output[];plan:Lot};
 function signature(parcel:Parcel){
   return JSON.stringify([parcel.shipment,parcel.mixed,parcel.rows.map(r=>[
     r.external_order_id,productList((parcel.lines??[]).filter(line=>line.order_id===r.id)),
@@ -32,11 +34,13 @@ function savedLot(key:string):Lot|undefined{
 }
 
 export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Record<string,AgendaResult>,
-  query:string,filter:LabelState|'',selected:string[],revision:Order[],active=true){
-  const key=storageKey(org,day);
+  query:string,filter:LabelState|'',selected:string[],revision:Order[],active=true,onClosed?:()=>void){
+  const key=storageKey(org,day),historyKey=key+'/last';
   const [lots,setLots]=useState<Record<string,Lot|undefined>>({});
   const lot=useMemo(()=>lots[key]??savedLot(key),[lots,key]);
 
+  const lastLot=useMemo(()=>lots[historyKey]??savedLot(historyKey),[lots,historyKey]);
+  const followup=useRef<{key:string;kind:PrintKind;id:string}|undefined>(undefined);
   const [sending,setSending]=useState(false);
   const [preview,setPreview]=useState<Preview>();
   const generation=useRef(0);
@@ -135,6 +139,47 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     return save({...lot,id:crypto.randomUUID(),members,keys:printable.map(p=>p.key),products:signatures,
       label:lot?.label??0,sheet:lot?.sheet??0,reverse:false});
   }
+  function archive(completed:Lot){
+    assertCurrent();
+    try{
+      localStorage.setItem(historyKey,JSON.stringify(completed));
+      localStorage.removeItem(key);
+    }catch{throw Error('Falha ao arquivar o lote. Confira a fila do Windows antes de repetir.')}
+    expected=undefined;
+    setLots(previous=>({...previous,[key]:undefined,[historyKey]:completed}));
+    setIndividual('');
+    onClosed?.();
+    return completed;
+  }
+
+  // Older releases left completed lots active. Recover only confirmed work,
+  // never a download, an incomplete run or a lot explicitly reopened by the user.
+  useEffect(()=>{
+    if(!active||busy||!lot?.id||lot.id===lastLot?.id||invalid||lot.pending||lot.uncertain||lot.remaining||
+      !lot.jobs?.length||!lot.pagination?.length||(!lot.label&&!lot.sheet)||
+      (lot.label&&lot.label!==lot.keys.length)||(lot.sheet&&lot.sheet!==lot.pagination.length))return;
+    try{
+      archive(lot);
+      setMessage('Lote anterior concluído e encerrado. Histórico disponível no último lote.');
+    }catch(error){setMessage((error as Error).message)}
+  },[active,busy,lot,lastLot,invalid,key]);
+
+  function reopen(kind?:PrintKind){
+    if(lot||busy||running.current||!lastLot?.id||!active)return;
+    try{
+      if(JSON.stringify(savedLot(historyKey))!==JSON.stringify(lastLot))throw Error('O último lote mudou. Reabra a fila.');
+      save(lastLot);
+      if(kind)followup.current={key,kind,id:lastLot.id};
+      setMessage('Último lote reaberto na ordem original.');
+    }catch(error){setMessage((error as Error).message)}
+  }
+  useEffect(()=>{
+    const request=followup.current;
+    if(!request)return;
+    followup.current=undefined;
+    if(request.key===key&&request.id===lot?.id&&!disabled)void print(request.kind);
+  },[key,lot,disabled]);
+
   function clear(){
     if(busy||running.current||!window.confirm('Encerrar o lote fixo? A ordem pode mudar no próximo lote. Confira se já enviou as etiquetas e as folhas às impressoras.'))return;
     try{assertCurrent();localStorage.removeItem(key)}
@@ -160,17 +205,28 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       throw Error('A paginação da Brother mudou. Confira o lote antes de imprimir.');
     return plan.pagination?plan:save({...plan,pagination});
   }
-  async function print(kind:PrintKind,number?:number){
+  async function print(request:PrintKind|'both',number?:number){
     if(running.current||disabled||lot?.uncertain)return;
-    if(number!==undefined&&(!Number.isSafeInteger(number)||number<1||number>printable.length))return;
+    if(number!==undefined&&(request==='both'||!Number.isSafeInteger(number)||number<1||number>printable.length))return;
+    // A retry must not repeat a destination that already accepted its entire part.
+    const remaining=lot?.remaining;
+    const kind=remaining?.length===1?remaining[0]:request;
+    if(remaining?.length&&(number!==undefined||(request!=='both'&&(remaining.length>1||request!==kind)))){
+      setMessage('Conclua a impressão pendente antes de iniciar outra.');
+      return;
+    }
+    const targets:PrintKind[]=kind==='both'?['label','sheet']:[kind];
     const id=++generation.current;
     const current=()=>mounted.current&&id===generation.current;
     setMessage('');
     let plan:Lot;
     try{plan=freeze();assertCurrent()}catch(e){setMessage((e as Error).message);return}
-    const reprint=number!==undefined||!!plan[kind]||kind==='label'&&
-      printable.some(p=>p.rows.some(r=>labelState(agenda[r.id])==='printed'));
-    const base={id,key,plan,kind,day,printer:printers[kind],count:printable.length,reprint,individual:number};
+    const previousKeys=new Set(lastLot?.keys);
+    const reprint=number!==undefined||targets.some(target=>plan[target]>0)||
+      (kind!=='sheet'&&printable.some(p=>p.rows.some(r=>labelState(agenda[r.id])==='printed')))||
+      (lastLot!==undefined&&targets.some(target=>lastLot[target]>0)&&printable.some(p=>previousKeys.has(p.key)));
+    const base={id,key,plan,kind,day,printer:targets.map(target=>printers[target]).join(' + '),
+      count:printable.length,reprint,individual:number};
     const progress=(value:string)=>{if(current())setPreview({...base,progress:value})};
     progress(kind==='label'?'Preparando etiquetas ZPL II…':'Preparando prévia…');
     try{
@@ -178,17 +234,23 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       const pair=await prepareDispatch(org,kind,printable,current,progress,single);
       if(!current())return;
       plan=checkPagination(plan,pair.positions);
-      const pages=kind==='label'?(single===undefined?pair.labels:[pair.labels[single]]):pair.sheets;
-      const documents=kind==='sheet'?[]:single===undefined?pair.documents:[pair.documents[single]];
-      const total=pages.length;
-      const from=number!==undefined||plan[kind]===total?0:plan[kind];
-      if(!total||from>=total)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
-      const image=kind==='sheet'?await pdfPreview(pages[from]):undefined;
-      if(kind==='sheet'&&!image)throw Error('Não foi possível gerar a prévia.');
+      const outputs=targets.map(target=>{
+        const pages=target==='sheet'?pair.sheets:single===undefined?pair.labels:[pair.labels[single]];
+        const documents=target==='sheet'?[]:single===undefined?pair.documents:[pair.documents[single]];
+        const from=single!==undefined||plan[target]===pages.length?0:plan[target];
+        if(!pages.length||from>=pages.length||target==='label'&&documents.length!==pages.length)
+          throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
+        return {kind:target,from,pages,documents};
+      });
+      const {from,pages,documents}=outputs[0];
+      const sheet=outputs.find(output=>output.kind==='sheet');
+      const image=sheet?await pdfPreview(sheet.pages[sheet.from]):undefined;
+      if(sheet&&!image)throw Error('Não foi possível gerar a prévia.');
       const extras=documents.slice(from);
       const declarations=extras.filter(d=>d?.kind==='declaration').length;
       const danfes=extras.filter(d=>d?.kind==='danfe').length;
-      if(current())setPreview({...base,plan,from,total,image,pages,documents,declarations,danfes,progress:'',verified:true});
+      if(current())setPreview({...base,plan,from,total:pages.length,image,outputs,declarations,danfes,
+        sheetFrom:sheet?.from,sheetTotal:sheet?.pages.length,progress:'',verified:true});
     }catch(error){
       if(current())setPreview({...base,progress:'',error:typeof error==='string'?error:
         error instanceof Error?error.message:'Não foi possível preparar a impressão.'});
@@ -197,8 +259,12 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
 
   function settle(plan:Lot,manual=false){
     const job=plan.pending!;
-    return save({...plan,...(job.single===undefined?{[job.kind]:job.end}:{}),
-      uncertain:undefined,pending:undefined,jobs:[...(plan.jobs??[]),{...job,at:new Date().toISOString(),manual}]});
+    const final=job.final??(job.single!==undefined||job.end===(job.kind==='label'?plan.keys.length:plan.pagination?.length));
+    const remaining=final?plan.remaining?.filter(kind=>kind!==job.kind):plan.remaining;
+    const next={...plan,...(job.single===undefined?{[job.kind]:job.end}:{}),
+      remaining:remaining?.length?remaining:undefined,uncertain:undefined,pending:undefined,
+      jobs:[...(plan.jobs??[]),{...job,at:new Date().toISOString(),manual}]};
+    return final&&!remaining?.length?archive(next):save(next);
   }
   function resolveJob(queued:boolean){
     if(!lot?.uncertain||busy||running.current||!window.confirm(queued?
@@ -206,38 +272,37 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     try{
       if(queued&&lot.pending)settle(lot,true);
       else save({...lot,uncertain:undefined,pending:undefined});
-      setMessage('Conferência registrada. Nenhuma impressão foi iniciada.');
+      setMessage(expected?'Conferência registrada. Nenhuma impressão foi iniciada.':'Conferência registrada. Lote encerrado.');
     }catch(e){setMessage((e as Error).message)}
   }
   async function confirmPrint(includeDanfe=true){
-    if(!active||running.current||!preview?.verified||(preview.kind==='sheet'&&!preview.image)||preview.id!==generation.current||
-      !preview.pages||preview.from===undefined||!preview.total||preview.key!==key||changed>=0||!loaded||
-      JSON.stringify(preview.plan)!==JSON.stringify(lot))return;
-    const {kind,from,total,pages,individual:single}=preview;
-    const documents=(preview.documents??[]).map(doc=>doc?.kind==='danfe'&&!includeDanfe?undefined:doc);
+    if(!active||running.current||!preview?.verified||(preview.kind!=='label'&&!preview.image)||preview.id!==generation.current||
+      !preview.outputs?.length||preview.key!==key||changed>=0||!loaded||JSON.stringify(preview.plan)!==JSON.stringify(lot))return;
+    const {outputs,individual:single}=preview;
     running.current=true;
     const token=++generation.current;
     setPreview(undefined);
     setSending(true);
-    setMessage('Verificando '+printers[kind]+'…');
+    setMessage('Verificando '+preview.printer+'…');
     try{
       assertCurrent();
-      const destination=kind==='sheet'?'sheet_pdf':'label';
-      await printer(destination,[]);
+      for(const {kind} of outputs)await printer(kind==='sheet'?'sheet_pdf':'label',[]);
       let next=preview.plan;
-      const size=batchSize(kind);
-      for(let i=from;i<total;){
-        if(!mounted.current||token!==generation.current)return;
-        if(pages.length!==total||kind==='label'&&documents.length!==total)throw Error('Lote incompleto. Confira os envios.');
-        const {end,chunk}=printChunk(pages,documents,i,size);
-        next=save({...next,uncertain:kind,pending:{kind,from:i,end,single}});
-        setMessage(printers[kind]+' · '+(single?'posição '+position(single):'enviando '+(i+1)+' a '+end+' de '+total));
-        await printer(destination,chunk);
-        next=settle(next);
-        i=end;
+      for(const [index,output] of outputs.entries()){
+        const {kind,from,pages}=output;
+        const documents=output.documents.map(doc=>doc?.kind==='danfe'&&!includeDanfe?undefined:doc);
+        const remaining=single===undefined?outputs.slice(index).map(item=>item.kind):undefined;
+        for(let i=from;i<pages.length;){
+          if(!mounted.current||token!==generation.current)return;
+          const {end,chunk}=printChunk(pages,documents,i,batchSize(kind));
+          next=save({...next,remaining,uncertain:kind,pending:{kind,from:i,end,single,final:end===pages.length}});
+          setMessage(printers[kind]+' · '+(single?'posição '+position(single):'enviando '+(i+1)+' a '+end+' de '+pages.length));
+          await printer(kind==='sheet'?'sheet_pdf':'label',chunk);
+          next=settle(next);
+          i=end;
+        }
       }
-      const unit=kind==='label'?(total-from===1?'envio em ZPL II':'envios em ZPL II'):(total-from===1?'página':'páginas');
-      setMessage(printers[kind]+' · '+(single?'posição '+position(single):total-from+' '+unit)+' na fila de impressão.');
+      setMessage(preview.printer+' · '+(single?'Posição '+position(single):'Impressão')+' enviada à fila do Windows. Lote encerrado.');
     }catch(error){
       setMessage(typeof error==='string'?error:error instanceof Error?error.message:'Falha ao imprimir. Confira a fila do Windows.');
     }finally{running.current=false;setSending(false)}
@@ -271,6 +336,6 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       setMessage(error instanceof Error?error.message:'Falha ao baixar o lote ZPL II.');
     }finally{running.current=false;setSending(false)}
   }
-  return {...plan,positions,tablePositions,groups,lot,downloadZpl,hint,disabled:disabled||!!lot?.uncertain,busy,message,print,preview,
+  return {...plan,positions,tablePositions,groups,lot,lastLot,reopen,downloadZpl,hint,disabled:disabled||!!lot?.uncertain,busy,message,print,preview,
     cancelPreview,confirmPrint,clear,loaded,individual,setIndividual,resolveJob};
 }
