@@ -21,17 +21,17 @@ function plan(list:ReturnType<typeof sale>[],extra:DispatchItem[]=[],keys:string
   return rankDispatch(list.map(i=>i.order),agenda,[...list.map(i=>i.item),...extra],{keys,label:0,sheet:0,reverse:false});
 }
 
-it('ordena por unidades vendidas e exclui todas as linhas dos mistos da soma por produto',()=>{
+it('ordena por unidades vendidas e inclui as unidades dos mistos sem deslocar os pacotes do fim',()=>{
   const list=[sale('1','Azul',55),sale('2','Areia',1),sale('3','Areia',2),
     sale('4','Cinza',1,'9'),sale('5','Areia',99,'9'),sale('6','Vinho')];
   const {parcels,index}=plan(list,[sale('6','Vinho').item]);
-  expect(parcels.map(p=>p.shipment)).toEqual(['1','2','3','6','9']);
-  expect(parcels.map(p=>p.count)).toEqual([55,3,3,2,0]);
+  expect(parcels.map(p=>p.shipment)).toEqual(['2','3','1','6','9']);
+  expect(parcels.map(p=>p.count)).toEqual([102,102,55,2,0]);
   expect(index.get('6')?.units).toBe(2);
   expect(index.get('4')).toBe(index.get('5'));
   expect(index.get('4')).toMatchObject({mixed:true,units:100,product:'',ready:true});
   const frozen=plan([...list,sale('7','Vinho',100)],[],parcels.map(p=>p.key));
-  expect(frozen.parcels.map(p=>p.shipment)).toEqual(['1','2','3','6','9','7']);
+  expect(frozen.parcels.map(p=>p.shipment)).toEqual(['2','3','1','6','9','7']);
 });
 
 it('mantém 33 envios para 35 pedidos na mesma ordem no A4 e na Zebra',async()=>{
@@ -42,7 +42,7 @@ it('mantém 33 envios para 35 pedidos na mesma ordem no A4 e na Zebra',async()=>
   expect(index.size).toBe(35);
   expect(new Set(parcels.map(p=>p.shipment)).size).toBe(33);
   expect(parcels.map(p=>p.number)).toEqual(Array.from({length:33},(_,i)=>i+1));
-  expect(parcels[12]).toMatchObject({shipment:'13',count:34,units:3,mixed:false});
+  expect(parcels[12]).toMatchObject({shipment:'13',count:35,units:3,mixed:false});
   expect(parcels[12].rows.map(row=>row.external_order_id)).toEqual(['ML-13','ML-34']);
   expect(parcels[12].lines).toEqual([list[12].item,list[33].item]);
   expect(parcels.at(-1)).toMatchObject({shipment:'17',mixed:true,count:0,units:9});
@@ -77,7 +77,7 @@ it('soma por SKU e variação e conserva a chave original para conferir cada lin
   const list=[sale('1',a,2),sale('2','sku:EXT:ml:loja:MLB2:12',3),sale('3',b,4),
     sale('4',a),sale('5','ml:loja:MLB3:'),sale('6','ml:loja:MLB4:')];
   const {parcels,index}=plan(list,[sale('4',b).item]);
-  expect(parcels.map(p=>p.count)).toEqual([5,5,4,1,1,0]);
+  expect(parcels.map(p=>p.count)).toEqual([6,6,5,1,1,0]);
   expect(index.get('1')?.lines).toEqual([list[0].item]);
   expect(index.get('4')?.mixed).toBe(true);
   expect(plan([sale('4',b)],[sale('4',a).item]).index.get('4')?.lines).toEqual(index.get('4')?.lines);

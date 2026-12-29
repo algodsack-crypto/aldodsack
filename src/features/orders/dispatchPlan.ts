@@ -62,7 +62,8 @@ export function rankDispatch(rows:Order[],agenda:Record<string,AgendaResult>,ite
     const products=complete?contents.map(productKey):[];
     const mixed=products.some(key=>key!==products[0]);
     const product=mixed?'':products[0]??'';
-    if(product)counts.set(product,(counts.get(product)??0)+units);
+    // Mixed shipments contribute to daily demand, but occupy just one position at the end.
+    products.forEach((sku,i)=>counts.set(sku,(counts.get(sku)??0)+contents[i].quantity));
     const sku=product.startsWith('sku:')?product.slice(4).replace(/:(?:ml:)?[^:]*$/,''):'';
     const title=!complete?'Produto a conferir':mixed?'Pedido misto':contents[0].title+(sku?' · '+sku:'');
     parcels.push({key,shipment,rows:group,lines:complete?contents:[],number:0,product,count:0,title,mixed,

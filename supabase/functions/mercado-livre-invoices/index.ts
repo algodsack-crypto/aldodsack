@@ -326,7 +326,7 @@ Deno.serve(async request=>{
       return db`select x.id as order_id,coalesce('sku:'||v.sku||':'||v.id,
           coalesce('sku:'||coalesce(nullif(btrim(x.sku),''),nullif(btrim(lv.external_sku),''),
             case when x."variationId"='' then nullif(btrim(item.payload->>'sku'),'')
-            else (select nullif(btrim(variant->>'sku),'') from jsonb_array_elements(
+            else (select nullif(btrim(variant->>'sku'),'') from jsonb_array_elements(
               case when jsonb_typeof(item.payload->'variants')='array' then item.payload->'variants' end) variant
               where variant->>'id'=x."variationId" limit 1) end)||':','')||'ml:'||${account}::text||':'||x."listingId"||':'||x."variationId") as product_key,
           coalesce(p.name,nullif(x.title,''),x."listingId") as title,x.quantity
