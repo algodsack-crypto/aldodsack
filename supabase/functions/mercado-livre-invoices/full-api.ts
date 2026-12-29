@@ -1,5 +1,5 @@
 type Input = {
-  seller:string; get:(path:string)=>Promise<Response>; listings:string[]; inventories:string[]; discover?:boolean;
+  seller:string; get:(path:string)=>Promise<Response>; listings:string[]; inventories:string[]; discover?:boolean; operationCount?:number;
   offset:number; since:string; today:string; scroll:string|null;
 };
 type Full = {
@@ -212,10 +212,11 @@ export async function collectFull(input:Input):Promise<Full>{
   }
   // Only request movements of inventory codes confirmed by the seller's stock endpoint.
   // A scroll expires after five minutes, so finish paging in this invocation.
-  const codes=output.stocks.map(s=>s.inventory);
+  const codes=output.stocks.slice(0,input.operationCount).map(s=>s.inventory);
+  if(input.operationCount===0){fail('operations',429);return output;}
   if(input.discover&&!codes.length)return output;
   for(let n=0;n<6&&!stopped;n++){
-    const params=new URLSearchParams({seller_id:seller,date_from:since,date_to:today,limit:'1000'});
+    const params=new URLSearchParams({seller_id:seller,date_from:since,date_to:today,limit:'100'});
     if(codes.length)params.set('inventory_id',codes.join(','));
     if(output.scroll)params.set('scroll',output.scroll);
     await request('operations','/stock/fulfillment/operations/search?'+params,body=>{

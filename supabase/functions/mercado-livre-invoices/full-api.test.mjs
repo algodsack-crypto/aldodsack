@@ -131,7 +131,7 @@ test('operações por vendedor, saldo e delta distintos, referência inbound e s
   const url=new URL(r.paths[1],'https://example.invalid');
   assert.equal(url.pathname,operations);
   assert.deepEqual(Object.fromEntries(url.searchParams),{
-    seller_id:'42',date_from:input.since,date_to:input.today,limit:'1000',scroll});
+    seller_id:'42',date_from:input.since,date_to:input.today,limit:'100',scroll});
   assert.deepEqual(r.operations,[
     {id:'123',inventory:'ABC123',at:inbound.date_created,type:'INBOUND_RECEPTION',delta:3,available:11,reference:'0001'},
     {id:'124',inventory:'ABC123',at:inbound.date_created,type:'SALE_CONFIRMATION',delta:-2,available:null,reference:'444'},
@@ -209,4 +209,23 @@ test('rotina do servidor consulta movimentos dos inventários confirmados, inclu
   assert.deepEqual(r.operations.map(m=>m.id),['123','456']);
   const empty=await run({discover:true});
   assert.ok(!empty.paths.some(path=>path.startsWith(operations)));
+});
+
+test('limite do relatório não perde saldos e pausa só as operações',async()=>{
+  const opts={discover:true,inventories:['ABC123','XYZ456']};
+  for(const operationCount of [1,0]){
+    let requests=0;
+    const r=await run({...opts,operationCount},(path,params)=>{
+      if(path.startsWith('/inventories/'))return stock(path.split('/')[2]);
+      if(path===operations){
+        requests++;
+        assert.equal(params.get('inventory_id'),'ABC123');
+        assert.equal(params.get('limit'),'100');
+        return new Response(null,{status:429});
+      }
+    });
+    assert.deepEqual(r.errors,['operations:429']);
+    assert.equal(requests,operationCount);
+    assert.equal(r.stocks.length,2);
+  }
 });
