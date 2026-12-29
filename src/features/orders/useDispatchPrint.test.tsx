@@ -59,7 +59,7 @@ async function print(v:View,kind:'label'|'sheet',single?:number){
   await act(async()=>{await Promise.all([v.result.current.confirmPrint(),v.result.current.confirmPrint()])});
 }
 function spool(cmd:string,args:{page:string}){
-  return cmd==='dispatch_label_preview'?Promise.resolve(atob(args.page)):Promise.resolve();
+  return cmd==='dispatch_pdf_preview'?Promise.resolve(atob(args.page)):Promise.resolve();
 }
 beforeEach(()=>{
   vi.stubGlobal('crypto',webcrypto);
@@ -75,7 +75,10 @@ it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro b
   const v=setup(data,states);
   await ready(v);
   await act(()=>v.result.current.print('label'));
-  expect(v.result.current.preview).toMatchObject({image:'%PDF-1',count:n,verified:true});
+  expect(v.result.current.preview).toMatchObject({count:n,verified:true});
+  expect(v.result.current.preview?.image).toBeUndefined();
+  expect(native.mock.calls.some(([cmd])=>cmd==='dispatch_pdf_preview')).toBe(false);
+  expect(api.mock.calls.every(([,args])=>args.body.format==='zpl2'&&!('preview' in args.body))).toBe(true);
   expect(jobs('label')).toEqual([]);
   expect(v.result.current.lot?.keys).toHaveLength(n);
   await act(()=>v.result.current.confirmPrint());
@@ -206,14 +209,17 @@ it('bloqueia o segundo destino se os pedidos do pacote mudarem',async()=>{
   expect(v.result.current.disabled).toBe(true);
 });
 
-it('não libera nada quando falha a prévia',async()=>{
-  native.mockImplementation((cmd,args)=>cmd==='dispatch_label_preview'?Promise.reject(Error('PDF inválido')):spool(cmd,args));
+it('falha na prévia PDF bloqueia a Brother sem bloquear a Zebra',async()=>{
+  native.mockImplementation((cmd,args)=>cmd==='dispatch_pdf_preview'?Promise.reject(Error('PDF inválido')):spool(cmd,args));
   const v=setup();
   await ready(v);
-  await act(()=>v.result.current.print('label'));
+  await act(()=>v.result.current.print('sheet'));
   expect(v.result.current.preview?.error).toContain('PDF inválido');
   await act(()=>v.result.current.confirmPrint());
-  expect(jobs('label')).toEqual([]);
+  expect(jobs('sheet')).toEqual([]);
+  act(()=>v.result.current.cancelPreview());
+  await print(v,'label');
+  expect(jobs('label').flat()).toHaveLength(3);
 });
 
 it('baixa etiquetas sem imprimir nem avançar o lote',async()=>{
@@ -269,7 +275,7 @@ it('Brother entrega o mesmo PDF da prévia e mantém o lote mesmo se o ZPL da po
     expect(args.body).not.toHaveProperty('format');
     expect(args.body).not.toHaveProperty('preview');
   }
-  const pdf=native.mock.calls.find(([cmd])=>cmd==='dispatch_label_preview')![1].page;
+  const pdf=native.mock.calls.find(([cmd])=>cmd==='dispatch_pdf_preview')![1].page;
   const printed=native.mock.calls.filter(([cmd,args])=>cmd==='dispatch_print'&&args.pages.length);
   expect(printed).toHaveLength(1);
   expect(printed[0][1].kind).toBe('sheet_pdf');

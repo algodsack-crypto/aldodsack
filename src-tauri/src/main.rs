@@ -52,7 +52,7 @@ async fn dispatch_print(kind: String, pages: Vec<String>) -> Result<(), String> 
 }
 
 #[tauri::command]
-async fn dispatch_label_preview(page: String) -> Result<String, String> {
+async fn dispatch_pdf_preview(page: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || dispatch_print::preview(&page))
         .await
         .map_err(|_| "Não foi possível gerar a prévia da etiqueta.".to_string())?
@@ -96,7 +96,7 @@ fn main() {
             save_managerial_export,
             dispatch_validate,
             dispatch_print,
-            dispatch_label_preview,
+            dispatch_pdf_preview,
         ])
         .run(tauri::generate_context!())
         .expect("Não foi possível iniciar o Gerenciador E-commerce");

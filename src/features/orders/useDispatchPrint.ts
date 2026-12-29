@@ -151,7 +151,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
   useEffect(()=>{
     if(preview&&(!active||preview.key!==key||changed>=0)){
       cancelPreview();
-      if(active)setMessage('A fila mudou. Confira os envios e abra uma nova prévia.');
+      if(active)setMessage('A fila mudou. Confira os envios e prepare a impressão novamente.');
     }
   },[preview,key,changed,active]);
 
@@ -172,23 +172,22 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       printable.some(p=>p.rows.some(r=>labelState(agenda[r.id])==='printed'));
     const base={id,key,plan,kind,day,printer:printers[kind],count:printable.length,reprint,individual:number};
     const progress=(value:string)=>{if(current())setPreview({...base,progress:value})};
-    progress('Preparando prévia…');
+    progress(kind==='label'?'Preparando etiquetas ZPL II…':'Preparando prévia…');
     try{
       const single=number===undefined?undefined:number-1;
-      const first=single??(plan.label===printable.length?0:plan.label);
-      const pair=await prepareDispatch(org,kind,printable,current,progress,kind==='label'?first:undefined,single);
+      const pair=await prepareDispatch(org,kind,printable,current,progress,single);
       if(!current())return;
       plan=checkPagination(plan,pair.positions);
       const pages=kind==='label'?(single===undefined?pair.labels:[pair.labels[single]]):pair.sheets;
       const total=pages.length;
       const from=number!==undefined||plan[kind]===total?0:plan[kind];
       if(!total||from>=total)throw Error('A paginação mudou. Confira a fila e inicie outro lote.');
-      const image=await pdfPreview(kind==='label'?pair.pdf!:pages[from]);
-      if(!image)throw Error('Não foi possível gerar a prévia.');
+      const image=kind==='sheet'?await pdfPreview(pages[from]):undefined;
+      if(kind==='sheet'&&!image)throw Error('Não foi possível gerar a prévia.');
       if(current())setPreview({...base,plan,from,total,image,pages,progress:'',verified:true});
     }catch(error){
       if(current())setPreview({...base,progress:'',error:typeof error==='string'?error:
-        error instanceof Error?error.message:'Não foi possível preparar a prévia.'});
+        error instanceof Error?error.message:'Não foi possível preparar a impressão.'});
     }
   }
 
@@ -207,7 +206,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
     }catch(e){setMessage((e as Error).message)}
   }
   async function confirmPrint(){
-    if(!active||running.current||!preview?.image||!preview.verified||preview.id!==generation.current||
+    if(!active||running.current||!preview?.verified||(preview.kind==='sheet'&&!preview.image)||preview.id!==generation.current||
       !preview.pages||preview.from===undefined||!preview.total||preview.key!==key||changed>=0||!loaded||
       JSON.stringify(preview.plan)!==JSON.stringify(lot))return;
     const {kind,from,total,pages,individual:single}=preview;

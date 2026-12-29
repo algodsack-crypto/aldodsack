@@ -12,7 +12,7 @@ const preview: DispatchPreviewData = {
 const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg==';
 const confirmButton = () => screen.getByRole<HTMLButtonElement>('button', { name: /Confirmar/ });
 
-it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => {
+it('Zebra confirma somente após validar os arquivos, sem imagem nem prévia', () => {
   const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
   const { rerender } = render(<DispatchPreview preview={preview} {...actions} />);
   expect(screen.getByRole('dialog', { name: /etiquetas/i }).getAttribute('aria-modal')).toBe('true');
@@ -24,44 +24,32 @@ it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => 
   expect(screen.queryByRole('img')).toBeNull();
   expect(confirmButton().disabled).toBe(true);
 
-  rerender(<DispatchPreview preview={{ ...preview, image, from: 0, total: 12 }} {...actions} />);
-  const page = screen.getByRole('img', { name: /etiqueta/i });
-  expect(page.getAttribute('src')).toBe('data:image/png;base64,' + image);
-  expect(screen.getByText('Envio 1 de 12')).toBeTruthy();
+  rerender(<DispatchPreview preview={{ ...preview, from: 0, total: 12 }} {...actions} />);
   fireEvent.click(confirmButton());
   expect(actions.onConfirm).not.toHaveBeenCalled();
-  fireEvent.load(page);
+  rerender(<DispatchPreview preview={{ ...preview, from: 0, total: 12, verified: true }} {...actions} />);
+  expect(screen.queryByRole('img')).toBeNull();
+  expect(screen.queryByRole('button',{name:'Ampliar'})).toBeNull();
+  expect(screen.queryByText(/prévia|PDF/i)).toBeNull();
   expect(confirmButton().disabled).toBe(false);
-
-  rerender(<DispatchPreview preview={{ ...preview, image: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg==' }} {...actions} />);
-  expect(confirmButton().disabled).toBe(true);
-  fireEvent.load(screen.getByRole('img'));
   fireEvent.click(confirmButton());
   expect(actions.onConfirm).toHaveBeenCalledTimes(1);
   expect(actions.onCancel).not.toHaveBeenCalled();
 });
 
-it('Zebra distingue o ZPL II do PDF de referência sem tratar a quantidade de envios como páginas', () => {
-  render(<DispatchPreview preview={{ ...preview, count: 2, total: 2, image, verified: true }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
-  expect(screen.getByText('2 envios')).toBeTruthy();
-  expect(screen.getByText('Sincronização verificada')).toBeTruthy();
-  expect(screen.getByText('2 etiquetas · 2 posições na Brother')).toBeTruthy();
-  expect(screen.getByText(/Mercado Livre pode marcar/)).toBeTruthy();
-  expect(screen.getByText('2 arquivos ZPL II')).toBeTruthy();
-  expect(screen.getByText('Impressão em ZPL II')).toBeTruthy();
-  expect(screen.getByText(/Prévia da primeira etiqueta a imprimir/i)).toBeTruthy();
-  expect(screen.getByRole('img', { name: /Envio 1 de 2/ })).toBeTruthy();
-  expect(screen.queryByText(/Página 1 de 2|2 páginas/i)).toBeNull();
-  expect(confirmButton().textContent).toBe('Confirmar impressão do lote completo');
+it('Zebra mantém o bloqueio se o ZPL falhar',()=>{
+  render(<DispatchPreview preview={{ ...preview, error:'Etiqueta divergente no envio 001.' }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
+  expect(screen.getByRole('alert').textContent).toContain('001');
+  expect(confirmButton().disabled).toBe(true);
 });
 
 it('Zebra retoma pelo envio seguinte e distingue a reimpressão completa da parcial', () => {
-  const data = { ...preview, image, reprint: true, count: 3, total: 3 };
+  const data = { ...preview, verified: true, reprint: true, count: 3, total: 3 };
   const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
   const { rerender } = render(<DispatchPreview preview={{ ...data, from: 2 }} {...actions} />);
   expect(screen.getByText('Envio 3 de 3')).toBeTruthy();
   expect(screen.getByText('1 arquivo ZPL II')).toBeTruthy();
-  expect(screen.getByText(/versão em PDF do mesmo envio/)).toBeTruthy();
+  expect(screen.queryByText(/PDF/)).toBeNull();
   expect(confirmButton().textContent).toBe('Confirmar reimpressão do restante do lote');
   expect(confirmButton().getAttribute('aria-describedby')).toBe(screen.getByRole('alert').id);
 
@@ -122,7 +110,7 @@ it('destaca a reimpressão, mostra a primeira página restante e permite ampliar
 
 it('bloqueia a impressão se a imagem falhar ou houver erro de preparação', () => {
   const actions = { onCancel: vi.fn(), onConfirm: vi.fn() };
-  const { rerender } = render(<DispatchPreview preview={{ ...preview, image }} {...actions} />);
+  const { rerender } = render(<DispatchPreview preview={{ ...preview, kind:'sheet', image }} {...actions} />);
   fireEvent.error(screen.getByRole('img'));
   expect(screen.getByRole('alert').textContent).toMatch(/imagem/i);
   expect(confirmButton().disabled).toBe(true);

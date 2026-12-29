@@ -57,7 +57,7 @@ it('mantém 33 envios para 35 pedidos na mesma ordem no A4 e na Zebra',async()=>
     })),
   }))}}));
   const blocks:PickingBlock[]=[];
-  const {pages}=await printPages('org','label',parcels,()=>true,()=>{},false,blocks);
+  const {pages}=await printPages('org','label',parcels,()=>true,()=>{},blocks);
   expect(pages).toEqual(parcels.map(p=>label(p.shipment)));
   expect(blocks.map(b=>[b.number,b.shipment,b.orders])).toEqual(
     parcels.map(p=>[p.number,p.shipment,p.rows.map(row=>row.external_order_id)]));
@@ -164,13 +164,14 @@ it('interrompe se pedido, quantidade ou envio não conferir',()=>{
   expect(()=>checkBlock(parcel,[{...results[0],orders:[]}],'sheet')).toThrow(/Confira/);
 });
 
-it('a referência em PDF da prévia nunca entra na fila ZPL II',async()=>{
+it('a Zebra só solicita ZPL II e ignora PDF extra na resposta',async()=>{
   const {parcels}=plan([sale('55','Manta')]);
   const zpl2=label('55'),pdf=btoa('%PDF-1.4 visual');
   invoke.mockResolvedValue({data:{results:[{shipment:'55',orders:[{id:'55'}],zpl2,pdf}]}});
-  const batch=await printPages('org','label',parcels,()=>true,()=>{},true);
-  expect(batch).toEqual({pages:[zpl2],previewPdf:pdf});
-  expect(invoke.mock.calls[0][1].body).toMatchObject({format:'zpl2',preview:true,shipments:['55']});
+  const batch=await printPages('org','label',parcels,()=>true,()=>{});
+  expect(batch).toEqual({pages:[zpl2]});
+  expect(invoke.mock.calls[0][1].body).not.toHaveProperty('preview');
+  expect(invoke.mock.calls[0][1].body).toMatchObject({format:'zpl2',shipments:['55']});
 });
 
 it('confere o envio do QR da etiqueta antes de aceitar o ZPL',()=>{

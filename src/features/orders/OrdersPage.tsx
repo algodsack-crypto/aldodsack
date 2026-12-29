@@ -440,7 +440,7 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
             job.manual?'conferência manual':'enviado à fila'}</div>)}
         </details>}
       </>}
-      <small>O Mercado Livre pode marcar as etiquetas do lote como impressas ao fornecer o ZPL II para a prévia da Zebra ou para download.</small>
+      <small>O Mercado Livre pode marcar as etiquetas do lote como impressas ao fornecer o ZPL II para impressão na Zebra ou download.</small>
     </div>}
     {active&&printing.preview&&<DispatchPreview preview={printing.preview}
       onCancel={printing.cancelPreview} onConfirm={()=>void printing.confirmPrint()}/>}

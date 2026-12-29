@@ -25,7 +25,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
   onConfirm: () => void;
 }) {
   const { kind, printer, day, count, reprint, from = 0, total, progress, error } = preview;
-  const image = error ? undefined : preview.image;
+  const image = error || kind === 'label' ? undefined : preview.image;
   const [view, setView] = useState<'loading' | 'ready' | 'zoomed' | 'failed'>('loading');
   const [previousImage, setPreviousImage] = useState(image);
   if (image !== previousImage) {
@@ -36,7 +36,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
   const warningId = useId();
   const label = kind === 'label';
   const zoomed = view === 'zoomed';
-  const ready = !!image && (view === 'ready' || zoomed);
+  const ready = label ? !!preview.verified && !error && !!total && from < total : !!image && (view === 'ready' || zoomed);
   const failure = error || (view === 'failed' && 'Não foi possível carregar a imagem. Cancele e tente novamente.');
   const position = preview.individual ? 'Posição #'+String(preview.individual).padStart(3,'0') : (label ? 'Envio ' : 'Página ') + (from + 1) + (total === undefined ? '' : ' de ' + total);
   const remaining = total === undefined ? undefined : total - from;
@@ -44,7 +44,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
 
   return createPortal(
     <Dialog open title={label ? 'Impressão de etiquetas' : 'Impressão de folhas A4'} onClose={onCancel}>
-      <div className="dispatch-preview">
+      <div className={label ? 'dispatch-preview dispatch-zebra' : 'dispatch-preview'}>
         <div className="dispatch-summary">
           <dl>
             <div><dt>Impressora</dt><dd>{printer}</dd></div>
@@ -52,9 +52,10 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
             <div><dt>Lote</dt><dd>{count} {count === 1 ? 'envio' : 'envios'}</dd></div>
             {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {unit}</dd></div>}
           </dl>
-          {image && preview.verified && <div className="dispatch-scope" role="status">
+          {(label ? ready : image) && preview.verified && <div className="dispatch-scope" role="status">
             {label ? <>
               <strong>Sincronização verificada</strong>
+              {!preview.individual && from > 0 && <p>{position}</p>}
               <p>{count} etiquetas · {count} posições na Brother</p>
               <p>Sem duplicidades ou divergências.</p>
             </> : <>
@@ -64,12 +65,13 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
             {preview.individual&&<p>Somente a posição #{String(preview.individual).padStart(3,'0')} será enviada.</p>}
           </div>}
           {image && <div className="dispatch-scope">
-            <p>{preview.individual?'Prévia da posição escolhida.':label?'Prévia da primeira etiqueta a imprimir.':'A prévia mostra apenas a primeira página a imprimir.'}</p>
-            {label
-              ? <p><strong>Impressão em ZPL II</strong> na Zebra. A imagem é a versão em PDF do mesmo envio, fornecida pelo Mercado Livre. O layout pode variar.</p>
-              : <p>A prévia usa o mesmo PDF A4 que será enviado à Brother.</p>}
-            {!preview.individual && !label && total === 1 && count > 1 && <p>Os {count} envios cabem em uma única página A4.</p>}
+            <p>{preview.individual?'Prévia da posição escolhida.':'A prévia mostra apenas a primeira página a imprimir.'}</p>
+            <p>A prévia usa o mesmo PDF A4 que será enviado à Brother.</p>
+            {!preview.individual && total === 1 && count > 1 && <p>Os {count} envios cabem em uma única página A4.</p>}
           </div>}
+          {label && !ready && (failure
+            ? <p className="dispatch-warning" role="alert">{failure}</p>
+            : <p role="status">{progress || 'Conferindo o lote…'}</p>)}
           {label && <p className="dispatch-label-note">Ao conferir o lote, o Mercado Livre pode marcar as etiquetas como impressas.</p>}
           {reprint && <div className="dispatch-warning" role="alert" id={warningId}>
             <strong><Icon name="alert" />Possível reimpressão</strong>
@@ -77,7 +79,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
           </div>}
         </div>
 
-        <div className="dispatch-viewer">
+        {!label && <div className="dispatch-viewer">
           <div className="dispatch-viewer-bar">
             <strong>{image ? position : 'Prévia da impressão'}</strong>
             <button type="button" className="secondary" disabled={!ready}
@@ -92,12 +94,12 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
                 {image ? 'Carregando imagem…' : progress || 'Preparando impressão…'}
               </div>}
               {image && <img key={image} src={'data:image/png;base64,' + image}
-                alt={(label ? 'Etiqueta · Primeira página' : 'Folha A4') + ' · ' + position}
+                alt={'Folha A4 · ' + position}
                 className={zoomed ? 'is-zoomed' : undefined}
                 onLoad={() => setView('ready')} onError={() => setView('failed')} />}
             </>}
           </div>
-        </div>
+        </div>}
 
         <div className="dispatch-actions">
           <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>
