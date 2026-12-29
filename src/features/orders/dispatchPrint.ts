@@ -1,3 +1,4 @@
+import { zebraJobSize } from '../../lib/printLimits';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { supabase } from '../../lib/supabase';
 import { fiscalRead } from './useFiscalPoll';
@@ -124,7 +125,7 @@ export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],curr
   return {pages:kind==='label'||pairedBlocks?labels:pickingSheets(blocks),documents};
 }
 
-export function batchSize(kind:PrintKind){return kind==='label'?50:10}
+export function batchSize(kind:PrintKind){return kind==='label'?zebraJobSize:10}
 
 // Positions and the saved cursor count shipments. The spooler counts physical
 // pages, so never split a label and its official document across two jobs.
@@ -161,7 +162,7 @@ async function validateFiles(kind:PrintKind,pages:string[],documents:(ShippingDo
   }
 }
 
-export async function prepareDispatch(org:string,kind:PrintKind,parcels:Parcel[],current:()=>boolean,progress:Progress,
+export async function prepareDispatch(org:string,kind:PrintKind|'both',parcels:Parcel[],current:()=>boolean,progress:Progress,
   single?:number){
   const blocks:PickingBlock[]=[];
   const ids=new Set<string>(),orders=new Set<string>();
@@ -173,27 +174,28 @@ export async function prepareDispatch(org:string,kind:PrintKind,parcels:Parcel[]
       orders.add(r.external_order_id);
     }
   }
-  const {pages:labels,documents}=await printPages(org,kind,parcels,current,progress,blocks);
+  const {pages:labels,documents}=await printPages(org,kind==='both'?'label':kind,parcels,current,progress,blocks);
   progress(kind==='label'?'Comparando etiquetas e posições do lote…':'Gerando o PDF das folhas A4…');
   const seen=new Set<string>();
   for(const [i,label] of labels.entries()){
     try{await checkUniqueLabels([label],seen)}
     catch{throw Error(position(i+1)+' · Etiqueta repetida ou inválida.')}
   }
-  const output=pickingOutput(blocks,kind==='sheet'&&single===undefined?'pdf':'layout');
+  const output=pickingOutput(blocks,kind!=='label'&&single===undefined?'pdf':'layout');
   const sequence=output.positions.flat();
   if(!parcels.length||sequence.length!==parcels.length||blocks.length!==parcels.length||
-    (kind==='label'&&labels.length!==parcels.length))throw Error('Quantidade de envios divergente do lote.');
+    (kind!=='sheet'&&labels.length!==parcels.length))throw Error('Quantidade de envios divergente do lote.');
   for(const [i,p] of parcels.entries()){
     if(sequence[i]!==p.number||blocks[i]?.shipment!==p.shipment||
       JSON.stringify(blocks[i]?.orders)!==JSON.stringify(p.rows.map(row=>row.external_order_id)))
       throw Error(position(i+1)+' · Sequência da Brother divergente.');
   }
   let sheets=output.pages;
-  if(kind==='sheet'){
+  if(kind!=='label'){
     if(single!==undefined)sheets=pickingOutput([blocks[single]],'pdf').pages;
     if(sheets.length!==(single===undefined?output.positions.length:1))throw Error('Quantidade de folhas A4 divergente.');
     await validateFiles('sheet',sheets);
-  }else await validateFiles('label',labels,documents);
+  }
+  if(kind!=='sheet')await validateFiles('label',labels,documents);
   return {labels,documents,sheets,positions:output.positions};
 }

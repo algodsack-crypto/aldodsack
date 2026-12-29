@@ -95,14 +95,14 @@ it('rejeita cópias ambíguas, lotes incompletos, códigos falsos, comandos e qu
   await expect(labelJob(ambiguous,'product',[file(bar('INVA')+bar('001'))])).rejects.toThrow();
 });
 
-it('divide as etiquetas da Zebra em trabalhos curtos, preservando códigos e posições', async () => {
-  const job = {...sheetJob(plan,'summary'), kind:'product' as const,total:13,page:(i:number)=>String(i)};
+it('divide as etiquetas da Zebra em trabalhos de até 50 páginas, preservando códigos e posições', async () => {
+  const job = {...sheetJob(plan,'summary'), kind:'product' as const,total:103,page:(i:number)=>String(i)};
   const batches:string[][]=[];
   const steps:Progress[]=[];
-  await enqueue(job,0,13,async(_kind,pages)=>{batches.push(pages)},()=>true,p=>steps.push(p));
-  expect(batches.map(p=>p.length)).toEqual([0,5,5,3]);
-  expect(batches.flat()).toEqual(Array.from({length:13},(_,i)=>String(i)));
-  expect(steps).toEqual([{sent:0,pending:5},{sent:5},{sent:5,pending:10},{sent:10},{sent:10,pending:13},{sent:13}]);
+  await enqueue(job,0,103,async(_kind,pages)=>{batches.push(pages)},()=>true,p=>steps.push(p));
+  expect(batches.map(p=>p.length)).toEqual([0,50,50,3]);
+  expect(batches.flat()).toEqual(Array.from({length:103},(_,i)=>String(i)));
+  expect(steps).toEqual([{sent:0,pending:50},{sent:50},{sent:50,pending:100},{sent:100},{sent:100,pending:103},{sent:103}]);
 });
 
 it('registra lote incerto e permite retomar só o intervalo escolhido', async () => {

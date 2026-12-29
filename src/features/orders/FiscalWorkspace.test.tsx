@@ -393,7 +393,8 @@ it('separa o total de envios das pendências sem trazer os despachados para a im
   render(<FiscalWorkspace {...scope} active/>);
   expect(await screen.findByText(/281 envios no total · 280 já despachados · 1 pendente$/)).toBeTruthy();
   expect(screen.getByRole('tab',{name:'Hoje 1'})).toBeTruthy();
-  expect(screen.getByRole('button',{name:'Imprimir etiquetas'})).toHaveProperty('disabled',true);
+  for(const name of ['Imprimir etiquetas','Imprimir folhas','Imprimir Tudo'])
+    expect(screen.getByRole('button',{name})).toHaveProperty('disabled',true);
   await userEvent.click(screen.getByRole('tab',{name:'Ontem'}));
   expect(await screen.findByText(/8 envios no total · 8 já despachados · 0 pendentes$/)).toBeTruthy();
   expect(rpc.mock.calls.filter(([name])=>name!=='fiscal_dispatch_items')).toEqual([...dayCalls(today),...dayCalls(yesterday)]);
