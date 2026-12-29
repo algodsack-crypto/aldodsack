@@ -24,7 +24,7 @@ const teal = '#28545A', ink = '#203239', muted = '#536269', rule = '#CBD3D5';
 
 type Line = { text: string; size: number; bold?: boolean; color?: string };
 type Row = { lines: Line[]; quantity?: number; height: number };
-type Section = { client: Line[]; rows: Row[]; height: number; background: string };
+type Section = { position: number; client: Line[]; rows: Row[]; height: number; background: string };
 
 function font(line: Line) {
   return (line.bold ? 'bold ' : '') + line.size + 'px Arial, sans-serif';
@@ -63,7 +63,7 @@ function description(title: string) {
       (_, space, value, unit) => space + value.replace(/[xX×]/g, ' $& ') + ' ' + unit);
 }
 
-function paginate(ctx: CanvasRenderingContext2D, blocks: PickingBlock[]) {
+function paginate(ctx: CanvasRenderingContext2D, blocks: PickingBlock[], allowContinuation: boolean) {
   const pages: Section[][] = [];
   let used = 0;
   blocks.forEach((block, index) => {
@@ -81,6 +81,9 @@ function paginate(ctx: CanvasRenderingContext2D, blocks: PickingBlock[]) {
 
     const sections: Section[] = [];
     function nextSection() {
+      if (sections.length && !allowContinuation) {
+        throw new Error(`O envio da posição ${block.number} não cabe em uma única folha A4.`);
+      }
       const background = index % 2 ? '#F3F6F6' : '#FFFFFF';
       const client = [...repeat];
       if (sections.length) client.unshift({ text: repeat.length ? 'Continuação' : number + ' · Continuação', size: 9, bold: true, color: teal });
@@ -89,7 +92,7 @@ function paginate(ctx: CanvasRenderingContext2D, blocks: PickingBlock[]) {
         client.push(...details.slice(nextDetail, nextDetail + space));
         nextDetail += space;
       } else if (details.length <= space) client.push(...details);
-      const section: Section = { client, rows: [], height: 0, background };
+      const section: Section = { position: block.number, client, rows: [], height: 0, background };
       sections.push(section);
       return section;
     }
@@ -131,7 +134,20 @@ function paginate(ctx: CanvasRenderingContext2D, blocks: PickingBlock[]) {
 }
 
 export function pickingSheets(blocks: PickingBlock[]): string[] {
-  if (!blocks.length) return [];
+  return render(blocks, true).pages;
+}
+
+export function pickingOutput(blocks: PickingBlock[]): { pages: string[]; positions: number[][] } {
+  const seen = new Set<number>();
+  for (const block of blocks) {
+    if (seen.has(block.number)) throw new Error(`Posição ${block.number} duplicada no lote.`);
+    seen.add(block.number);
+  }
+  return render(blocks, false);
+}
+
+function render(blocks: PickingBlock[], allowContinuation: boolean) {
+  if (!blocks.length) return { pages: [], positions: [] };
   const canvas = document.createElement('canvas');
   canvas.width = pixels.width;
   canvas.height = pixels.height;
@@ -152,7 +168,7 @@ export function pickingSheets(blocks: PickingBlock[]): string[] {
     lines === 1 ? '1 linha de produto' : lines + ' linhas de produtos',
     units === 1 ? '1 unidade de venda' : units + ' unidades de venda',
   ].join(' · ');
-  const pages = paginate(ctx, blocks);
+  const pages = paginate(ctx, blocks, allowContinuation);
 
   const print = (line: Line, x: number, y: number, align: CanvasTextAlign = 'left', limit = width) => {
     ctx.font = font(line);
@@ -164,7 +180,7 @@ export function pickingSheets(blocks: PickingBlock[]): string[] {
     ctx.fillStyle = color;
     ctx.fillRect(x, y, margin + width - x, height);
   };
-  return pages.map((page, index) => {
+  const images = pages.map((page, index) => {
     ctx.fillStyle = '#FFFFFF';
     ctx.fillRect(0, 0, canvas.width / scale, canvas.height / scale);
     print({ text: 'Controle de pedidos', size: 21, bold: true }, margin, 44);
@@ -202,4 +218,5 @@ export function pickingSheets(blocks: PickingBlock[]): string[] {
     if (!png.startsWith('data:image/png;base64,')) throw new Error('Falha ao gerar PNG da lista de separação.');
     return png.slice(png.indexOf(',') + 1);
   });
+  return { pages: images, positions: pages.map(page => page.map(section => section.position)) };
 }

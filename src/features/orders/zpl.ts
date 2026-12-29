@@ -15,7 +15,7 @@ function extract(bytes:Uint8Array){
     return true;
   }});
   const labels=Object.values(files).filter(data=>data.length<=maxBytes&&
-    new TextDecoder().decode(data.subarray(0,256)).includes('^XA'));
+    new TextDecoder().decode(data).includes('^XA'));
   if(labels.length!==1)throw Error('ambiguous_label');
   return labels[0];
 }
@@ -41,14 +41,73 @@ export function unpackZpl(encoded:string){
   }
 }
 
-// Some ML labels include the shipment in a JSON field inside the QR code.
-// Other formats (including graphics) still rely on the API shipment/order checks.
+function positiveId(value:unknown){
+  return typeof value==='string'?/^[1-9]\d*$/.test(value):
+    typeof value==='number'&&Number.isSafeInteger(value)&&value>0;
+}
+
+// A number in an address, tracking barcode or order reference is not proof of shipment.
+function shipmentField(field:string,shipment:string){
+  const json=field.trim().replace(/^[LMQH]A,\s*/,'');
+  if(!json.startsWith('{')){
+    if(/"(shipment_id|sender_id|hash_code)"\s*:/.test(json))throw Error();
+    return false;
+  }
+  // Reject fractional or exponential numbers before JSON.parse can round them to an ID.
+  if(json.length>4096||/"\s*:\s*-?\d+[.eE]/.test(json))throw Error();
+  const qr=JSON.parse(json);
+  // ML uses flat objects. JSON.parse alone silently discards duplicate keys.
+  if(json.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.length!==Object.keys(qr).length)throw Error();
+  const marked=positiveId(qr.sender_id)||typeof qr.hash_code==='string'&&qr.hash_code.trim().length>0;
+  if(!Object.hasOwn(qr,'shipment_id')&&(!marked||!Object.hasOwn(qr,'id')))throw Error();
+  for(const key of ['shipment_id','id']){
+    if(Object.hasOwn(qr,key)&&(!positiveId(qr[key])||String(qr[key])!==shipment))throw Error();
+  }
+  return true;
+}
+
+// Full can import multiple labels per file. Only dispatch requires one per shipment.
 export function checkZplShipment(encoded:string,shipment:string){
-  for(const field of atob(encoded).matchAll(/\^FD(?:[LMQH]A,)?(\{[^\^]*\})\s*\^FS/g)){
-    let qr;
-    try{qr=JSON.parse(field[1])}catch{continue}
-    const id=qr.shipment_id??(qr.sender_id!=null||qr.hash_code!=null?qr.id:null);
-    if(id!=null&&String(id)!==shipment)throw Error('Etiqueta divergente. Confira o envio '+shipment+' no Mercado Livre.');
+  try{
+    if(!positiveId(shipment)||encoded.length>Math.ceil(maxBytes/3)*4)throw Error();
+    const raw=atob(encoded);
+    if(raw.length>maxBytes||/[~\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|!\s*U1/i.test(raw))throw Error();
+    const commands=raw.split('^');
+    if(commands[0].trim())throw Error();
+    let inside=false,printable=false,quantity=false,confirmed=false;
+    let blocks=0,labels=0,hex='';
+    for(let i=1;i<commands.length;i++){
+      const code=commands[i].slice(0,2),arg=commands[i].slice(2).trim();
+      if(code==='XA'&&!inside&&!arg){inside=true;continue}
+      if(!inside)throw Error();
+      if(code==='XZ'&&!arg){
+        if(printable)labels++;
+        if(++blocks>100||labels>1)throw Error();
+        inside=printable=false;
+        hex='';
+      }else if(code==='PQ'){
+        if(quantity||!/^1(,0,1,[YN])?$/.test(arg))throw Error();
+        quantity=true;
+      }else if(code==='FH'){
+        if(hex||!/^[!-~]?$/.test(arg))throw Error();
+        hex=arg||'_';
+      }else if(code==='FS'&&!arg){
+        hex='';
+      }else if(code==='FD'){
+        if(commands[i+1]?.slice(0,2)!=='FS')throw Error();
+        // Decode ^FH only for inspection. The original bytes go to WritePrinter.
+        const field=hex?arg.replace(new RegExp('\\x'+hex.charCodeAt(0).toString(16)+'([\\da-fA-F]{2})','g'),
+          (_,pair)=>String.fromCharCode(parseInt(pair,16))):arg;
+        if(shipmentField(field,shipment))confirmed=true;
+        printable=true;
+      }else if(/^(SN|G[BCDES])$/.test(code)||code==='GF'&&arg.startsWith('A,')){
+        printable=true;
+      }else if(!(code==='MC'&&arg==='Y')&&
+        !/^(CI|LH|LL|LS|LT|PW|PO|PM|FW|FO|FT|FP|FR|FB|FX|TB|CF|LR|[AB][0-9A-Z])$/.test(code))throw Error();
+    }
+    if(inside||labels!==1||!confirmed)throw Error();
+  }catch{
+    throw Error('Etiqueta ZPL II inválida ou divergente. Confira o envio no Mercado Livre.');
   }
 }
 

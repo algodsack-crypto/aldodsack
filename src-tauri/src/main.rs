@@ -36,6 +36,13 @@ async fn save_managerial_export(
 }
 
 #[tauri::command]
+async fn dispatch_validate(kind: String, pages: Vec<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || dispatch_print::validate(&kind, &pages).map(drop))
+        .await
+        .map_err(|_| "Não foi possível validar o lote de impressão.".to_string())?
+}
+
+#[tauri::command]
 async fn dispatch_print(kind: String, pages: Vec<String>) -> Result<(), String> {
     static QUEUE: tauri::async_runtime::Mutex<()> = tauri::async_runtime::Mutex::const_new(());
     let _guard = QUEUE.lock().await;
@@ -87,6 +94,7 @@ fn main() {
             chatgpt_inference::chatgpt_respond,
             chatgpt_inference::chatgpt_cancel,
             save_managerial_export,
+            dispatch_validate,
             dispatch_print,
             dispatch_label_preview,
         ])

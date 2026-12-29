@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { pickingSheets, type PickingBlock } from './pickingSheet';
+import { pickingOutput, pickingSheets, type PickingBlock } from './pickingSheet';
 
 const item = { title: 'Kit c/ 4 peças 20x30cm', quantity: 4, sku: 'REF-c/1', variation: ['Cor: Açafrão', 'Desenho: Sol'] };
 const block: PickingBlock = {
@@ -32,6 +32,7 @@ function recordCanvas() {
 
 it('não imprime uma página vazia', () => {
   expect(pickingSheets([])).toEqual([]);
+  expect(pickingOutput([])).toEqual({ pages: [], positions: [] });
 });
 
 it('gera PNG em base64 puro, mantém a ordem recebida e soma pedidos, linhas e unidades do lote', () => {
@@ -150,4 +151,45 @@ it('mantém sequência, totais e paginação global além de 20 páginas', () =>
       `Página ${index + 1} de ${images.length}`,
     ]));
   }
+});
+
+it.each([1, 33, 50, 51, 100, 133, 286])('mapeia as posições desenhadas por folha para %i envios', count => {
+  const { pages } = recordCanvas();
+  const blocks = Array.from({ length: count }, (_, i) => Object.freeze({
+    ...block, number: i + 1, shipment: 'S-' + i, orders: ['ML-' + i],
+    items: [{ ...item, variation: Array(i % 7).fill('Cor: Azul') }],
+  }));
+  Object.freeze(blocks);
+  const output = pickingOutput(blocks);
+  expect(output.pages).toEqual(pages.map((_, i) => btoa('png' + (i + 1))));
+  expect(output.positions).toEqual(pages.map(page => page
+    .filter(line => line.text.endsWith('. João Sá'))
+    .map(line => Number.parseInt(line.text, 10))));
+  expect(output.positions.flat()).toEqual(blocks.map(b => b.number));
+  expect(pickingOutput(blocks).positions).toEqual(output.positions);
+});
+
+it('mantém as posições originais na reimpressão e move o envio misto inteiro para a próxima folha', () => {
+  const { pages } = recordCanvas();
+  const first = { ...block, number: 133, items: Array(8).fill(item) };
+  const mixed = { ...block, number: 51, shipment: 'S-51', orders: ['ML-51', 'ML-52'],
+    items: [{ ...item, sku: 'AZUL' }, { ...item, sku: 'VERDE' }] };
+  expect(pickingOutput([first, mixed]).positions).toEqual([[133], [51]]);
+  expect(pages[0].map(line => line.text)).toContain('133. João Sá');
+  expect(pages[1].map(line => line.text).filter(text => /^(051\.|ML-|SKU:)/.test(text))).toEqual([
+    '051. João Sá', 'ML-51', 'ML-52', 'SKU: AZUL', 'SKU: VERDE',
+  ]);
+});
+
+it('bloqueia o lote antes de gerar imagens se uma posição não couber na folha', () => {
+  const { pages } = recordCanvas();
+  const large = { ...block, number: 51, shipment: 'S-51', items: Array(10).fill(item) };
+  expect(() => pickingOutput([block, large])).toThrow(/posição 51.*folha/i);
+  expect(pages).toHaveLength(0);
+});
+
+it('bloqueia posição duplicada antes de gerar imagens', () => {
+  const { pages } = recordCanvas();
+  expect(() => pickingOutput([block, block])).toThrow(/posição 1.*duplicada/i);
+  expect(pages).toHaveLength(0);
 });

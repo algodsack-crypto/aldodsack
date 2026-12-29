@@ -18,7 +18,7 @@ it('aguarda o carregamento do PNG atual antes de confirmar a impressão', () => 
   expect(screen.getByRole('dialog', { name: /etiquetas/i }).getAttribute('aria-modal')).toBe('true');
   expect(screen.getByRole('status').textContent).toContain(preview.progress);
   expect(screen.getByText('Zebra ZD220')).toBeTruthy();
-  expect(screen.getByText(/Mercado Livre pode marcar a primeira etiqueta como impressa/)).toBeTruthy();
+  expect(screen.getByText(/Mercado Livre pode marcar as etiquetas como impressas/)).toBeTruthy();
   expect(screen.getByText('28/12/2026')).toBeTruthy();
   expect(screen.getByText('12 envios')).toBeTruthy();
   expect(screen.queryByRole('img')).toBeNull();
@@ -46,7 +46,7 @@ it('Zebra distingue o ZPL II do PDF de referência sem tratar a quantidade de en
   expect(screen.getByText('2 envios')).toBeTruthy();
   expect(screen.getByText('2 arquivos ZPL II')).toBeTruthy();
   expect(screen.getByText('Impressão em ZPL II')).toBeTruthy();
-  expect(screen.getByText(/Prévia da primeira etiqueta do lote/i)).toBeTruthy();
+  expect(screen.getByText(/Prévia da primeira etiqueta a imprimir/i)).toBeTruthy();
   expect(screen.getByRole('img', { name: /Envio 1 de 2/ })).toBeTruthy();
   expect(screen.queryByText(/Página 1 de 2|2 páginas/i)).toBeNull();
   expect(confirmButton().textContent).toBe('Confirmar impressão do lote completo');
@@ -87,7 +87,7 @@ it('destaca a reimpressão, mostra a primeira página restante e permite ampliar
     reprint: true, image, from: 2, total: 5 }} onCancel={vi.fn()} onConfirm={vi.fn()} />);
   expect(screen.getByRole('alert').textContent).toMatch(/reimpressão.*fila do Windows/i);
   expect(screen.getByText('Brother DCP-T530DW')).toBeTruthy();
-  expect(screen.queryByText(/Mercado Livre pode marcar/)).toBeNull();
+  expect(screen.getByText(/Mercado Livre pode marcar/)).toBeTruthy();
   expect(screen.getByText('Página 3 de 5')).toBeTruthy();
   expect(screen.getByText('3 páginas')).toBeTruthy();
   const page = screen.getByRole('img', { name: /folha A4/i });

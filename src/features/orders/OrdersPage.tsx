@@ -408,9 +408,31 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
         onClick={()=>void printing.print('sheet')}>Imprimir folhas</button></div>
     {printing.hint&&<div className="toolbar fiscal-print">
       <strong>{printing.hint}</strong>
-      {printing.lot?<button disabled={printing.busy} onClick={printing.clear}>Encerrar lote</button>:
-        <label><input type="checkbox" disabled={printing.busy} checked={printing.reverse}
-          onChange={event=>printing.setReverse(event.target.checked)}/> Inverter páginas da Brother</label>}
+      {printing.lot&&<>
+        <button disabled={printing.busy} onClick={printing.clear}>Encerrar lote</button>
+        {printing.lot.uncertain?<div role="alert">
+          Confira a fila do Windows. Resultado incerto na {printing.lot.uncertain==='label'?'Zebra':'Brother'}
+          {printing.lot.pending&&(printing.lot.pending.single?' · posição '+printing.lot.pending.single:
+            ' · bloco '+(printing.lot.pending.from+1)+' a '+printing.lot.pending.end)}.
+          {printing.lot.pending&&<button disabled={printing.busy} onClick={()=>printing.resolveJob(true)}>Bloco inteiro na fila</button>}
+          <button disabled={printing.busy} onClick={()=>printing.resolveJob(false)}>Bloco ausente da fila</button>
+        </div>:<details>
+          <summary>Reimpressão individual e histórico</summary>
+          <div className="toolbar">
+            <label>Posição no lote<input type="number" min="1" max={printing.lot.keys.length}
+              value={printing.individual} onChange={event=>printing.setIndividual(event.target.value)}/></label>
+            {(['label','sheet'] as const).map(kind=><button key={kind} type="button"
+              disabled={printing.disabled||invoiceBusy||refreshing||!Number.isInteger(Number(printing.individual))||
+                Number(printing.individual)<1||Number(printing.individual)>printing.lot!.keys.length}
+              onClick={()=>void printing.print(kind,Number(printing.individual))}>
+              {kind==='label'?'Reimprimir etiqueta':'Reimprimir folha'}</button>)}
+          </div>
+          {printing.lot.jobs?.map((job,i)=><div key={i}>{new Date(job.at).toLocaleString('pt-BR')} · {job.kind==='label'?'Zebra':'Brother'} · {
+            job.single?'posição '+job.single:(job.kind==='sheet'?'páginas ':'etiquetas ')+(job.from+1)+' a '+job.end} · {
+            job.manual?'conferência manual':'enviado à fila'}</div>)}
+        </details>}
+      </>}
+      <small>Ao preparar qualquer prévia, o Mercado Livre pode marcar as etiquetas do lote como impressas.</small>
     </div>}
     {active&&printing.preview&&<DispatchPreview preview={printing.preview}
       onCancel={printing.cancelPreview} onConfirm={()=>void printing.confirmPrint()}/>}
@@ -427,7 +449,7 @@ function DailyQueue({organizationId,today,chosenDay,active,selectDay}:DailyProps
         <td>{printing.loaded&&printing.index.has(row.id)?<div className="dispatch-item">
           <strong>{printing.positions.has(printing.index.get(row.id)!.key)&&
             'Lote #'+String(printing.positions.get(printing.index.get(row.id)!.key)).padStart(3,'0')+' · '}{printing.index.get(row.id)!.title}</strong>
-          <span>{printing.index.get(row.id)!.count>0?printing.index.get(row.id)!.count+' pedido(s) no dia · ':''}
+          <span>{printing.index.get(row.id)!.count>0?printing.index.get(row.id)!.count+' un. vendidas no dia · ':''}
             {printing.index.get(row.id)!.units||'—'} un. no envio</span>
           </div>:'—'}</td><td>{row.external_order_id}{row.pack_id&&<div>Carrinho {row.pack_id}</div>}
         {(agenda[row.id]?.shipmentId||row.shipment_id)&&<div>Envio {agenda[row.id]?.shipmentId??row.shipment_id}</div>}</td><td>{row.customer_name??'—'}</td>

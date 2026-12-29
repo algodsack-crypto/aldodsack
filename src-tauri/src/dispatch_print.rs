@@ -50,6 +50,9 @@ fn zpl_blocks(bytes: &[u8]) -> Option<usize> {
         return None;
     }
     let mut inside = false;
+    let mut printable = false;
+    let mut labels = 0;
+    let mut quantity = false;
     let mut blocks = 0;
     for command in commands {
         let (code, args) = command.split_at_checked(2)?;
@@ -58,22 +61,30 @@ fn zpl_blocks(bytes: &[u8]) -> Option<usize> {
             _ if !inside => return None,
             b"XZ" if args.trim_ascii().is_empty() => {
                 blocks += 1;
+                labels += usize::from(printable);
+                printable = false;
                 inside = false;
             }
-            b"CI" | b"LH" | b"LL" | b"LS" | b"LT" | b"PW" | b"PO" | b"PM" | b"FW" | b"MC" => {}
-            b"FO" | b"FT" | b"FD" | b"FH" | b"FP" | b"FR" | b"FB" | b"FX" | b"TB" | b"SN" => {}
+            b"CI" | b"LH" | b"LL" | b"LS" | b"LT" | b"PW" | b"PO" | b"PM" | b"FW" => {}
+            // Never retain the last shipment's bitmap for the next format.
+            b"MC" if args.trim_ascii() == b"Y" => {}
+            b"FO" | b"FT" | b"FH" | b"FP" | b"FR" | b"FB" | b"FX" | b"TB" => {}
             b"FS" if args.trim_ascii().is_empty() => {}
-            b"CF" | b"GB" | b"GC" | b"GD" | b"GE" | b"GS" | b"LR" => {}
+            b"CF" | b"LR" => {}
+            b"FD" | b"SN" | b"GB" | b"GC" | b"GD" | b"GE" | b"GS" => printable = true,
             [b'A' | b'B', b'0'..=b'9' | b'A'..=b'Z'] => {}
-            b"GF" if args.starts_with(b"A,") => {}
-            b"PQ" if matches!(args.trim_ascii(), b"1" | b"1,0,1,Y" | b"1,0,1,N") => {}
+            b"GF" if args.starts_with(b"A,") => printable = true,
+            b"PQ" if !quantity && matches!(args.trim_ascii(), b"1" | b"1,0,1,Y" | b"1,0,1,N") => {
+                quantity = true;
+            }
             _ => return None,
         }
     }
-    (!inside && blocks > 0).then_some(blocks)
+    // Full sends intentional copies as separate pages. Setup-only formats are not copies.
+    (!inside && labels == 1).then_some(blocks)
 }
 
-fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, String> {
+pub(crate) fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, String> {
     let (files, mib) = match kind {
         "label" => (50, 40),
         "sheet" => (20, 48),
@@ -101,7 +112,7 @@ fn validate(kind: &str, pages: &[String]) -> Result<Vec<Vec<u8>>, String> {
                 ));
             }
             let blocks = zpl_blocks(&bytes).ok_or_else(|| {
-                format!("Arquivo {number} inválido. Use ZPL II puro com comandos de impressão permitidos.")
+                format!("Arquivo {number} inválido. Use uma única etiqueta ZPL II com comandos de impressão permitidos.")
             })?;
             if blocks > 100 {
                 return Err(format!("Arquivo {number} excede 100 blocos ZPL II."));
@@ -519,17 +530,43 @@ mod tests {
     }
 
     #[test]
+    fn one_printable_format_per_page_even_with_setup_or_graphics() {
+        let setup = format!("^XA^MCY^XZ{LABEL}^XA^FX fim^FS^XZ");
+        let copies = vec![STANDARD.encode(&setup); 2];
+        assert_eq!(
+            validate("label", &copies).unwrap(),
+            vec![setup.as_bytes(); 2]
+        );
+        for extra in [
+            LABEL,
+            "^XA^GFA,1,1,1,FF^FS^XZ",
+            "^XA^GB2,2,2^FS^XZ",
+            "^XA^SN1,1,Y^FS^XZ",
+            "^XA^MCN^XZ",
+            "^XA^PQ1^PQ1^XZ",
+            "^XA^PQ1,0,2,Y^XZ",
+        ] {
+            let page = STANDARD.encode(format!("{LABEL}{extra}"));
+            assert!(validate("label", &[page]).is_err(), "{extra}");
+        }
+        assert!(validate("label", &[STANDARD.encode("^XA^CI28^XZ")]).is_err());
+    }
+
+    #[test]
     fn zpl_limits_apply_per_shipment_and_per_batch() {
-        let hundred = STANDARD.encode(LABEL.repeat(100));
+        let hundred = STANDARD.encode(format!("{}{LABEL}", "^XA^CI28^XZ".repeat(99)));
         assert!(validate("label", &vec![hundred.clone(); 50]).is_ok());
         assert_eq!(
             validate("label", &vec![hundred; 51]).unwrap_err(),
             "O lote de impressão aceita até 50 arquivos."
         );
         assert!(
-            validate("label", &[STANDARD.encode(LABEL.repeat(101))])
-                .unwrap_err()
-                .contains("100")
+            validate(
+                "label",
+                &[STANDARD.encode(format!("{}{LABEL}", "^XA^CI28^XZ".repeat(100)))]
+            )
+            .unwrap_err()
+            .contains("100")
         );
         let mut data = format!("^XA^FD{}^FS^XZ", "A".repeat(ZPL_LIMIT - 12));
         assert_eq!(data.len(), ZPL_LIMIT);
@@ -582,9 +619,9 @@ mod tests {
     }
 
     #[test]
-    fn raw_prints_33_labels_in_order_in_one_job() {
+    fn raw_prints_50_labels_in_order_in_one_job() {
         let printer = MockPrinter::default();
-        let expected: Vec<_> = (1..=33)
+        let expected: Vec<_> = (1..=50)
             .map(|i| format!("^XA^FD{i}^FS^XZ").into_bytes())
             .collect();
         let pages: Vec<_> = expected.iter().map(|zpl| STANDARD.encode(zpl)).collect();
@@ -592,7 +629,7 @@ mod tests {
         assert_eq!(printer.data.take(), expected);
         assert_eq!(
             printer.events.take().join(" "),
-            format!("start {}end close", "write ".repeat(33))
+            format!("start {}end close", "write ".repeat(50))
         );
     }
 
@@ -607,7 +644,7 @@ mod tests {
         };
         assert!(print_raw(&failed, &[]).is_err());
         assert_eq!(failed.events.take(), ["close"]);
-        let first = format!(" \r\n{LABEL}{LABEL}");
+        let first = format!(" \r\n^XA^MCY^XZ{LABEL}");
         let second = b"^XA^FDJos\xe9^FS^XZ";
         let labels =
             validate("label", &[STANDARD.encode(&first), STANDARD.encode(second)]).unwrap();
