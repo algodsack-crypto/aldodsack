@@ -68,8 +68,6 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(chatgpt_inference::Requests::default())
         .setup(|app| {
-            #[cfg(windows)]
-            tray::install(app);
             let lock = app
                 .path()
                 .app_local_data_dir()?
@@ -78,7 +76,10 @@ fn main() {
                 chatgpt_auth::OsVault,
                 lock,
             ));
-            // A close request during WebView creation can precede registration of the tray.
+            #[cfg(windows)]
+            if tray::start_hidden(app) {
+                return Ok(());
+            }
             if let Some(window) = app.get_webview_window("main") {
                 window.show()?;
                 let _ = window.set_focus();

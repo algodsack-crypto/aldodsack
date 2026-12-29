@@ -7,6 +7,7 @@ use tauri::{
 
 const TRAY_ID: &str = "algod";
 const MAIN: &str = "main";
+const BACKGROUND: &str = "--background";
 
 fn restore(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(MAIN) {
@@ -19,7 +20,11 @@ fn restore(app: &AppHandle) {
 pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
     // Register first so a second shortcut invocation only restores the existing window.
     builder
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| restore(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            if !args.iter().any(|arg| arg == BACKGROUND) {
+                restore(app);
+            }
+        }))
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event
                 && window.label() == MAIN
@@ -31,11 +36,12 @@ pub fn configure(builder: Builder<Wry>) -> Builder<Wry> {
         })
 }
 
-pub fn install(app: &App) {
-    // If Windows cannot create the tray, leave normal close behavior available.
+pub fn start_hidden(app: &App) -> bool {
     if let Err(error) = create_tray(app) {
         eprintln!("Falha ao criar o ícone da bandeja: {error}");
     }
+    // Never leave an invisible process without a way to open it.
+    app.tray_by_id(TRAY_ID).is_some() && std::env::args_os().skip(1).any(|arg| arg == BACKGROUND)
 }
 
 fn create_tray(app: &App) -> tauri::Result<()> {
