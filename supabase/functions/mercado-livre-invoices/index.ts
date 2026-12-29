@@ -1,3 +1,4 @@
+import { syncFull, finishFull } from './full-sync.ts';
 import { issue, safeInvoice, type Invoice } from './issuance.ts';
 import { runAutomatic } from './automatic.ts';
 import { dispatchLines, pickingDetails, labelPage, type DispatchFields } from './dispatch.ts';
@@ -43,6 +44,22 @@ Deno.serve(async request=>{
   try{
     const body=await request.json() as Record<string,unknown>;
     const action=body.action,ids=Array.isArray(body.orderIds)?body.orderIds:[],scan=action==='discover';
+    if(action==='full_sync'){
+      const cycle=body.cycle;
+      if(!validUuid(cycle)||Object.keys(body).length!==2)return json({},403);
+      const [run]=await db`update ml_private.full_control set started=now()
+        where cycle=${cycle} and not paused and started is null and queued>now()-interval '2 minutes'
+        returning org,account,cursor_state`;
+      if(!run)return json({},403);
+      try{
+        const result=await processAccount(run.org,run.account,[],cycle,run.cursor_state);
+        if(!result.ok)await finishFull(db,cycle,{total:0,observed:false,errors:['connection:'+result.status]});
+        return result;
+      }catch{
+        await finishFull(db,cycle,{total:0,observed:false,errors:['sync:failed']});
+        return json({error:'full_unavailable'},503);
+      }
+    }
     if(body.action==='automatic'){
       if(!validUuid(body.cycle)||Object.keys(body).length!==2)return json({},403);
       const [run]=await db`update ml_private.invoice_automation set started_at=now()
@@ -100,7 +117,7 @@ Deno.serve(async request=>{
       return json({error:'order_cancelled'},409);
     return await processAccount(org,accountIds[0],orders);
 
-    async function processAccount(org:string,account:string,orders:Order[],cycle?:string){
+    async function processAccount(org:string,account:string,orders:Order[],cycle?:string,fullState?:Parameters<typeof syncFull>[6]){
     const configuration=await loadProviderConfiguration(db,org,'ML');
     if(!configuration?.clientId||!configuration.clientSecret)return json({error:'integration_unavailable'},503);
     let [stored]=await db`select m.* from ml_private.accounts m join marketplace_accounts a
@@ -121,6 +138,11 @@ Deno.serve(async request=>{
         ...(path.startsWith('/shipments/')?{'X-Format-New':'true'}:{}),
         ...(payload===undefined?{}:{'Content-Type':'application/json'})},...(payload===undefined?{}:{body:JSON.stringify(payload)})});
       return response;
+    }
+    if(action==='full_sync'&&cycle&&fullState){
+      const result=await syncFull(db,org,account,cycle,seller,api,fullState);
+      await finishFull(db,cycle,result);
+      return json({ok:true});
     }
     if(scan){
       const through=body.through as number;

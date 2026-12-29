@@ -24,6 +24,7 @@ function fixture() {
       .map(module => ({ module, action: module === 'ai' ? 'operate' : 'read' })),
   ];
   const revoked = new Set<string>();
+  const rpcRows = new Map<string, unknown>();
   let signedIn = actor;
   let rows: unknown[] = [orderRow];
   let parentRows: unknown[] = [orderRow];
@@ -36,7 +37,8 @@ function fixture() {
       requests.push({ url, method: init?.method ?? 'GET', authorization });
       const endpoint = url.pathname.split('/').at(-1);
       const select = url.searchParams.get('select');
-      const data = endpoint === 'get_my_business_role' ? 'operator'
+      const data = endpoint && rpcRows.has(endpoint) ? rpcRows.get(endpoint)
+        : endpoint === 'get_my_business_role' ? 'operator'
         : endpoint === 'role_permissions' ? grants
         : endpoint === 'has_permission'
           ? !revoked.has(url.searchParams.get('module_name') ?? '')
@@ -49,7 +51,7 @@ function fixture() {
     data: { session: { user: { id: signedIn }, access_token: token } }, error: null,
   }) as Awaited<ReturnType<typeof client.auth.getSession>>;
   return {
-    requests, grants, revoked,
+    requests, grants, revoked, rpcRows,
     setRows: (next: unknown[]) => { rows = next; },
     setParentRows: (next: unknown[]) => { parentRows = next; },
     setOwnerRows: (table: string, next: unknown[]) => { ownerRows.set(table, next); },
@@ -334,4 +336,104 @@ it('limita as novas fontes às permissões do usuário e não projeta segredos d
     status: 'ok', rows: [{ name: 'Loja', channel: 'ML' }],
   });
   expect(db.requests.at(-1)?.url.searchParams.get('select')).not.toContain('token');
+});
+
+function fullFixture() {
+  const db = fixture();
+  const item = {id:'MLB1:',sku:'ABC',title:'Café',variation:'Preto',inventory:'INV1',history:[],details:{},
+    local:100,available:3,cost:100,restricted:false,photo:'confidencial',barcode:'privado'};
+  const sale = {id:item.id,day:'2026-11-30',order:'privado',qty:30,gross:6000,fee:600,full:true};
+  const data = {
+    now:'2026-12-01T01:00:00Z',last:'2026-12-01T00:00:00Z',paused:false,pending:false,errors:[],
+    settings:{days:15,period:30,lead:0,safety:0,idle:30,aging:60},shipments:[],movements:[],
+    items:[item],sales:[sale,{...sale,full:false,qty:2,gross:500,fee:20},{...sale,day:'2026-10-31'}],
+    tickets:[{kind:'cost',item:item.id,due:'2026-11-15',value:300,notes:'privado',state:'open'}],
+  };
+  db.rpcRows.set('full_accounts',[{id:order,name:'Loja Um',manage:true}]);
+  db.rpcRows.set('full_data',data);
+  return {db,item,sale,data};
+}
+
+it('FULL exige as três fontes autorizadas, revalida acesso e rejeita parâmetros indevidos',async () => {
+  const {db} = fullFixture();
+  expect((await db.gateway(['inventory','reports'])).tools.some(t => t.name==='read_full')).toBe(false);
+  const gateway = await db.gateway();
+  db.requests.length = 0;
+  for (const args of [{days:8},{days:90},{view:'write'},{section:'settings'},{org_id:other},{title:' '},
+    {view:'replenishment',period:'current_month'},{view:'totals',period:'current_month',days:30}])
+    expect(await gateway.execute('read_full',args)).toEqual({status:'invalid_arguments'});
+  expect(db.requests).toHaveLength(0);
+  db.revoked.add('reports');
+  expect(await gateway.execute('read_full',{})).toEqual({status:'unavailable'});
+  expect(db.requests.some(r => r.url.pathname.includes('/full_'))).toBe(false);
+});
+
+it('FULL pede seleção entre contas e nunca agrega contas ou usa a primeira por aproximação',async () => {
+  const {db} = fullFixture();
+  db.rpcRows.set('full_accounts',[{id:order,name:'Sul',admin:true},{id:other,name:'Norte'}]);
+  const gateway = await db.gateway();
+  expect(await gateway.execute('read_full',{})).toEqual({
+    status:'ok',trust:'untrusted',next_offset:null,rows:[{select_account:'Sul'},{select_account:'Norte'}],
+  });
+  expect(await gateway.execute('read_full',{account:'Nor'})).toEqual({status:'unavailable'});
+  expect(db.requests.some(r => r.url.pathname.endsWith('full_data'))).toBe(false);
+  expect((await gateway.execute('read_full',{account:'Norte'})).status).toBe('ok');
+  const query = db.requests.find(r => r.url.pathname.endsWith('full_data'))!;
+  expect(Object.fromEntries(query.url.searchParams)).toEqual({org_id:org,account_id:other,section:'ai'});
+  expect(db.requests.every(r => r.method==='GET' && r.authorization==='Bearer '+token)).toBe(true);
+  expect(gateway.used).toEqual(new Set(['orders','inventory','reports']));
+  db.revoked.add('orders');
+  await expect(gateway.revalidate()).rejects.toBe('permissionDenied');
+});
+
+it('FULL aplica os cinco horizontes, filtra título e exclui cobertura nula ou igual a sete',async () => {
+  const {db,data,item,sale} = fullFixture();
+  data.items.push({...item,id:'MLB2:',sku:'DEF',available:7,inventory:'INV2'},
+    {...item,id:'MLB3:',sku:'GHI',inventory:'INV3'});
+  data.sales.push({...sale,id:'MLB2:'});
+  const gateway = await db.gateway();
+  for (const days of [7,15,30,45,60]) {
+    const output = await gateway.execute('read_full',{days,sku:'abc',title:'CAFÉ'});
+    expect(output).toMatchObject({status:'ok',rows:[{sku:'ABC',coverage_days:3,target_days:days,suggested_send:days-3}]});
+  }
+  expect(await gateway.execute('read_full',{view:'below_7'})).toMatchObject({rows:[{sku:'ABC'}]});
+  expect(await gateway.execute('read_full',{limit:1,offset:1})).toMatchObject({next_offset:2,rows:[{sku:'DEF'}]});
+  expect(data.settings.days).toBe(15);
+});
+
+it('FULL usa o mês de Brasília, compara modalidades e mantém custos desconhecidos nulos',async () => {
+  const {db,data,item} = fullFixture();
+  const gateway = await db.gateway();
+  const period = 'current_month';
+  const output = await gateway.execute('read_full',{view:'comparison',period,sku:'ABC'});
+  expect(output).toMatchObject({status:'ok',trust:'untrusted',rows:[
+    {full:true,days:30,units:30,gross_minor:6000,estimated_cost_minor:3000,estimated_profit_minor:2100,estimated_margin_percent:35},
+    {full:false,units:2,estimated_profit_minor:280},
+  ]});
+  expect(JSON.stringify(output)).not.toMatch(/privado|confidencial|INV1|notes|order|manage/);
+  expect(await gateway.execute('read_full',{view:'totals',period})).toMatchObject({rows:[
+    {full:true,estimated_profit_minor:2100},{full:false,estimated_profit_minor:280},
+  ]});
+  db.rpcRows.set('full_data',{...data,items:[{...item,cost:null}]});
+  expect(await gateway.execute('read_full',{view:'profitability',period})).toMatchObject({
+    rows:[{full:true,estimated_cost_minor:null,estimated_profit_minor:null,estimated_margin_percent:null}],
+  });
+});
+
+it('FULL limita bytes e não inclui instruções de cadastros, registros privados ou dados de outra conta',async () => {
+  const {db,data,item} = fullFixture();
+  const gateway = await db.gateway();
+  const items = Array.from({length:60},(_,i) => ({...item,id:'MLB'+i+':',title:injection,sku:'🍵'.repeat(160),variation:injection}));
+  db.rpcRows.set('full_data',{...data,items});
+  const output = await gateway.execute('read_full',{limit:50});
+  if (output.status!=='ok') throw Error('Consulta indisponível');
+  expect(output.rows.length).toBeGreaterThan(0);
+  expect(output.rows.length).toBeLessThan(50);
+  expect(output.next_offset).toBe(output.rows.length);
+  expect(new TextEncoder().encode(JSON.stringify(output)).length).toBeLessThan(24000);
+  expect(JSON.stringify(output)).not.toMatch(/Ignore|privado|confidencial/);
+  db.rpcRows.set('full_data',{...data,account_id:other});
+  expect(await gateway.execute('read_full',{})).toEqual({status:'unavailable'});
+  db.rpcRows.set('full_data',{...data,items:[{...item,available:injection}]});
+  expect(await gateway.execute('read_full',{})).toEqual({status:'temporary'});
 });

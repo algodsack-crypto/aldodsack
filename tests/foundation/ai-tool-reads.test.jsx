@@ -66,7 +66,7 @@ function dataClient() {
         const rows = JSON.parse(sql(`begin read only; set local role authenticated; set local timezone='UTC';
           set local request.jwt.claim.sub = ${literal(actor)};
           select coalesce(json_agg(r),'[]') from (${query}) r; rollback;`));
-        return Response.json(['get_my_business_role', 'has_permission'].includes(endpoint) ? rows[0][endpoint] : rows);
+        return Response.json(['get_my_business_role', 'has_permission', 'full_accounts', 'full_data'].includes(endpoint) ? rows[0][endpoint] : rows);
       } catch (error) {
         const code = String(error.stderr).match(/ERROR:\s+([0-9A-Z]{5}):/)?.[1];
         return Response.json({ code: code ?? 'test_database_error' }, { status: code === '42501' ? 403 : 500 });
@@ -92,6 +92,8 @@ const contracts = {
     f => [{ sku: 'KIT-' + f.code, produto: f.product }, { sku: 'SKU-' + f.code, produto: f.product }]],
   read_kits: ['kit_id:s component_id:s quantity:n',
     f => [{ kit_id: f.kit, component_id: f.variation, quantity: f.units }]],
+  read_full: ['sku:s title:s variation:s target_days:n sales_days:n available_full:n local_stock:n in_transit:n planned:n daily_units:null coverage_days:null needed:null suggested_send:null restricted:b risk:s partial:b',
+    f => [{sku:'SKU-'+f.code, title:f.product, variation:f.code, local_stock:f.units, available_full:f.units+1, partial:true}]],
   read_inventory: ['variation_id:s warehouse_id:s sellable_physical:n reserved:n available:n damaged:n incoming:n in_transit:n',
     f => [{ variation_id: f.variation, warehouse_id: f.warehouse, available: f.units }]],
   read_warehouses: ['id:s name:s', f => [{ id: f.warehouse, name: 'Depósito ' + f.code }]],

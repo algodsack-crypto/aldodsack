@@ -38,6 +38,14 @@ insert into inventory_alert_settings(organization_id, minimum_stock)
 select organization_id, units from ai_tool_fixture;
 insert into marketplace_accounts(organization_id,channel,id,name)
 select organization_id,'ML',account_id,'Conta ' || code from ai_tool_fixture;
+insert into ml_private.accounts(org,account,seller,actor,cipher,warehouse,expires_at)
+select organization_id,account_id,units::text,actor_id,'fixture',warehouse_id,now()+interval '1 hour' from ai_tool_fixture;
+insert into ml_private.full_items(org,account,mlb,variant,inventory,meta)
+select organization_id,account_id,'LIST-'||code,'var-'||code,'INV',
+  jsonb_build_object('title','Produto '||code,'variation',code) from ai_tool_fixture;
+insert into ml_private.full_stock(org,account,inventory,stock,observed)
+select organization_id,account_id,'INV',jsonb_build_object('available',units+1,'total',units+1,'unavailable',0),now()
+  from ai_tool_fixture;
 insert into listings(organization_id,channel,account_id,external_listing_id,title,price,status)
 select organization_id,'ML',account_id,'LIST-' || code,'Anúncio ' || code,units+0.75,'active' from ai_tool_fixture;
 insert into listing_variations(organization_id,channel,account_id,external_listing_id,external_variation_id)

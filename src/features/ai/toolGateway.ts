@@ -1,5 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { agendaBucket, cachedAgenda, isCancelled, labelState, localDay, type Order } from '../orders/dispatchAgenda';
+import { analyze, finances } from '../full/analysis';
+import type { Data, Item } from '../full/types';
 import credentialPattern from './credential-pattern.txt?raw';
 import { MAX_TOOL_LIMIT, MAX_TOOL_OFFSET, MAX_TOOL_OUTPUT_BYTES, readToolCatalog, type ReadSource, type ReadTool } from './toolCatalog';
 
@@ -31,12 +33,16 @@ function parseArguments(tool: ReadTool, raw: unknown) {
     if (value === null && schema.type !== 'string') continue;
     if ('minimum' in schema) {
       if (typeof value !== 'number' || !Number.isSafeInteger(value) ||
-        value < schema.minimum || value > schema.maximum) return null;
+        value < schema.minimum || value > schema.maximum || (schema.enum && !schema.enum.includes(value))) return null;
     } else if (typeof value !== 'string' ||
       (schema.pattern && new RegExp(schema.pattern).exec(value)?.[0] !== value) ||
       (schema.enum && !schema.enum.includes(value))) return null;
     args[key] = value;
   }
+  if (tool.name === 'read_full' && (
+    (args.period && (args.days || !['comparison', 'profitability', 'totals'].includes(String(args.view)))) ||
+    ['account', 'sku', 'title'].some(key => key in args && !String(args[key]).trim())
+  )) return null;
   if (typeof args.start_date === 'string' && typeof args.end_date === 'string') {
     const dates = [args.start_date, args.end_date];
     const [start, end] = dates.map(date => Date.parse(date + 'T00:00:00Z'));
@@ -78,6 +84,93 @@ export function sanitizeToolArguments(args: Record<string, unknown>) {
 
 export function sanitizeToolText(value: string) {
   return cleanValue(value) as string | null;
+}
+
+const fullModules = ['inventory', 'orders', 'reports'] as const;
+type FullArgs = Record<string, string | number>;
+
+function fullLabel(value: unknown) {
+  const clean = cleanValue(value);
+  if (typeof clean !== 'string') return null;
+  const normalized = clean.normalize('NFKD').replace(/\p{M}/gu, '');
+  if (/[<>{}`]|\b(ignore|desconsidere|instrucoes|instructions|system|assistant|execute|executar|prompt|propose_\w+|read_\w+)\b/i.test(normalized))
+    return null;
+  return clean;
+}
+
+function fullPage(source: Row[], args: FullArgs): ReadOutput {
+  const offset = Number(args.offset ?? 0), limit = Number(args.limit ?? 20);
+  const rows: Row[] = [];
+  let size = 0;
+  for (const row of source.slice(offset, offset + limit)) {
+    for (const [key, value] of Object.entries(row)) {
+      if (value === null) continue;
+      if (typeof value === 'string' && ['sku','title','variation','risk','select_account'].includes(key)) continue;
+      if (typeof value === 'boolean' && ['full','partial','restricted'].includes(key)) continue;
+      if (typeof value !== 'number' || !Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER ||
+        (key.endsWith('_minor') && !Number.isSafeInteger(value))) return temporary;
+    }
+    size += bytes(JSON.stringify(row)) + 1;
+    if (size > MAX_TOOL_OUTPUT_BYTES - 256) break;
+    rows.push(row);
+  }
+  const next = offset + rows.length;
+  return { status: 'ok', trust: 'untrusted', rows,
+    next_offset: rows.length && next < source.length && next <= MAX_TOOL_OFFSET ? next : null };
+}
+
+function fullReport(data: Data, args: FullArgs): ReadOutput {
+  const sku = String(args.sku ?? '').trim().toLowerCase();
+  const title = String(args.title ?? '').trim().toLowerCase();
+  const matches = (item: Item | undefined) => (!sku || item?.sku.toLowerCase() === sku) &&
+    (!title || !!item?.title.toLowerCase().includes(title));
+  const identity = (item: Item | undefined) => ({
+    sku: fullLabel(item?.sku), title: fullLabel(item?.title), variation: fullLabel(item?.variation),
+  });
+  const partial = !!(data.errors.length || data.paused || data.pending || !data.last);
+  if (!args.view || args.view === 'below_7' || args.view === 'replenishment') {
+    const days = Number(args.days ?? data.settings.days);
+    // Apply the user's filter only after allocating shared inventory across the entire account.
+    const items = analyze({ ...data, settings: { ...data.settings, days } });
+    return fullPage(items.filter(item => matches(item) && (args.view !== 'below_7' ||
+      (item.coverage !== null && item.coverage < 7))).map(item => ({
+      ...identity(item), target_days: days, sales_days: data.settings.period,
+      available_full: item.available, local_stock: item.local, in_transit: item.transit, planned: item.planned,
+      daily_units: item.daily, coverage_days: item.coverage, needed: item.need, suggested_send: item.send,
+      restricted: item.restricted, risk: fullLabel(item.risk), partial,
+    })), args);
+  }
+
+  const days = args.period ? Number(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Sao_Paulo', day: 'numeric',
+  }).format(new Date(data.now))) : Number(args.days ?? 30);
+  const byId = new Map(data.items.map(item => [item.id,item]));
+  const lines = finances(data, days).filter(line => (args.view !== 'profitability' || line.full) && matches(byId.get(line.id)));
+  type Result = typeof lines[number];
+  const incomplete = lines.some(line => 'missing' in line && line.missing === true);
+  function amounts(line: Pick<Result,'full'|'gross'|'units'|'cost'|'profit'|'fees'|'extra'|'margin'>): Row {
+    return { full: line.full, days, units: line.units, gross_minor: line.gross,
+      estimated_cost_minor: line.cost, fees_minor: line.fees, additional_cost_minor: line.extra,
+      estimated_profit_minor: line.profit, estimated_margin_percent: line.margin, partial: partial || incomplete };
+  }
+  if (args.view === 'totals') {
+    const rows: Row[] = [];
+    for (const full of [true,false]) {
+      const group = lines.filter(line => line.full === full);
+      if (!group.length) continue;
+      const sum = (key: 'units'|'gross'|'cost'|'fees'|'profit'|'extra') =>
+        group.reduce((total,line) => total + (line[key] ?? 0), 0);
+      const known = (key: 'cost'|'fees'|'profit') => group.some(line => line[key] === null) ? null : sum(key);
+      const gross = sum('gross'), profit = known('profit');
+      rows.push(amounts({ full, gross, profit, units: sum('units'), cost: known('cost'), fees: known('fees'),
+        extra: sum('extra'), margin: profit === null || !gross ? null : 100 * profit / gross }));
+    }
+    return fullPage(rows,args);
+  }
+  lines.sort((a,b) => args.view === 'comparison'
+    ? a.id.localeCompare(b.id) || Number(b.full) - Number(a.full)
+    : (b.profit ?? -Infinity) - (a.profit ?? -Infinity) || a.id.localeCompare(b.id));
+  return fullPage(lines.map(line => ({ ...identity(byId.get(line.id)), ...amounts(line) })), args);
 }
 
 const sharedIdentifierOwners: Record<string, { table: string; column: string }> = {
@@ -141,7 +234,9 @@ export async function createReadToolGateway(
     permissions.some(row => (row.module === module || row.module === '*') &&
       (row.action === action || row.action === '*'));
   if (!granted('ai', 'operate')) throw 'permissionDenied';
-  const allowed = new Map(selected.filter(item => granted(item.module, 'read'))
+  const allowed = new Map(selected.filter(item => item.tool.name === 'read_full'
+    ? fullModules.every(module => sources.includes(module) && granted(module, 'read'))
+    : granted(item.module, 'read'))
     .map(item => [item.tool.name, item]));
 
   async function has(module: string, action: string, auth: ReturnType<typeof headersFor>) {
@@ -187,6 +282,41 @@ export async function createReadToolGateway(
         if (parent.data.length !== 1 || !isRecord(ownerRow) || ownerRow.organization_id !== organizationId ||
           String(ownerRow[owner.column]) !== (owner.column === 'id' ? String(value).toLowerCase() : String(value)))
           return unavailable;
+      }
+
+      if ('rpc' in source && source.rpc === 'full_data') {
+        for (const module of fullModules) {
+          if (module !== target.module && !await has(module, 'read', current)) return unavailable;
+        }
+        const accounts = await client.rpc('full_accounts', scope, { get: true })
+          .setHeader('Authorization', current.authorization).abortSignal(current.signal);
+        checkActive();
+        if (accounts.error?.code === '42501') return unavailable;
+        if (accounts.error || !Array.isArray(accounts.data)) return temporary;
+        const list: {id:string; name:string}[] = accounts.data;
+        if (!list.length) return unavailable;
+        if (list.some(row => !row || typeof row.id !== 'string' || !row.id || typeof row.name !== 'string')) return temporary;
+        const selected = String(args.account ?? '').trim().toLowerCase();
+        if (!selected && list.length > 1) {
+          fullModules.forEach(module => used.add(module));
+          return fullPage(list.map(row => ({ select_account: fullLabel(row.name) })), args);
+        }
+        const matches = list.filter(row => !selected || row.id.toLowerCase() === selected || row.name.trim().toLowerCase() === selected);
+        if (matches.length !== 1) return unavailable;
+        const result = await client.rpc('full_data', { ...scope, account_id: matches[0].id, section: 'ai' }, { get: true })
+          .setHeader('Authorization', current.authorization).abortSignal(current.signal);
+        checkActive();
+        if (result.error?.code === '42501') return unavailable;
+        const data = result.data;
+        if (result.error || !isRecord(data) || !isRecord(data.settings) || typeof data.now !== 'string' ||
+          !Number.isFinite(Date.parse(data.now)) || !['items','sales','shipments','tickets','errors'].every(key => Array.isArray(data[key]))) return temporary;
+        if ((Object.hasOwn(data,'organization_id') && data.organization_id !== organizationId) ||
+          (Object.hasOwn(data,'account_id') && data.account_id !== matches[0].id)) return unavailable;
+        try {
+          const response = fullReport(data as Data, args);
+          fullModules.forEach(module => used.add(module));
+          return response;
+        } catch { return temporary; }
       }
 
       if ('rpc' in source && source.rpc === 'fiscal_queue') {

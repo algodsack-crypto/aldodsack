@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AutomationWorkspace } from './AutomationsPage';
 
@@ -46,7 +46,7 @@ it('só envia o comando confirmado e recarrega a conta selecionada', async () =>
   expect(await screen.findByText('Emissão de NF-e pausada.')).toBeTruthy();
   expect(rpc).toHaveBeenNthCalledWith(2, 'automation_action',
     { org_id: 'org', account_id: 'second', routine: 'invoices', command: 'pause' });
-  expect(rpc).toHaveBeenLastCalledWith('automation_center', { org_id: 'org' });
+  await waitFor(() => expect(rpc).toHaveBeenLastCalledWith('automation_center_v2', { org_id: 'org' }));
 });
 
 it('preserva o último resultado e bloqueia ações durante falha de leitura', async () => {
