@@ -1,3 +1,4 @@
+import { zebraJobSize } from '../../lib/printLimits';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { supabase } from '../../lib/supabase';
 import { fiscalRead } from './useFiscalPoll';
@@ -124,7 +125,7 @@ export async function printPages(org:string,kind:PrintKind,parcels:Parcel[],curr
   return {pages:kind==='label'||pairedBlocks?labels:pickingSheets(blocks),documents};
 }
 
-export function batchSize(kind:PrintKind){return kind==='label'?50:10}
+export function batchSize(kind:PrintKind){return kind==='label'?zebraJobSize:10}
 
 // Positions and the saved cursor count shipments. The spooler counts physical
 // pages, so never split a label and its official document across two jobs.

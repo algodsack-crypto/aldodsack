@@ -1,4 +1,3 @@
-import { zebraJobSize } from '../../lib/printLimits';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../../lib/supabase';
 import { labelState, type Order, type AgendaResult, type LabelState } from './dispatchAgenda';
@@ -226,7 +225,7 @@ export function useDispatchPrint(org:string,day:string,rows:Order[],agenda:Recor
       const destination=kind==='sheet'?'sheet_pdf':'label';
       await printer(destination,[]);
       let next=preview.plan;
-      const size=kind==='label'?zebraJobSize:batchSize(kind);
+      const size=batchSize(kind);
       for(let i=from;i<total;){
         if(!mounted.current||token!==generation.current)return;
         if(pages.length!==total||kind==='label'&&documents.length!==total)throw Error('Lote incompleto. Confira os envios.');

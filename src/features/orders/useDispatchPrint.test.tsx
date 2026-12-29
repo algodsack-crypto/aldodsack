@@ -97,13 +97,13 @@ it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro b
   expect(api.mock.calls.every(([,args])=>args.body.format==='zpl2'&&!('preview' in args.body))).toBe(true);
   expect(jobs('label')).toEqual([]);
   const physical=n===320?n*2:n;
+  const sizes=Array.from({length:Math.ceil(physical/50)},(_,i)=>Math.min(50,physical-i*50));
   expect(native.mock.calls.filter(([cmd])=>cmd==='dispatch_validate').map(([,args])=>args.pages.length))
-    .toEqual(Array.from({length:Math.ceil(physical/50)},(_,i)=>Math.min(50,physical-i*50)));
+    .toEqual(sizes);
   expect(v.result.current.lot?.keys).toHaveLength(n);
   await act(()=>v.result.current.confirmPrint());
   const sequence=data.slice(0,n).map(r=>r.id);
-  const size=n===320?4:5;
-  expect(jobs('label').map(batch=>batch.length)).toEqual(Array.from({length:Math.ceil(physical/size)},(_,i)=>Math.min(size,physical-i*size)));
+  expect(jobs('label').map(batch=>batch.length)).toEqual(sizes);
   expect(jobs('label').flat()).toEqual(n===320?sequence.flatMap(id=>[zpl(id),btoa(danfe(id))]):sequence.map(zpl));
   expect(v.result.current.lot?.label).toBe(n);
   await print(v,'sheet');
@@ -111,39 +111,43 @@ it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro b
   expect(v.result.current.lot?.sheet).toBe(Math.ceil(n/8));
 });
 
-it('mantém etiqueta e declaração juntas em blocos de até cinco páginas mesmo com a resposta invertida',async()=>{
-  api.mockImplementation(respondWithDeclarations);
-  const v=setup(orders(5));
+it('abre outro bloco após 49 páginas para manter etiqueta e declaração juntas mesmo com a resposta invertida',async()=>{
+  api.mockImplementation((fn,args)=>{
+    const answer=respond(fn,args);
+    const row=answer.data.results.find(r=>r.shipment==='50');
+    if(row)row.zpl2=btoa(atob(row.zpl2)+atob(declaration('50')));
+    return answer;
+  });
+  const data=orders(51),v=setup(data);
   await print(v,'label');
   expect(jobs('label')).toEqual([
-    [zpl('1'),declaration('1'),zpl('2'),declaration('2')],
-    [zpl('3'),declaration('3'),zpl('4'),declaration('4')],
-    [zpl('5'),declaration('5')],
+    data.slice(0,49).map(row=>zpl(row.id)),
+    [zpl('50'),declaration('50'),zpl('51')],
   ]);
-  expect(v.result.current.lot?.label).toBe(5);
+  expect(v.result.current.lot?.label).toBe(51);
   await print(v,'sheet');
-  expect(jobs('sheet')).toEqual([['1=1,2=2,3=3,4=4,5=5']]);
+  expect(jobs('sheet').flat().join(',')).toBe(data.map((row,i)=>(i+1)+'='+row.id).join(','));
+  expect(v.result.current.lot).toMatchObject({label:51,sheet:7});
 });
 
 it('retoma no primeiro envio não confirmado quando falha o segundo bloco de etiquetas com declaração',async()=>{
   api.mockImplementation(respondWithDeclarations);
   native.mockImplementation((cmd,args)=>{
-    if(cmd==='dispatch_print'&&args.kind==='label'&&args.pages[0]===zpl('3'))return Promise.reject('Sem resposta');
+    if(cmd==='dispatch_print'&&args.kind==='label'&&args.pages[0]===zpl('26'))return Promise.reject('Sem resposta');
     return spool(cmd,args);
   });
-  const v=setup(orders(5));
+  const data=orders(51),v=setup(data);
+  const pairs=data.map(({id})=>[zpl(id),declaration(id)]);
+  const second=pairs.slice(25,50).flat();
   await print(v,'label');
-  expect(v.result.current.lot).toMatchObject({label:2,uncertain:'label',pending:{from:2,end:4}});
-  expect(jobs('label')).toHaveLength(2);
+  expect(v.result.current.lot).toMatchObject({label:25,uncertain:'label',pending:{from:25,end:50}});
+  expect(jobs('label')).toEqual([pairs.slice(0,25).flat(),second]);
   native.mockImplementation(spool);
   vi.spyOn(window,'confirm').mockReturnValue(true);
   act(()=>v.result.current.resolveJob(false));
   await print(v,'label');
-  expect(jobs('label').slice(2)).toEqual([
-    [zpl('3'),declaration('3'),zpl('4'),declaration('4')],
-    [zpl('5'),declaration('5')],
-  ]);
-  expect(v.result.current.lot?.label).toBe(5);
+  expect(jobs('label').slice(2)).toEqual([second,pairs[50]]);
+  expect(v.result.current.lot?.label).toBe(51);
 });
 
 it('reimprime só a etiqueta e a declaração da posição escolhida sem avançar o lote',async()=>{
@@ -204,7 +208,7 @@ it('retoma só após conferência de bloco incerto, sem repetir o primeiro e sem
   vi.spyOn(window,'confirm').mockReturnValue(true);
   act(()=>v.result.current.resolveJob(false));
   await print(v,'label');
-  expect(jobs('label').map(b=>b.length)).toEqual([...Array(10).fill(5),1,1]);
+  expect(jobs('label').map(b=>b.length)).toEqual([50,1,1]);
   expect(v.result.current.lot?.label).toBe(51);
   await print(v,'sheet');
   await print(v,'label',13);

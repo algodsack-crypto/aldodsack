@@ -72,7 +72,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
                 {remaining-extra} {remaining-extra===1?'envio sem segunda folha. Será impressa somente a etiqueta.':'envios sem segunda folha. Serão impressas somente as respectivas etiquetas.'}
               </p>}
               {!preview.individual && physical !== undefined && physical > zebraJobSize &&
-                <p>Envio gradual para reduzir o aquecimento da Zebra. Mantenha o Gerenciador aberto até concluir.</p>}
+                <p>Mantenha o Gerenciador aberto até o envio do último bloco à fila do Windows.</p>}
             </> : <>
               <strong>Posições do lote verificadas</strong>
               <p>Cada posição corresponde aos pedidos do respectivo envio.</p>
