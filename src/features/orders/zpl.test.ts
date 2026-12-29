@@ -1,6 +1,8 @@
 import {zipSync,strToU8} from 'fflate';
-import {expect,it} from 'vitest';
-import {unpackZpl,zplBytes} from './zpl';
+import {expect,it,vi} from 'vitest';
+// @ts-ignore jsdom needs Web Crypto from Node. The frontend config omits Node types.
+import {webcrypto} from 'node:crypto';
+import {checkUniqueLabels,checkZplShipment,unpackZpl,zplBytes} from './zpl';
 
 const raw='^XA\r\n^CI28^FO32,32^FDAlgodão^FS^XZ\r\n^XA^FD2^FS^XZ';
 const bytes=strToU8(raw);
@@ -13,7 +15,66 @@ it('preserva bytes, acentos e ordem dos comandos no ZPL bruto e no ZIP com DANFE
 });
 it('rejeita arquivo errado, sem final de etiqueta, ZIP ambíguo ou grande demais',()=>{
   for(const data of [strToU8('%PDF-1.4'),strToU8('^XA'),zipSync({'1.txt':bytes,'2.zpl':bytes}),
+    zipSync({'1.txt':bytes,'2.zpl':strToU8(' '.repeat(300)+raw)}),
     zipSync({'big.zpl':new Uint8Array(2_000_001)}),zipSync({'danfe.pdf':bytes})]){
     expect(()=>unpackZpl(base64(data))).toThrow(/ZPL II/);
   }
+});
+
+const qr='^BQN,2,5^FDLA,{"id":"123","sender_id":7}^FS';
+const label=(fields:string)=>'^XA'+fields+'^XZ';
+const check=(fields:string,id='123')=>checkZplShipment(btoa(label(fields)),id);
+
+it('confere o envio sem alterar bytes do ZIP, comandos de configuração, gráficos ou acentos',()=>{
+  const original=strToU8('^XA^CI28^MCY^XZ\r\n^XA^FO1,2^FDAlgodão^FS^GFA,1,1,1,FF^FS'+qr+'^PQ1,0,1,Y^XZ\r\n');
+  const encoded=unpackZpl(base64(zipSync({'ShippingLabel.txt':original,'DANFE.pdf':strToU8('%PDF-1.4')})));
+  checkZplShipment(encoded,'123');
+  expect([...zplBytes(encoded)]).toEqual([...original]);
+});
+
+it('aceita campos oficiais coerentes, inclusive dados hexadecimais de ^FH',()=>{
+  for(const field of [
+    '^FD{"shipment_id":123}^FS',
+    '^FDMA,{"id":123,"hash_code":"abc"}^FS',
+    '^BQN,2,4^FH\\^FDQA,\\7B\\22shipment_id\\22:\\22123\\22\\7D^FS',
+    '^FH^FDHA,{"shipment_5Fid":"_31_32_33"}^FS',
+    qr+'^FD{"shipment_id":"123"}^FS^PQ1,0,1,N',
+  ])check(field);
+  check('^FD{"shipment_id":"9007199254740993"}^FS','9007199254740993');
+});
+
+it('exige prova positiva do envio e rejeita campos inválidos ou conflitantes',()=>{
+  for(const field of [
+    '', '^FD123^FS', '^FDpedido 123^FS', '^GFA,1,1,1,FF^FS', '^FX{"shipment_id":"123"}^FS',
+    '^FDLA,{"id":"123"}^FS', '^FD{"id":"123","hash_code":""}^FS',
+    '^FD{"shipment_id":[123]}^FS','^FD{"shipment_id":"123","id":"456","sender_id":7}^FS',
+    '^FD{"shipment_id":"456","shipment_id":"123"}^FS',
+    '^FD{"shipment_id":123.00000000000000001}^FS',qr+'^FDLA,[{"shipment_id":456}]^FS',
+    qr+'^FD{"shipment_id":"456"}^FS', qr+'^FH^FD{"shipment_id":"_34_35_36"}^FS',
+    qr+'^FDLA,{"id":456,^FS', qr+'^FD{"shipment_id":null}^FS', qr.replace('^FS',''),
+  ])expect(()=>check(field),field).toThrow(/envio/i);
+  for(const id of ['0','-1','','0123','1.5','12a'])
+    expect(()=>check('^FD{"shipment_id":"'+id+'"}^FS',id)).toThrow();
+  expect(()=>check('^FD{"shipment_id":9007199254740993}^FS','9007199254740992')).toThrow();
+  expect(()=>check(qr,'456')).toThrow(/divergente/);
+});
+
+it('bloqueia cópias e formatos adicionais, mesmo se o envio estiver correto',()=>{
+  for(const command of ['^PQ2','^PQ1,0,2,N','^PQ1^PQ1','^PQ','^pq2','^MCN','~PH','^XFextra^FS','^CC!'])
+    expect(()=>check(qr+command),command).toThrow();
+  for(const extra of [qr,'^FDoutra^FS','^GFA,1,1,1,FF^FS','^GB1,1,1^FS','^SN1,1,Y^FS'])
+    for(const data of [label(qr)+label(extra),label(extra)+label(qr)])
+      expect(()=>checkZplShipment(btoa(data),'123'),extra).toThrow();
+  for(const data of [label(label(qr)),label(qr)+'^XA',label(qr)+'lixo^XA^XZ','^XZ'+label(qr)])
+    expect(()=>checkZplShipment(btoa(data),'123')).toThrow();
+});
+
+it('rejeita uma etiqueta já vista no bloco de 50 anterior',async()=>{
+  vi.stubGlobal('crypto',webcrypto);
+  try{
+    const seen=new Set<string>();
+    const pages=Array.from({length:50},(_,i)=>btoa(label(qr.replace('123',String(i+1)))));
+    await checkUniqueLabels(pages,seen);
+    await expect(checkUniqueLabels([pages[12]],seen)).rejects.toThrow(/repetida/);
+  }finally{vi.unstubAllGlobals()}
 });

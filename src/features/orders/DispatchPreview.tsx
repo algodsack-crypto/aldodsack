@@ -10,6 +10,8 @@ export type DispatchPreviewData = {
   day: string;
   count: number;
   reprint: boolean;
+  verified?: boolean;
+  individual?: number;
   image?: string;
   from?: number;
   total?: number;
@@ -36,7 +38,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
   const zoomed = view === 'zoomed';
   const ready = !!image && (view === 'ready' || zoomed);
   const failure = error || (view === 'failed' && 'Não foi possível carregar a imagem. Cancele e tente novamente.');
-  const position = (label ? 'Envio ' : 'Página ') + (from + 1) + (total === undefined ? '' : ' de ' + total);
+  const position = preview.individual ? 'Posição #'+String(preview.individual).padStart(3,'0') : (label ? 'Envio ' : 'Página ') + (from + 1) + (total === undefined ? '' : ' de ' + total);
   const remaining = total === undefined ? undefined : total - from;
   const unit = label ? (remaining === 1 ? 'arquivo ZPL II' : 'arquivos ZPL II') : (remaining === 1 ? 'página' : 'páginas');
 
@@ -50,12 +52,18 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
             <div><dt>Lote</dt><dd>{count} {count === 1 ? 'envio' : 'envios'}</dd></div>
             {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {unit}</dd></div>}
           </dl>
-          {image && <div className="dispatch-scope">
-            <p>{label?'Prévia da primeira etiqueta do lote.':'A prévia mostra apenas a primeira página a imprimir.'}</p>
-            {label && <p><strong>Impressão em ZPL II</strong> na Zebra. A imagem é a versão em PDF do mesmo envio, fornecida pelo Mercado Livre. O layout pode variar.</p>}
-            {!label && total === 1 && count > 1 && <p>Os {count} envios cabem em uma única página A4.</p>}
+          {image && preview.verified && <div className="dispatch-scope" role="status">
+            <strong>Sincronização verificada</strong>
+            <p>{count} etiquetas · {count} posições na Brother</p>
+            <p>Sem duplicidades ou divergências.</p>
+            {preview.individual&&<p>Somente a posição #{String(preview.individual).padStart(3,'0')} será enviada.</p>}
           </div>}
-          {label && <p className="dispatch-label-note">Ao gerar a prévia, o Mercado Livre pode marcar a primeira etiqueta como impressa.</p>}
+          {image && <div className="dispatch-scope">
+            <p>{preview.individual?'Prévia da posição escolhida.':label?'Prévia da primeira etiqueta a imprimir.':'A prévia mostra apenas a primeira página a imprimir.'}</p>
+            {label && <p><strong>Impressão em ZPL II</strong> na Zebra. A imagem é a versão em PDF do mesmo envio, fornecida pelo Mercado Livre. O layout pode variar.</p>}
+            {!preview.individual && !label && total === 1 && count > 1 && <p>Os {count} envios cabem em uma única página A4.</p>}
+          </div>}
+          <p className="dispatch-label-note">Ao conferir o lote, o Mercado Livre pode marcar as etiquetas como impressas.</p>
           {reprint && <div className="dispatch-warning" role="alert" id={warningId}>
             <strong><Icon name="alert" />Possível reimpressão</strong>
             Confira a fila do Windows para evitar cópias duplicadas.
@@ -87,7 +95,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
         <div className="dispatch-actions">
           <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>
           <button type="button" disabled={!ready} onClick={onConfirm} aria-describedby={reprint ? warningId : undefined}>
-            {reprint ? 'Confirmar reimpressão' : 'Confirmar impressão'} do {from > 0 ? 'restante do lote' : 'lote completo'}
+            {preview.individual?'Confirmar reimpressão individual':(reprint ? 'Confirmar reimpressão' : 'Confirmar impressão')+' do '+(from > 0 ? 'restante do lote' : 'lote completo')}
           </button>
         </div>
       </div>

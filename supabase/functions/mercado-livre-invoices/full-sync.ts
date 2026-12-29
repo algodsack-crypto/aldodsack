@@ -10,7 +10,9 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
   api:(path:string)=>Promise<Response>,state:State) {
   const now=Date.now(),today=dayOf(now),yesterday=dayOf(now-86400000);
   let stopped=false,opsUntil=0;
-  const operationCount=(state.opsUntil??0)>now?0:state.opsFailures?1:4;
+  // Multi-inventory operation reports can be throttled even after a successful
+  // single-code retry. Rotate one report per cycle, independently of stock volume.
+  const operationCount=(state.opsUntil??0)>now?0:1;
   async function get(path:string){
     if(stopped||Date.now()-now>95000)throw Error('limit');
     const res=await api(path);
@@ -32,7 +34,7 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
   const prior=state.opsByCode??{};
   const start=dayOf(now-7*86400000);
   const since=inventory.length<operationCount?start:inventory.slice(0,operationCount).reduce((date,row)=>{
-    const last=prior[row.inventory];
+    const last=prior[row.inventory]?.slice(0,10);
     return !last||last<dayOf(now-50*86400000)?(date<start?date:start):last<date?last:date;
   },yesterday);
   const collected=await collectFull({seller,get,listings:listings.map(r=>r.id),
@@ -55,7 +57,7 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
     delete next.opsUntil;
     next.lastOps=today;
     next.opsByCode={...prior};
-    for(const row of collected.stocks.slice(0,operationCount))next.opsByCode[row.inventory]=today;
+    for(const row of collected.stocks.slice(0,operationCount))next.opsByCode[row.inventory]=today+'-'+now;
   }
   const {items,plans,stocks,operations}=collected;
   const unique=<T>(rows:T[],key:(row:T)=>string)=>Array.from(new Map(rows.map(row=>[key(row),row])).values());

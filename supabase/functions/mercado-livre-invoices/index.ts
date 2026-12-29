@@ -22,6 +22,14 @@ const cachedCancellation=(row:AgendaCache|null)=>row?.remote_order_status==='can
 type RemoteOrder = DispatchFields & { id:number; seller?:{id:number}; status:string; pack_id?:number|null; shipping?:{id:number|null} };
 const validUuid = (value:unknown):value is string => typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 const validId = (value:unknown):value is string => typeof value==='string'&&/^[1-9]\d*$/.test(value)&&Number.isSafeInteger(Number(value));
+class ShipmentCheckError extends Error {
+  constructor(shipment:string){super('dispatch_check');this.shipment=shipment}
+  shipment:string;
+}
+async function forShipment<T>(paired:boolean,shipment:string,read:()=>Promise<T>){
+  try{return await read()}
+  catch(error){if(!paired)throw error;throw new ShipmentCheckError(shipment)}
+}
 class InvoiceLookupError extends Error {
   readonly status:number;
   constructor(status:number){super('invoice_lookup_failed');this.status=status}
@@ -313,6 +321,25 @@ Deno.serve(async request=>{
         ?'Acesso à NF-e negado pelo Mercado Livre (HTTP 403).':'Não foi possível consultar a NF-e.'}}
       })});
     }
+    // Both the day ranking and the live manifest must use the same ERP variation keys.
+    function resolveProducts(lines:(NonNullable<ReturnType<typeof dispatchLines>>[number]&{id:string})[]){
+      return db`select x.id as order_id,coalesce('sku:'||v.sku||':'||v.id,
+          coalesce('sku:'||coalesce(nullif(btrim(x.sku),''),nullif(btrim(lv.external_sku),''),
+            case when x."variationId"='' then nullif(btrim(item.payload->>'sku'),'')
+            else (select nullif(btrim(variant->>'sku'),'') from jsonb_array_elements(
+              case when jsonb_typeof(item.payload->'variants')='array' then item.payload->'variants' end) variant
+              where variant->>'id'=x."variationId" limit 1) end)||':','')||'ml:'||${account}::text||':'||x."listingId"||':'||x."variationId") as product_key,
+          coalesce(p.name,nullif(x.title,''),x."listingId") as title,x.quantity
+        from jsonb_to_recordset(${db.json(lines)}::jsonb)
+          as x(id uuid,"listingId" text,"variationId" text,quantity integer,title text,sku text)
+        left join public.listing_variations lv on (lv.organization_id,lv.channel,lv.account_id,lv.external_listing_id,lv.external_variation_id)=
+          (${org},'ML',${account},x."listingId",x."variationId")
+        left join ml_private.snapshots item on (item.org,item.account,item.kind,item.id)=(${org},${account},'item',x."listingId")
+        left join public.listing_mappings m on (m.organization_id,m.channel,m.account_id,m.external_listing_id,m.external_variation_id)=
+          (${org},'ML',${account},x."listingId",x."variationId")
+        left join public.variations v on (v.organization_id,v.id)=(m.organization_id,m.variation_id)
+        left join public.products p on (p.organization_id,p.id)=(v.organization_id,v.product_id)`;
+    }
     if(action==='dispatch_items'){
       // Only header-only sales need this fallback. Resolve mappings just like the local queue.
       const rows=await mapInBatches(orders,5,async order=>{
@@ -321,33 +348,33 @@ Deno.serve(async request=>{
         if(value.status!=='paid'||String(value.shipping?.id)!==String(order.agenda?.shipment_id??order.snapshot_shipment_id))return [];
         return (dispatchLines(value)??[]).map(line=>({...line,id:order.id}));
       });
-      const results=await db`select x.id as order_id,coalesce('sku:'||v.sku||':'||v.id,
-          coalesce('sku:'||nullif(x.sku,'')||':','')||'ml:'||${account}::text||':'||x."listingId"||':'||x."variationId") as product_key,
-          coalesce(p.name,nullif(x.title,''),x."listingId") as title,x.quantity
-        from jsonb_to_recordset(${db.json(rows.flat())}::jsonb)
-          as x(id uuid,"listingId" text,"variationId" text,quantity integer,title text,sku text)
-        left join public.listing_mappings m on (m.organization_id,m.channel,m.account_id,m.external_listing_id,m.external_variation_id)=
-          (${org},'ML',${account},x."listingId",x."variationId")
-        left join public.variations v on (v.organization_id,v.id)=(m.organization_id,m.variation_id)
-        left join public.products p on (p.organization_id,p.id)=(v.organization_id,v.product_id)`;
+      const results=await resolveProducts(rows.flat());
       return json({results});
     }
     if(action==='dispatch'){
       const {kind,shipments:expected,format,preview}=body;
+      const paired=body.paired===true;
+      if(paired&&(kind!=='label'||format!=='zpl2'))return json({error:'invalid_request'},400);
       if((kind!=='sheet'&&kind!=='label')||!Array.isArray(expected)||expected.length!==ids.length||
         !expected.every(validId))return json({error:'invalid_request'},400);
       const shipments=[...new Set(expected)];
       if(shipments.length>20||(format!==undefined&&(kind!=='label'||format!=='zpl2'))||
         (preview!==undefined&&(format!=='zpl2'||typeof preview!=='boolean'))||
         (preview===true&&shipments.length!==1))return json({error:'invalid_request'},400);
-      const remote=await mapInBatches(orders,5,async order=>{
+      const remote=await mapInBatches(orders,5,order=>forShipment(paired,expected[ids.indexOf(order.id)],async()=>{
         const value=await orderFor(order.external_order_id);
         const shipment=String(value.shipping?.id??'');
         if(order.status!=='paid'||value.status!=='paid'||shipment!==expected[ids.indexOf(order.id)]||
           (order.snapshot_pack!=null&&String(value.pack_id)!==order.snapshot_pack))throw Error('dispatch_changed');
-        return {id:order.external_order_id,shipment,value};
-      });
-      const results=await mapInBatches(shipments,4,async shipment=>{
+        if(paired&&!dispatchLines(value))throw Error('missing_items');
+        return {id:order.external_order_id,local:order.id,shipment,value};
+      }));
+      const products=paired?await resolveProducts(remote.flatMap(row=>{
+        const lines=dispatchLines(row.value);
+        if(!lines)throw Error('missing_items');
+        return lines.map(line=>({...line,id:row.local}));
+      })):[];
+      const results=await mapInBatches(shipments,4,shipment=>forShipment(paired,shipment,async()=>{
         const state=await shipmentFor(shipment);
         if(!state||state.logisticType==='fulfillment'||state.shipmentStatus!=='ready_to_ship'||
           !['ready_to_print','printed'].includes(state.shipmentSubstatus??''))throw Error('dispatch_changed');
@@ -363,14 +390,15 @@ Deno.serve(async request=>{
             members.some(row=>!data.orders!.some(order=>String(order.id)===row.id)))throw Error('incomplete_pack');
         }
         const orders=rows.map(row=>({id:row.id,pack:row.value.pack_id==null?null:String(row.value.pack_id),
-          ...(kind==='sheet'?pickingDetails(row.value):{})}));
+          ...(kind==='sheet'||paired?pickingDetails(row.value):{}),
+          ...(paired?{products:products.filter(item=>item.order_id===row.local)}:{})}));
         if(kind==='sheet')return {shipment,orders};
         // Fetch each shipment separately so both formats refer to the same label.
         const path='/shipment_labels?shipment_ids='+shipment+'&response_type=';
         const zpl2=format==='zpl2'?await labelPage(await api(path+'zpl2'),'zpl2'):undefined;
         const pdf=format===undefined||preview===true?await labelPage(await api(path+'pdf')):undefined;
         return {shipment,orders,zpl2,pdf};
-      });
+      }));
       return json({results});
     }
     if(action!=='emit'&&action!=='label')return json({error:'invalid_request'},400);
@@ -417,6 +445,7 @@ Deno.serve(async request=>{
     return json({results});
     }
   }catch(error){
+    if(error instanceof ShipmentCheckError)return json({error:'dispatch_check',shipment:error.shipment},503);
     if(error instanceof InvoiceLookupError)return json({error:error.status===403?'invoice_access_denied':
       error.status===401?'reconnect_required':'invoice_lookup_failed',provider_status:error.status},
       error.status===403?403:error.status===401?409:502);

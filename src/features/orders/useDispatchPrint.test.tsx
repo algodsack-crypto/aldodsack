@@ -4,196 +4,254 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {webcrypto} from 'node:crypto';
 import {useDispatchPrint} from './useDispatchPrint';
 import type {AgendaResult,Order} from './dispatchAgenda';
+import type {PickingBlock} from './pickingSheet';
 
-const {printer,printPages,rpc,labelPreview}=vi.hoisted(()=>({labelPreview:vi.fn(async (pdf:string)=>"png:"+pdf),printer:vi.fn(),printPages:vi.fn(),rpc:vi.fn()}));
-vi.mock('./dispatchPrint',()=>({printer,printPages,labelPreview}));
-vi.mock('../../lib/supabase',()=>({supabase:{rpc}}));
-beforeEach(()=>{vi.stubGlobal("crypto",webcrypto)});
-afterEach(()=>{vi.unstubAllGlobals();cleanup();localStorage.clear();vi.restoreAllMocks();printer.mockReset();printPages.mockReset();rpc.mockReset()});
-
-const agenda:Record<string,AgendaResult>={};
-const rows:Order[]=Array.from({length:287},(_,i)=>{
-  const id=String(i+1);
-  agenda[id]={orders:[id],dispatchAt:null,labelAt:null,shipmentId:id,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'};
-  return {id,external_order_id:id,status:'paid',channel:'ML',marketplace_account_id:'a'};
-});
-
-it('imprime todas as páginas, mantém os 286 envios entre cliques e exclui uma nova venda até encerrar',async()=>{
-  vi.spyOn(window,'confirm').mockReturnValue(true);
-  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map((id:string)=>({
-    order_id:id,product_key:Number(id)%2?'A':'B',title:'Teste',quantity:1}))}));
-  const sheets=Array.from({length:34},(_,i)=>'página '+(i+1));
-  printer.mockResolvedValue(undefined);
-  printPages.mockImplementation(async(_org,kind,list)=>({pages:kind==='label'?list.map((p:{key:string})=>p.key):[...sheets],previewPdf:'referência'}));
-  const {result,rerender}=renderHook(({data})=>useDispatchPrint('org','2026-12-28',data,agenda,'','',[],data),
-    {initialProps:{data:rows.slice(0,286)}});
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  await act(()=>result.current.print('label'));
-  expect(printPages.mock.calls[0][2]).toHaveLength(1);
-  expect(result.current.preview?.image).toBe('png:referência');
-  expect(printer).not.toHaveBeenCalled();
-  expect(result.current.lot).toBeUndefined();
-  await act(()=>result.current.confirmPrint());
-  expect(printer.mock.calls.map(([,pages])=>pages.length)).toEqual([0,50,50,50,50,50,36]);
-  expect(result.current.lot?.label).toBe(286);
-  expect(result.current.message).toContain('286 envios em ZPL II');
-  rerender({data:rows});
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  await act(()=>result.current.print('sheet'));
-  expect(result.current.preview?.image).toBe('página 1');
-  expect(printer.mock.calls.flatMap(call=>call[1])).toEqual(printPages.mock.calls.at(-1)![2].map((p:{key:string})=>p.key));
-  await act(()=>result.current.confirmPrint());
-  expect(result.current.lot?.sheet).toBe(34);
-  expect(printer.mock.calls.filter(([kind])=>kind==='sheet').flatMap(call=>call[1])).toEqual(sheets);
-  act(()=>result.current.clear());
-  expect(result.current.lot).toBeUndefined();
-  expect(result.current.parcels).toHaveLength(287);
-});
-
-function prepare(day='2026-12-28'){
-  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map((id:string)=>({
-    order_id:id,product_key:'A',title:'Produto',quantity:1}))}));
-  const data=rows.slice(0,3);
-  return renderHook(({date})=>useDispatchPrint('org',date,data,agenda,'','',[],data),{initialProps:{date:day}});
+const {native,api,rpc}=vi.hoisted(()=>({native:vi.fn(),api:vi.fn(),rpc:vi.fn()}));
+vi.mock('@tauri-apps/api/core',()=>({isTauri:()=>true,invoke:native}));
+vi.mock('../../lib/supabase',()=>({supabase:{rpc,functions:{invoke:api}}}));
+// Stand in for canvas and the Windows spooler. Keep the actual planner, network client,
+// ZPL parser, cross-printer preflight, persistence and job splitting active.
+vi.mock('./pickingSheet',()=>({pickingOutput:(blocks:PickingBlock[])=>{
+  const pages:string[]=[],positions:number[][]=[];
+  for(let i=0;i<blocks.length;i+=8){
+    const part=blocks.slice(i,i+8);
+    pages.push(part.map(b=>b.number+'='+b.shipment).join(','));
+    positions.push(part.map(b=>b.number));
+  }
+  return {pages,positions};
+}}));
+const zpl=(shipment:string)=>btoa('^XA^BQN,2,5^FDLA,{"id":"'+shipment+'","sender_id":1}^FS^XZ');
+const orders=(count:number)=>Array.from({length:count},(_,i)=>({
+  id:String(i+1),external_order_id:String(i+1),status:'paid',channel:'ML',marketplace_account_id:'a',
+}));
+function agenda(data:Order[]){
+  const states:Record<string,AgendaResult>={};
+  for(const {id} of data)states[id]={orders:[id],dispatchAt:null,labelAt:null,shipmentId:id,shipmentStatus:'ready_to_ship',shipmentSubstatus:'ready_to_print'};
+  return states;
 }
+const product=(id:string)=>({order_id:id,product_key:'sku:A:variant',title:'Produto',quantity:1});
+type Request={body:{orderIds:string[];shipments:string[];preview:boolean}};
+function respond(_fn:string,{body}:Request){
+  return {data:{results:[...new Set(body.shipments)].reverse().map(shipment=>({
+    shipment,zpl2:zpl(shipment),pdf:body.preview?btoa('%PDF-'+shipment):undefined,
+    orders:body.orderIds.filter((_,i)=>body.shipments[i]===shipment).reverse().map(id=>({
+      id,pack:null,products:[product(id)],items:[{title:'Produto',sku:'A',quantity:1,variation:[]}],
+    })),
+  }))}};
+}
+function jobs(kind:string):string[][]{
+  return native.mock.calls.filter(([cmd,args])=>cmd==='dispatch_print'&&args.kind===kind&&args.pages.length)
+    .map(([,args])=>args.pages);
+}
+function setup(data=orders(3),states=agenda(data),selected:string[]=[]){
+  return renderHook(({rows,day})=>useDispatchPrint('org',day,rows,states,'','',selected,rows),
+    {initialProps:{rows:data,day:'2026-12-28'}});
+}
+type View=ReturnType<typeof setup>;
+async function ready(v:View){
+  await waitFor(()=>expect(v.result.current.disabled).toBe(false));
+}
+async function print(v:View,kind:'label'|'sheet',single?:number){
+  await ready(v);
+  await act(()=>v.result.current.print(kind,single));
+  expect(v.result.current.preview?.error).toBeUndefined();
+  expect(v.result.current.preview?.verified).toBe(true);
+  await act(async()=>{await Promise.all([v.result.current.confirmPrint(),v.result.current.confirmPrint()])});
+}
+function spool(cmd:string,args:{page:string}){
+  return cmd==='dispatch_label_preview'?Promise.resolve(atob(args.page)):Promise.resolve();
+}
+beforeEach(()=>{
+  vi.stubGlobal('crypto',webcrypto);
+  native.mockImplementation(spool);
+  api.mockImplementation(respond);
+  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map(product)}));
+});
+afterEach(()=>{vi.unstubAllGlobals();cleanup();localStorage.clear();vi.restoreAllMocks();native.mockReset();api.mockReset();rpc.mockReset()});
 
-it('mostra exatamente a primeira folha na ordem invertida e cancela sem fixar lote',async()=>{
-  printPages.mockResolvedValue({pages:['início','fim']});
-  const {result}=prepare();
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  act(()=>result.current.setReverse(true));
-  await act(()=>result.current.print('sheet'));
-  expect(result.current.preview).toMatchObject({image:'fim',total:2,from:0});
-  act(()=>result.current.cancelPreview());
-  await act(()=>result.current.confirmPrint());
-  expect(printer).not.toHaveBeenCalled();
-  expect(result.current.preview).toBeUndefined();
-  expect(localStorage.length).toBe(0);
+it.each([1,33,50,51,100,101,133,286])('confere %i envios antes do primeiro bloco e mantém a sequência completa',async n=>{
+  const data=orders(n===33?35:n),states=agenda(data);
+  if(n===33){states['34'].shipmentId='32';states['35'].shipmentId='33'}
+  const v=setup(data,states);
+  await ready(v);
+  await act(()=>v.result.current.print('label'));
+  expect(v.result.current.preview).toMatchObject({image:'%PDF-1',count:n,verified:true});
+  expect(jobs('label')).toEqual([]);
+  expect(v.result.current.lot?.keys).toHaveLength(n);
+  await act(()=>v.result.current.confirmPrint());
+  const sequence=data.slice(0,n).map(r=>r.id);
+  expect(jobs('label').map(batch=>batch.length)).toEqual(Array.from({length:Math.ceil(n/50)},(_,i)=>Math.min(50,n-i*50)));
+  expect(jobs('label').flat()).toEqual(sequence.map(zpl));
+  expect(v.result.current.lot?.label).toBe(n);
+  await print(v,'sheet');
+  expect(jobs('sheet').flat().join(',')).toBe(sequence.map((id,i)=>(i+1)+'='+id).join(','));
+  expect(v.result.current.lot?.sheet).toBe(Math.ceil(n/8));
 });
 
-it('retoma a partir da etiqueta da prévia uma única vez e preserva o aviso',async()=>{
-  const {result}=prepare();
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  const keys=result.current.parcels.map(parcel=>parcel.key);
-  localStorage.setItem('dispatch-v1/org/2026-12-29',JSON.stringify({keys,label:1,sheet:0,reverse:false}));
-  const second=prepare('2026-12-29');
-  await waitFor(()=>expect(second.result.current.disabled).toBe(false));
-  printPages.mockImplementation(async(_org,_kind,list)=>({pages:list.map((p:{key:string})=>p.key),previewPdf:'PDF-'+list[0].key}));
-  await act(()=>second.result.current.print('label'));
-  expect(second.result.current.preview).toMatchObject({reprint:true,from:1,image:'png:PDF-'+keys[1]});
-  await act(async()=>{await Promise.all([second.result.current.confirmPrint(),second.result.current.confirmPrint()])});
-  expect(printer.mock.calls).toEqual([['label',[]],['label',keys.slice(1)]]);
-  expect(second.result.current.lot?.label).toBe(3);
+it.each(['label','sheet'] as const)('mantém o final 7555 em 13º após resposta 16 antes de 13, reinício e novas vendas, começando por %s',async first=>{
+  const data=orders(36),selected=data.slice(3).map(row=>row.id),states=agenda(data);
+  // Selected order 16 occupies position 13. This shipment ID sorts at that position, too.
+  for(const row of data)states[row.id].shipmentId=String(7539+Number(row.id));
+  data[15].external_order_id='200002048967555';
+  states['16'].orders=[data[15].external_order_id];
+  api.mockImplementation((fn,args)=>{
+    const response=respond(fn,args);
+    const target=response.data.results.find(row=>row.shipment==='7555');
+    if(target)target.orders[0].id=data[15].external_order_id;
+    return response;
+  });
+  const initial=setup(data,states,selected);
+  await print(initial,first);
+  expect(initial.result.current.positions.get('a:shipment:7555')).toBe(13);
+  const lot=initial.result.current.lot?.id;
+  initial.unmount();
+  const more=[...data,orders(37)[36]].reverse();
+  const next=setup(more,{...agenda(more),...states});
+  await print(next,first==='label'?'sheet':'label');
+  expect(next.result.current.lot?.id).toBe(lot);
+  const expected=selected.map(id=>states[id].shipmentId!);
+  expect(jobs('label').flat()[12]).toEqual(zpl('7555'));
+  expect(jobs('label').flat()).toEqual(expected.map(zpl));
+  expect(jobs('sheet').flat().join(',').split(',')[12]).toBe('13=7555');
+  expect(jobs('sheet').flat().join(',')).toBe(expected.map((id,i)=>(i+1)+'='+id).join(','));
+  vi.spyOn(window,'confirm').mockReturnValue(true);
+  act(()=>next.result.current.clear());
+  expect(next.result.current.lot).toBeUndefined();
+  expect(next.result.current.parcels).toHaveLength(37);
 });
 
-it('descarta a resposta de uma prévia cancelada e bloqueia lote de outro dia',async()=>{
-  const {result,rerender}=prepare();
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  let resolve!:(data:{pages:string[]})=>void;
-  printPages.mockReturnValueOnce(new Promise<{pages:string[]}>(r=>{resolve=r})).mockResolvedValue({pages:['nova']});
+it('retoma só após conferência de bloco incerto, sem repetir o primeiro e sem reiniciar a posição',async()=>{
+  const first=setup(orders(51));
+  native.mockImplementation((cmd,args)=>{
+    if(cmd==='dispatch_print'&&args.pages[0]===zpl('51'))return Promise.reject('Sem resposta');
+    return spool(cmd,args);
+  });
+  await print(first,'label');
+  expect(first.result.current.lot).toMatchObject({label:50,uncertain:'label'});
+  first.unmount();
+  native.mockImplementation(spool);
+  const v=setup(orders(51));
+  await waitFor(()=>expect(v.result.current.loaded).toBe(true));
+  expect(v.result.current.disabled).toBe(true);
+  vi.spyOn(window,'confirm').mockReturnValue(true);
+  act(()=>v.result.current.resolveJob(false));
+  await print(v,'label');
+  expect(jobs('label').map(b=>b.length)).toEqual([50,1,1]);
+  expect(v.result.current.lot?.label).toBe(51);
+  await print(v,'sheet');
+  await print(v,'label',13);
+  await print(v,'sheet',13);
+  expect(jobs('label').at(-1)).toEqual([zpl('13')]);
+  expect(jobs('sheet').at(-1)).toEqual(['13=13']);
+  expect(v.result.current.lot).toMatchObject({label:51,sheet:7});
+});
+
+it('reconsulta só o grupo que falhou e conserva a posição',async()=>{
+  api.mockRejectedValueOnce(Error('offline'));
+  const v=setup();
+  await print(v,'label');
+  expect(api.mock.calls[0][1]).toEqual(api.mock.calls[1][1]);
+  expect(jobs('label')).toEqual([['1','2','3'].map(zpl)]);
+});
+
+it.each(['ZPL duplicado','variação','ausente','repetido','nativo'])('bloqueia antes de imprimir qualquer página com erro 51 · %s',async reason=>{
+  api.mockImplementation((fn,args)=>{
+    const result=respond(fn,args),rows=result.data.results;
+    const row=rows.find(r=>r.shipment==='51');
+    if(row){
+      if(reason==='ZPL duplicado')row.zpl2=zpl('13');
+      if(reason==='variação')row.orders[0].products[0].product_key='sku:A:outra';
+      if(reason==='ausente')rows.splice(rows.indexOf(row),1);
+      if(reason==='repetido')rows.push(row);
+    }
+    return result;
+  });
+  if(reason==='nativo')native.mockImplementation((cmd,args)=>
+    cmd==='dispatch_validate'&&args.pages[0]===zpl('51')?Promise.reject('Arquivo 1 inválido'):spool(cmd,args));
+  const v=setup(orders(51));
+  await ready(v);
+  await act(()=>v.result.current.print('sheet'));
+  expect(v.result.current.preview?.error).toContain('#051');
+  await act(()=>v.result.current.confirmPrint());
+  expect(jobs('label')).toEqual([]);
+  expect(jobs('sheet')).toEqual([]);
+  expect(v.result.current.lot?.label).toBe(0);
+});
+
+it('preserva o lote ao cancelar, descarta resposta atrasada e protege a troca de dia',async()=>{
+  const v=setup();
+  await ready(v);
+  let resolve!:()=>void;
+  api.mockImplementationOnce((fn,args)=>new Promise(r=>{resolve=()=>r(respond(fn,args))}));
   let task!:Promise<void>;
-  act(()=>{task=result.current.print('sheet')});
-  act(()=>result.current.cancelPreview());
-  await act(()=>result.current.print('sheet'));
-  await act(async()=>{resolve({pages:['antiga']});await task});
-  expect(result.current.preview?.image).toBe('nova');
-  rerender({date:'2026-12-30'});
-  await act(()=>result.current.confirmPrint());
-  expect(result.current.preview).toBeUndefined();
-  expect(printer).not.toHaveBeenCalled();
+  act(()=>{task=v.result.current.print('sheet')});
+  act(()=>v.result.current.cancelPreview());
+  await act(async()=>{resolve();await task});
+  expect(v.result.current.preview).toBeUndefined();
+  expect(v.result.current.lot?.id).toBeTruthy();
+  await act(()=>v.result.current.print('sheet'));
+  v.rerender({rows:orders(3),day:'2026-12-29'});
+  await act(()=>v.result.current.confirmPrint());
+  expect(v.result.current.preview).toBeUndefined();
+  expect(jobs('sheet')).toEqual([]);
 });
 
-it('bloqueia a impressão se a imagem da etiqueta falhar',async()=>{
-  const {result}=prepare();
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  printPages.mockResolvedValue({pages:['zpl'],previewPdf:'pdf'});
-  labelPreview.mockRejectedValueOnce(new Error('PDF inválido'));
-  await act(()=>result.current.print('label'));
-  expect(result.current.preview?.error).toContain('PDF inválido');
-  await act(()=>result.current.confirmPrint());
-  expect(printer).not.toHaveBeenCalled();
+it('bloqueia o segundo destino se os pedidos do pacote mudarem',async()=>{
+  const v=setup();
+  await print(v,'sheet');
+  const changed=orders(3);
+  changed[1].external_order_id='99';
+  v.rerender({rows:changed,day:'2026-12-28'});
+  await waitFor(()=>expect(v.result.current.hint).toContain('Um envio do lote mudou'));
+  expect(v.result.current.disabled).toBe(true);
 });
 
-it('baixa o lote da Zebra como .zpl sem imprimir nem marcar progresso',async()=>{
-  const {result}=prepare();
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  const labels=['A','B','C'].map(id=>btoa('^XA^FD'+id+'^FS^XZ'));
-  printPages.mockResolvedValue({pages:labels});
+it('não libera nada quando falha a prévia',async()=>{
+  native.mockImplementation((cmd,args)=>cmd==='dispatch_label_preview'?Promise.reject(Error('PDF inválido')):spool(cmd,args));
+  const v=setup();
+  await ready(v);
+  await act(()=>v.result.current.print('label'));
+  expect(v.result.current.preview?.error).toContain('PDF inválido');
+  await act(()=>v.result.current.confirmPrint());
+  expect(jobs('label')).toEqual([]);
+});
+
+it('baixa etiquetas sem imprimir nem avançar o lote',async()=>{
+  const v=setup();
+  await ready(v);
   const create=vi.fn(()=> 'blob:zpl');
   vi.stubGlobal('URL',class extends URL {static createObjectURL=create; static revokeObjectURL=vi.fn()});
   const links:string[]=[];
   vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(function(this:HTMLAnchorElement){links.push(this.download)});
-  try{
-    await act(()=>result.current.downloadZpl());
-    expect(links).toEqual(['Etiquetas-2026-12-28.zpl']);
-    expect(create).toHaveBeenCalledWith(expect.any(Blob));
-    expect(printer).not.toHaveBeenCalled();
-    expect(result.current.lot).toMatchObject({keys:result.current.parcels.map(p=>p.key),label:0,sheet:0});
-  }finally{vi.unstubAllGlobals()}
+  await act(()=>v.result.current.downloadZpl());
+  expect(links).toEqual(['Etiquetas-2026-12-28.zpl']);
+  expect(create).toHaveBeenCalledWith(expect.any(Blob));
+  expect(jobs('label')).toEqual([]);
+  expect(v.result.current.lot).toMatchObject({label:0,sheet:0});
 });
 
-it.each(['label','sheet'] as const)('mantém o envio final 7555 em 13º nos dois destinos, começando por %s',async first=>{
-  const data=rows.slice(0,36);
-  const selected=data.slice(3).map(row=>row.id);
-  const states={...agenda,'16':{...agenda['16'],shipmentId:'7555'}};
-  const order=selected.map(id=>id==='16'?'7555':id);
-  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map((id:string)=>({
-    order_id:id,product_key:'item-'+id,title:'Produto',quantity:1}))}));
-  printPages.mockImplementation(async(_org,kind,list)=>({
-    pages:kind==='label'?list.map((p:{shipment:string})=>p.shipment):['A4'],previewPdf:'referência'}));
-  const initial=renderHook(()=>useDispatchPrint('org','dia',data,states,'','',selected,data));
-  await waitFor(()=>expect(initial.result.current.disabled).toBe(false));
-  expect(initial.result.current.positions.get('a:shipment:7555')).toBe(13);
-  await act(()=>initial.result.current.print(first));
-  await act(()=>initial.result.current.confirmPrint());
-  initial.unmount();
-  const changed=[...data].reverse();
-  const next=renderHook(()=>useDispatchPrint('org','dia',changed,states,'','',[],changed));
-  await waitFor(()=>expect(next.result.current.disabled).toBe(false));
-  expect(next.result.current.positions.get('a:shipment:7555')).toBe(13);
-  await act(()=>next.result.current.print(first==='label'?'sheet':'label'));
-  await act(()=>next.result.current.confirmPrint());
-  const sheets=printPages.mock.calls.find(([,kind])=>kind==='sheet')![2];
-  expect(sheets.map((p:{shipment:string;number:number})=>[p.number,p.shipment])).toEqual(order.map((id,i)=>[i+1,id]));
-  expect(printer.mock.calls.filter(([kind,pages])=>kind==='label'&&pages.length)).toEqual([['label',order]]);
-});
-
-it.each([50,51,101])('divide %i envios sem perder a posição na virada de bloco',async count=>{
-  const data=rows.slice(0,count);
-  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map((id:string)=>({
-    order_id:id,product_key:'A',title:'Produto',quantity:1}))}));
-  printPages.mockImplementation(async(_org,_kind,list)=>({pages:list.map((p:{number:number})=>String(p.number)),previewPdf:'pdf'}));
-  const {result}=renderHook(()=>useDispatchPrint('org','dia',data,agenda,'','',[],data));
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  await act(()=>result.current.print('label'));
-  await act(()=>result.current.confirmPrint());
-  const jobs=printer.mock.calls.slice(1).map(([,pages])=>pages);
-  const expected=data.map(row=>row.id);
-  expect(jobs).toEqual([expected.slice(0,50),expected.slice(50,100),expected.slice(100)].filter(group=>group.length));
-});
-
-it('bloqueia o segundo destino se os pedidos do pacote mudarem',async()=>{
-  const {result}=prepare();
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  printPages.mockResolvedValue({pages:['folha']});
-  await act(()=>result.current.print('sheet'));
-  await act(()=>result.current.confirmPrint());
-  const changed=rows.slice(0,3).map(row=>({...row,external_order_id:row.id+'9'}));
-  const next=renderHook(()=>useDispatchPrint('org','2026-12-28',changed,agenda,'','',[],changed));
-  await waitFor(()=>expect(next.result.current.hint).toContain('Um envio do lote mudou'));
-  expect(next.result.current.disabled).toBe(true);
-});
-
-it('interrompe o próximo bloco se o provedor repetir uma etiqueta do primeiro',async()=>{
-  const data=rows.slice(0,51);
-  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map((id:string)=>({
-    order_id:id,product_key:'A',title:'Produto',quantity:1}))}));
-  printPages.mockImplementation(async(_org,_kind,list)=>({pages:list.map((p:{number:number})=>String(p.number===51?13:p.number)),previewPdf:'pdf'}));
-  const {result}=renderHook(()=>useDispatchPrint('org','dia',data,agenda,'','',[],data));
-  await waitFor(()=>expect(result.current.disabled).toBe(false));
-  await act(()=>result.current.print('label'));
-  await act(()=>result.current.confirmPrint());
-  expect(result.current.message).toContain('Etiqueta repetida');
-  expect(result.current.lot?.label).toBe(50);
-  expect(printer.mock.calls.map(([,pages])=>pages.length)).toEqual([0,50]);
+it.each(['label','sheet'] as const)('agrupa apenas o lote e deixa vendas únicas antes dos mistos, começando por %s',async first=>{
+  const data=orders(17),states=agenda(data);
+  const lines=['A','B','C','D','B','C','B','E','A','F','A','A','A','A','A','A','A'];
+  const item=(id:string)=>({...product(id),product_key:'sku:'+lines[Number(id)-1]+':var',
+    quantity:id==='4'?12:id==='3'?4:id==='9'?8:1});
+  states['10'].shipmentId='9';
+  rpc.mockImplementation(async(_name,{order_ids})=>({data:order_ids.map(item)}));
+  api.mockImplementation((fn,args)=>{
+    const result=respond(fn,args);
+    for(const shipment of result.data.results)for(const row of shipment.orders){
+      row.products=[item(row.id)];
+      row.items[0].quantity=row.products[0].quantity;
+      row.items[0].sku=row.products[0].product_key;
+    }
+    return result;
+  });
+  // A has many sales outside the selection and eight units in a mixed shipment.
+  // Only one simple A is in this lot. D is a single sale of twelve units.
+  const v=setup(data,states,data.slice(0,10).map(row=>row.id));
+  await print(v,first);
+  await print(v,first==='label'?'sheet':'label');
+  const expected=['3','6','2','5','7','4','1','8','9'];
+  expect(jobs('label').flat()).toEqual(expected.map(zpl));
+  expect(jobs('sheet').flat().join(',')).toBe(expected.map((id,i)=>(i+1)+'='+id).join(','));
 });

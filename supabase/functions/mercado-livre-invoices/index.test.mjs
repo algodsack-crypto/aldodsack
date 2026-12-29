@@ -26,7 +26,10 @@ async function invoke(action,{local={},remote={},shipment={},sla={},force,pack,e
   const db=async (sql,...params)=>{
     const query=sql.join('?');
     if(query.includes('from organization_members'))return allowed?[{}]:[];
-    if(query.includes('from jsonb_to_recordset'))return JSON.parse(params[1]);
+    if(query.includes('from jsonb_to_recordset')){
+      const rows=JSON.parse(params[1]);
+      return extra.paired?rows.map(r=>({order_id:r.id,product_key:'sku:'+r.sku+':variant',quantity:r.quantity})):rows;
+    }
     if(query.includes('from public.orders')){
       const row={id,marketplace_account_id:'account',external_order_id:'11',
         source:'order',status:'paid',snapshot_kind:'order',snapshot_shipment_id:null,agenda:null,...local};
@@ -362,4 +365,19 @@ test('nenhum usuário pode forçar um ciclo automático informando pedidos ou or
   const denied=await handler(new Request('https://local.invalid',{method:'POST',body:JSON.stringify({action:'automatic',cycle:id})}));
   strictEqual(denied.status,403);
   deepStrictEqual(paths,[]);
+});
+
+test('o manifesto pareado usa a mesma venda para a variação, a folha e o ZPL',async()=>{
+  const remote={order_items:[{item:{id:'MLB1',variation_id:123,title:'Manta',seller_sku:'ABC'},quantity:2}]};
+  const {result,labels}=await invoke('dispatch',{remote,label,shipment:ready,extra:{...thermal,preview:true,paired:true}});
+  deepStrictEqual(result.orders[0].products,[{order_id:id,product_key:'sku:ABC:variant',quantity:2}]);
+  strictEqual(result.orders[0].items[0].quantity,2);
+  strictEqual(result.zpl2,zpl.toString('base64'));
+  deepStrictEqual(labels.map(l=>l.shipment_ids),['55','55']);
+});
+
+test('falha na conferência pareada só expõe o identificador solicitado',async()=>{
+  const {body,status}=await invoke('dispatch',{extra:{...thermal,paired:true},shipment:ready,remote:{shipping:{id:66}}});
+  strictEqual(status,503);
+  deepStrictEqual(body,{error:'dispatch_check',shipment:'55'});
 });
