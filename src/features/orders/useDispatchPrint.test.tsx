@@ -72,6 +72,16 @@ afterEach(()=>{vi.unstubAllGlobals();cleanup();localStorage.clear();vi.restoreAl
 it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro bloco e mantém a sequência completa',async n=>{
   const data=orders(n===33?35:n),states=agenda(data);
   if(n===33){states['34'].shipmentId='32';states['35'].shipmentId='33'}
+  // In a large lot Mercado Envios may append a second fiscal format to each label.
+  if(n===320)api.mockImplementation((fn,args)=>{
+    const answer=respond(fn,args);
+    for(const row of answer.data.results){
+      const key=row.shipment.padStart(44,'0');
+      const danfe='^XA^FDChave de acesso^FS^FD'+key+'^FS^BCN,150,Y,N,N^FD>;'+key+'^FS^FDDANFE SIMPLIFICADO^FS^XZ';
+      row.zpl2=btoa(atob(row.zpl2)+danfe);
+    }
+    return answer;
+  });
   const v=setup(data,states);
   await ready(v);
   await act(()=>v.result.current.print('label'));

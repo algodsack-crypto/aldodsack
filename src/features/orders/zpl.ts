@@ -71,6 +71,30 @@ function shipmentField(field:string,shipment:string,barcode:string){
   return true;
 }
 
+// Mercado Envios may append a DANFE SIMPLIFICADO to the shipping label in
+// the same .txt. Discard only a distinct trailing fiscal format with a matching
+// printed access key and Code 128. Unknown or extra labels must still fail.
+function isDanfe(format:string){
+  const commands=format.split('^').slice(1);
+  if(commands.some(c=>!/^(XA|XZ|CI|MC|FO|FT|FH|FD|FS|FB|A0|GB|BY|BC)/.test(c))||
+    commands.filter(c=>c.startsWith('BC')).length!==1)return false;
+  const fields=[...format.matchAll(/\^FD([^^]*)\^FS/g)].map(m=>m[1].trim());
+  const key=/\^BC[^^]*(?:\^FH.?)?\^FD(?:>;)?(\d{44})\^FS/.exec(format)?.[1];
+  return !!key&&fields.includes(key)&&fields.some(f=>/^DANFE\s+SIMPLIFICADO$/i.test(f))&&
+    fields.some(f=>/^CHAVE DE ACESSO:?$/i.test(f))&&!fields.some(f=>f.includes('{'));
+}
+
+export function shippingZpl(encoded:string,shipment:string){
+  const raw=atob(unpackZpl(encoded));
+  const last=raw.lastIndexOf('^XA');
+  const prefix=raw.slice(0,last);
+  const appendix=raw.slice(last);
+  const separate=prefix.trimEnd().endsWith('^XZ')&&appendix.indexOf('^XZ')===appendix.trimEnd().length-3&&isDanfe(appendix);
+  const label=btoa(separate?prefix:raw);
+  checkZplShipment(label,shipment);
+  return label;
+}
+
 // Full can import multiple labels per file. Only dispatch requires one per shipment.
 export function checkZplShipment(encoded:string,shipment:string){
   try{

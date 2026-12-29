@@ -2,7 +2,7 @@ import {zipSync,strToU8} from 'fflate';
 import {expect,it,vi} from 'vitest';
 // @ts-ignore jsdom needs Web Crypto from Node. The frontend config omits Node types.
 import {webcrypto} from 'node:crypto';
-import {checkUniqueLabels,checkZplShipment,unpackZpl,zplBytes} from './zpl';
+import {checkUniqueLabels,checkZplShipment,unpackZpl,zplBytes,shippingZpl} from './zpl';
 
 const raw='^XA\r\n^CI28^FO32,32^FDAlgodão^FS^XZ\r\n^XA^FD2^FS^XZ';
 const bytes=strToU8(raw);
@@ -93,4 +93,21 @@ it('aceita o ID do envio no QR compacto e no código de barras sem exigir sender
   expect(()=>check('^BCN,120^FD'+shipment+'0^FS',shipment)).toThrow();
   expect(()=>check('^BCN,120^FD'+shipment+'^FS'+compact.replace(shipment,'48859464278'),shipment)).toThrow(/divergente/);
   expect(()=>check('^BQN,2,5^FS^FD'+shipment+'^FS',shipment)).toThrow();
+});
+
+it('separa o DANFE simplificado anexo à etiqueta do Mercado Envios sem mexer nos bytes da etiqueta',()=>{
+  const key='1'.repeat(44);
+  const shipping='^XA\n^MCY^CI28^FO10,20^BCN,160,N,N,N^FD>:123^FS\n'+qr+'\n^XZ\n';
+  const danfe=label('^CI28^MCY^FDChave de acesso^FS^FD'+key+'^FS^BY2,,0^BCN,150,Y,N,N^FD>;'+key+
+    '^FS^FDDANFE SIMPLIFICADO^FS^FDDANFE SIMPLIFICADO^FS');
+  const archive=zipSync({'Etiqueta de envio.txt':strToU8(shipping+danfe),'Controle.pdf':strToU8('%PDF-1.4')});
+  for(const data of [archive,strToU8(shipping+danfe)]){
+    expect(atob(shippingZpl(base64(data),'123'))).toBe(shipping);
+  }
+  expect(shippingZpl(btoa(shipping),'123')).toBe(btoa(shipping));
+  for(const extra of [danfe+danfe,shipping+danfe,shipping,danfe.replace(key,'2'.repeat(44)),
+    danfe.replace('^XZ',qr+'^XZ'),danfe.replace('^XZ','^PQ2^XZ'),label('^FDDANFE SIMPLIFICADO^FS')])
+    expect(()=>shippingZpl(btoa(shipping+extra),'123')).toThrow();
+  expect(()=>shippingZpl(btoa(danfe),'123')).toThrow();
+  expect(()=>shippingZpl(btoa(shipping+danfe),'456')).toThrow();
 });
