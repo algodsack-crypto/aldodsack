@@ -16,6 +16,8 @@ export type DispatchPreviewData = {
   image?: string;
   from?: number;
   total?: number;
+  declarations?: number;
+  danfes?: number;
   progress: string;
   error?: string;
 };
@@ -23,7 +25,7 @@ export type DispatchPreviewData = {
 export default function DispatchPreview({ preview, onCancel, onConfirm }: {
   preview: DispatchPreviewData;
   onCancel: () => void;
-  onConfirm: () => void;
+  onConfirm: (includeDanfe:boolean) => void;
 }) {
   const { kind, printer, day, count, reprint, from = 0, total, progress, error } = preview;
   const image = error || kind === 'label' ? undefined : preview.image;
@@ -41,6 +43,10 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
   const failure = error || (view === 'failed' && 'Não foi possível carregar a imagem. Cancele e tente novamente.');
   const position = preview.individual ? 'Posição #'+String(preview.individual).padStart(3,'0') : (label ? 'Envio ' : 'Página ') + (from + 1) + (total === undefined ? '' : ' de ' + total);
   const remaining = total === undefined ? undefined : total - from;
+  const {declarations=0,danfes=0}=preview;
+  const [includeDanfe,setIncludeDanfe]=useState(true);
+  const extra=declarations+(includeDanfe?danfes:0);
+  const physical=remaining===undefined?undefined:remaining+extra;
   const unit = label ? (remaining === 1 ? 'arquivo ZPL II' : 'arquivos ZPL II') : (remaining === 1 ? 'página' : 'páginas');
 
   return createPortal(
@@ -51,15 +57,21 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
             <div><dt>Impressora</dt><dd>{printer}</dd></div>
             <div><dt>Dia de envio</dt><dd><time dateTime={day}>{day.split('-').reverse().join('/')}</time></dd></div>
             <div><dt>Lote</dt><dd>{count} {count === 1 ? 'envio' : 'envios'}</dd></div>
-            {remaining !== undefined && <div><dt>A imprimir</dt><dd>{remaining} {unit}</dd></div>}
+            {remaining !== undefined && <div><dt>A imprimir</dt><dd>{physical} {extra?'folhas ZPL II':unit}</dd></div>}
           </dl>
           {(label ? ready : image) && preview.verified && <div className="dispatch-scope" role="status">
             {label ? <>
               <strong>Sincronização verificada</strong>
               {!preview.individual && from > 0 && <p>{position}</p>}
               <p>{count} etiquetas · {count} posições na Brother</p>
-              <p>Sem duplicidades ou divergências.</p>
-              {!preview.individual && remaining !== undefined && remaining > zebraJobSize &&
+              {extra>0&&<p>O documento do Mercado Livre sai logo após a etiqueta do mesmo envio.</p>}
+              {declarations>0&&<p>{declarations} {declarations===1?'declaração de conteúdo':'declarações de conteúdo'}</p>}
+              {danfes>0&&<label><input type="checkbox" checked={includeDanfe}
+                onChange={event=>setIncludeDanfe(event.target.checked)}/> Incluir {danfes} {danfes===1?'DANFE simplificado':'DANFEs simplificados'}</label>}
+              {remaining!==undefined&&extra<remaining&&<p className="dispatch-label-note">
+                {remaining-extra} {remaining-extra===1?'envio sem segunda folha. Será impressa somente a etiqueta.':'envios sem segunda folha. Serão impressas somente as respectivas etiquetas.'}
+              </p>}
+              {!preview.individual && physical !== undefined && physical > zebraJobSize &&
                 <p>Envio gradual para reduzir o aquecimento da Zebra. Mantenha o Gerenciador aberto até concluir.</p>}
             </> : <>
               <strong>Posições do lote verificadas</strong>
@@ -106,7 +118,7 @@ export default function DispatchPreview({ preview, onCancel, onConfirm }: {
 
         <div className="dispatch-actions">
           <button type="button" className="secondary" onClick={onCancel}>Cancelar</button>
-          <button type="button" disabled={!ready} onClick={onConfirm} aria-describedby={reprint ? warningId : undefined}>
+          <button type="button" disabled={!ready} onClick={()=>onConfirm(includeDanfe)} aria-describedby={reprint ? warningId : undefined}>
             {preview.individual?'Confirmar reimpressão individual':(reprint ? 'Confirmar reimpressão' : 'Confirmar impressão')+' do '+(from > 0 ? 'restante do lote' : 'lote completo')}
           </button>
         </div>

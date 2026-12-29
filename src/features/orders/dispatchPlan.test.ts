@@ -169,7 +169,7 @@ it('a Zebra só solicita ZPL II e ignora PDF extra na resposta',async()=>{
   const zpl2=label('55'),pdf=btoa('%PDF-1.4 visual');
   invoke.mockResolvedValue({data:{results:[{shipment:'55',orders:[{id:'55'}],zpl2,pdf}]}});
   const batch=await printPages('org','label',parcels,()=>true,()=>{});
-  expect(batch).toEqual({pages:[zpl2]});
+  expect(batch).toEqual({pages:[zpl2],documents:[undefined]});
   expect(invoke.mock.calls[0][1].body).not.toHaveProperty('preview');
   expect(invoke.mock.calls[0][1].body).toMatchObject({format:'zpl2',shipments:['55']});
 });
@@ -177,6 +177,6 @@ it('a Zebra só solicita ZPL II e ignora PDF extra na resposta',async()=>{
 it('confere o envio do QR da etiqueta antes de aceitar o ZPL',()=>{
   const parcel=plan([sale('123','Manta')]).parcels[0];
   const check=(id:string)=>checkBlock(parcel,[{shipment:'123',orders:[{id:'123',pack:null}],zpl2:label(id)}],'label');
-  expect(check('123')).toBe(label('123'));
+  expect(check('123')).toEqual({label:label('123')});
   expect(()=>check('456')).toThrow(/divergente/);
 });

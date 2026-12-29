@@ -4,7 +4,7 @@ const maxBytes=2_000_000;
 
 // The ML zpl2 endpoint can return either raw commands or a ZIP with an additional PDF.
 function extract(bytes:Uint8Array){
-  if(bytes[0]!==0x50||bytes[1]!==0x4b)return bytes;
+  if(bytes[0]!==0x50||bytes[1]!==0x4b)return [bytes];
   const names=new Set<string>();
   let expanded=0;
   const files=unzipSync(bytes,{filter:entry=>{
@@ -16,29 +16,35 @@ function extract(bytes:Uint8Array){
   }});
   const labels=Object.values(files).filter(data=>data.length<=maxBytes&&
     new TextDecoder().decode(data).includes('^XA'));
-  if(labels.length!==1)throw Error('ambiguous_label');
-  return labels[0];
+  return labels;
 }
 
 export function zplBytes(encoded:string){
   return Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
 }
 
-export function unpackZpl(encoded:string){
+function formats(encoded:string,limit:number){
   try{
     if(!encoded||encoded.length>Math.ceil(maxBytes/3)*4)throw Error();
-    let bytes=extract(zplBytes(encoded));
-    if(bytes[0]===239&&bytes[1]===187&&bytes[2]===191)bytes=bytes.subarray(3);
-    if(!bytes.length||bytes.length>maxBytes)throw Error();
-    // Keep the provider's code page, graphics and delimiters intact.
-    let raw='';
-    for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
-    if(!/^\s*\^XA/.test(raw)||!raw.trimEnd().endsWith('^XZ')||
-      raw.split('^XA').length!==raw.split('^XZ').length)throw Error();
-    return btoa(raw);
+    const files=extract(zplBytes(encoded));
+    if(!files.length||files.length>limit)throw Error();
+    return files.map(bytes=>{
+      if(bytes[0]===239&&bytes[1]===187&&bytes[2]===191)bytes=bytes.subarray(3);
+      if(!bytes.length||bytes.length>maxBytes)throw Error();
+      // Inspect text without re-encoding the provider's graphics or code page.
+      let raw='';
+      for(let i=0;i<bytes.length;i+=16384)raw+=String.fromCharCode(...bytes.subarray(i,i+16384));
+      if(!/^\s*\^XA/.test(raw)||!raw.trimEnd().endsWith('^XZ')||
+        raw.split('^XA').length!==raw.split('^XZ').length)throw Error();
+      return raw;
+    });
   }catch{
     throw Error('O Mercado Livre não retornou uma etiqueta ZPL II válida para este envio.');
   }
+}
+
+export function unpackZpl(encoded:string){
+  return btoa(formats(encoded,1)[0]);
 }
 
 function positiveId(value:unknown){
@@ -71,9 +77,7 @@ function shipmentField(field:string,shipment:string,barcode:string){
   return true;
 }
 
-// Mercado Envios may append a DANFE SIMPLIFICADO to the shipping label in
-// the same .txt. Discard only a distinct trailing fiscal format with a matching
-// printed access key and Code 128. Unknown or extra labels must still fail.
+// Only accept a simplified DANFE with a matching printed and barcoded access key.
 function isDanfe(format:string){
   const commands=format.split('^').slice(1);
   if(commands.some(c=>!/^(XA|XZ|CI|MC|FO|FT|FH|FD|FS|FB|A0|GB|BY|BC)/.test(c))||
@@ -84,19 +88,70 @@ function isDanfe(format:string){
     fields.some(f=>/^CHAVE DE ACESSO:?$/i.test(f))&&!fields.some(f=>f.includes('{'));
 }
 
-export function shippingZpl(encoded:string,shipment:string){
-  const raw=atob(unpackZpl(encoded));
-  const last=raw.lastIndexOf('^XA');
-  const prefix=raw.slice(0,last);
-  const appendix=raw.slice(last);
-  const separate=prefix.trimEnd().endsWith('^XZ')&&appendix.indexOf('^XZ')===appendix.trimEnd().length-3&&isDanfe(appendix);
-  const label=btoa(separate?prefix:raw);
+export type ShippingDocument={kind:'declaration'|'danfe';page:string};
+
+function declaration(format:string,shipment:string){
+  // A declaration is a document, never a second shipping barcode or a copy command.
+  if(/\^B(?!Y)|\^SN|\^GFA/.test(format))return false;
+  const fields:string[]=[];
+  const decoder=new TextDecoder(format.includes('^CI28')?'utf-8':'windows-1252');
+  for(const match of format.matchAll(/(?:\^FH([^^\r\n]?)[\r\n\s]*)?\^FD([^^]*)\^FS/g)){
+    const bytes=match[1]===undefined?match[2]:decodeField(match[2],match[1]||'_');
+    const decoded=decoder.decode(Uint8Array.from(bytes,c=>c.charCodeAt(0)));
+    const text=decoded.normalize('NFD').replace(/\p{M}/gu,'').toUpperCase().trim();
+    if(text.includes('{')||text.includes('DANFE'))return false;
+
+    fields.push(text);
+  }
+  const text=fields.join(' ').replace(/\s+/g,' ');
+  for(const id of text.matchAll(/\b(?:ENVIO|SHIPMENT_ID)\s*[:#-]?\s*(\d+)/g)){
+    if(id[1]!==shipment)return false;
+  }
+  return /\bDECLARACAO DE CONTEUDO\b/.test(text)&&/\bREMETENTE\b/.test(text)&&
+    /\bDESTINATARIO\b/.test(text)&&/\b(DESCRICAO|IDENTIFICACAO DOS BENS|QUANTIDADE|QTD|VALOR)\b/.test(text);
+}
+
+function documentKind(raw:string,shipment:string):ShippingDocument['kind']|undefined{
+  if(!raw.trimStart().startsWith('^XA')||raw.indexOf('^XZ')!==raw.trimEnd().length-3||
+    raw.indexOf('^XA')!==raw.lastIndexOf('^XA'))return;
+  if(isDanfe(raw))return 'danfe';
+  if(declaration(raw,shipment))return 'declaration';
+}
+
+// Each ML request is for exactly one shipment. Keep the two validated pages
+// together, regardless of the order of the files inside that shipment's ZIP.
+export function shippingZpl(encoded:string,shipment:string):{label:string;document?:ShippingDocument}{
+  const files=formats(encoded,2);
+  let raw=files[0],extra=files[1];
+  if(extra&&documentKind(raw,shipment))[raw,extra]=[extra,raw];
+  if(!extra){
+    const last=raw.lastIndexOf('^XA');
+    if(last>0&&raw.slice(0,last).trimEnd().endsWith('^XZ')&&documentKind(raw.slice(last),shipment)){
+      extra=raw.slice(last);
+      raw=raw.slice(0,last);
+    }
+  }
+  const label=btoa(raw);
   checkZplShipment(label,shipment);
-  return label;
+  if(!extra)return {label};
+  const kind=documentKind(extra,shipment);
+  if(!kind)throw Error('Segundo documento ZPL II inválido ou divergente.');
+  const page=btoa(extra);
+  validatePage(page,shipment,true);
+  return {label,document:{kind,page}};
+}
+
+function decodeField(arg:string,hex:string){
+  return arg.replace(new RegExp('\\x'+hex.charCodeAt(0).toString(16)+'([\\da-fA-F]{2})','g'),
+    (_,pair)=>String.fromCharCode(parseInt(pair,16)));
 }
 
 // Full can import multiple labels per file. Only dispatch requires one per shipment.
 export function checkZplShipment(encoded:string,shipment:string){
+  validatePage(encoded,shipment,false);
+}
+
+function validatePage(encoded:string,shipment:string,document:boolean){
   try{
     if(!positiveId(shipment)||encoded.length>Math.ceil(maxBytes/3)*4)throw Error();
     const raw=atob(encoded);
@@ -128,8 +183,7 @@ export function checkZplShipment(encoded:string,shipment:string){
       }else if(code==='FD'){
         if(commands[i+1]?.slice(0,2)!=='FS')throw Error();
         // Decode ^FH only for inspection. The original bytes go to WritePrinter.
-        const field=hex?arg.replace(new RegExp('\\x'+hex.charCodeAt(0).toString(16)+'([\\da-fA-F]{2})','g'),
-          (_,pair)=>String.fromCharCode(parseInt(pair,16))):arg;
+        const field=hex?decodeField(arg,hex):arg;
         if(shipmentField(field,shipment,barcode))confirmed=true;
         printable=true;
       }else if(/^(SN|G[BCDES])$/.test(code)||code==='GF'&&arg.startsWith('A,')){
@@ -138,7 +192,8 @@ export function checkZplShipment(encoded:string,shipment:string){
         !/^(CI|LH|LL|LS|LT|PW|PO|PM|FW|FO|FT|FP|FR|FB|FX|TB|CF|LR|A[0-9A-Z])$/.test(code))throw Error();
     }
     if(inside||labels!==1)throw Error();
-    if(confirmed)return;
+    if(document&&confirmed)throw Error();
+    if(document||confirmed)return;
   }catch{
     throw Error('Etiqueta ZPL II inválida ou divergente. Confira o envio no Mercado Livre.');
   }

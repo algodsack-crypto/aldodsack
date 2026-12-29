@@ -39,6 +39,12 @@ function respond(_fn:string,{body}:Request){
     })),
   }))}};
 }
+const declaration=(shipment:string)=>btoa('^XA^FDDECLARACAO DE CONTEUDO^FS^FDREMETENTE^FS^FDDESTINATARIO^FS^FDDESCRICAO^FS^FDProduto '+shipment+'^FS^XZ');
+function respondWithDeclarations(fn:string,args:Request){
+  const answer=respond(fn,args);
+  for(const row of answer.data.results)row.zpl2=btoa(atob(row.zpl2)+atob(declaration(row.shipment)));
+  return answer;
+}
 function jobs(kind:string):string[][]{
   return native.mock.calls.filter(([cmd,args])=>cmd==='dispatch_print'&&args.kind===(kind==='sheet'?'sheet_pdf':kind)&&args.pages.length)
     .map(([,args])=>kind==='sheet'?args.pages.map((p:string)=>atob(p).slice(5)):args.pages);
@@ -73,13 +79,13 @@ it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro b
   const data=orders(n===33?35:n),states=agenda(data);
   if(n===33){states['34'].shipmentId='32';states['35'].shipmentId='33'}
   // In a large lot Mercado Envios may append a second fiscal format to each label.
+  const danfe=(id:string)=>{
+    const key=id.padStart(44,'0');
+    return '^XA^FDChave de acesso^FS^FD'+key+'^FS^BCN,150,Y,N,N^FD>;'+key+'^FS^FDDANFE SIMPLIFICADO^FS^XZ';
+  };
   if(n===320)api.mockImplementation((fn,args)=>{
     const answer=respond(fn,args);
-    for(const row of answer.data.results){
-      const key=row.shipment.padStart(44,'0');
-      const danfe='^XA^FDChave de acesso^FS^FD'+key+'^FS^BCN,150,Y,N,N^FD>;'+key+'^FS^FDDANFE SIMPLIFICADO^FS^XZ';
-      row.zpl2=btoa(atob(row.zpl2)+danfe);
-    }
+    for(const row of answer.data.results)row.zpl2=btoa(atob(row.zpl2)+danfe(row.shipment));
     return answer;
   });
   const v=setup(data,states);
@@ -90,17 +96,64 @@ it.each([1,33,50,51,100,101,133,286,320])('confere %i envios antes do primeiro b
   expect(native.mock.calls.some(([cmd])=>cmd==='dispatch_pdf_preview')).toBe(false);
   expect(api.mock.calls.every(([,args])=>args.body.format==='zpl2'&&!('preview' in args.body))).toBe(true);
   expect(jobs('label')).toEqual([]);
+  const physical=n===320?n*2:n;
   expect(native.mock.calls.filter(([cmd])=>cmd==='dispatch_validate').map(([,args])=>args.pages.length))
-    .toEqual(Array.from({length:Math.ceil(n/50)},(_,i)=>Math.min(50,n-i*50)));
+    .toEqual(Array.from({length:Math.ceil(physical/50)},(_,i)=>Math.min(50,physical-i*50)));
   expect(v.result.current.lot?.keys).toHaveLength(n);
   await act(()=>v.result.current.confirmPrint());
   const sequence=data.slice(0,n).map(r=>r.id);
-  expect(jobs('label').map(batch=>batch.length)).toEqual(Array.from({length:Math.ceil(n/5)},(_,i)=>Math.min(5,n-i*5)));
-  expect(jobs('label').flat()).toEqual(sequence.map(zpl));
+  const size=n===320?4:5;
+  expect(jobs('label').map(batch=>batch.length)).toEqual(Array.from({length:Math.ceil(physical/size)},(_,i)=>Math.min(size,physical-i*size)));
+  expect(jobs('label').flat()).toEqual(n===320?sequence.flatMap(id=>[zpl(id),btoa(danfe(id))]):sequence.map(zpl));
   expect(v.result.current.lot?.label).toBe(n);
   await print(v,'sheet');
   expect(jobs('sheet').flat().join(',')).toBe(sequence.map((id,i)=>(i+1)+'='+id).join(','));
   expect(v.result.current.lot?.sheet).toBe(Math.ceil(n/8));
+});
+
+it('mantém etiqueta e declaração juntas em blocos de até cinco páginas mesmo com a resposta invertida',async()=>{
+  api.mockImplementation(respondWithDeclarations);
+  const v=setup(orders(5));
+  await print(v,'label');
+  expect(jobs('label')).toEqual([
+    [zpl('1'),declaration('1'),zpl('2'),declaration('2')],
+    [zpl('3'),declaration('3'),zpl('4'),declaration('4')],
+    [zpl('5'),declaration('5')],
+  ]);
+  expect(v.result.current.lot?.label).toBe(5);
+  await print(v,'sheet');
+  expect(jobs('sheet')).toEqual([['1=1,2=2,3=3,4=4,5=5']]);
+});
+
+it('retoma no primeiro envio não confirmado quando falha o segundo bloco de etiquetas com declaração',async()=>{
+  api.mockImplementation(respondWithDeclarations);
+  native.mockImplementation((cmd,args)=>{
+    if(cmd==='dispatch_print'&&args.kind==='label'&&args.pages[0]===zpl('3'))return Promise.reject('Sem resposta');
+    return spool(cmd,args);
+  });
+  const v=setup(orders(5));
+  await print(v,'label');
+  expect(v.result.current.lot).toMatchObject({label:2,uncertain:'label',pending:{from:2,end:4}});
+  expect(jobs('label')).toHaveLength(2);
+  native.mockImplementation(spool);
+  vi.spyOn(window,'confirm').mockReturnValue(true);
+  act(()=>v.result.current.resolveJob(false));
+  await print(v,'label');
+  expect(jobs('label').slice(2)).toEqual([
+    [zpl('3'),declaration('3'),zpl('4'),declaration('4')],
+    [zpl('5'),declaration('5')],
+  ]);
+  expect(v.result.current.lot?.label).toBe(5);
+});
+
+it('reimprime só a etiqueta e a declaração da posição escolhida sem avançar o lote',async()=>{
+  api.mockImplementation(respondWithDeclarations);
+  const v=setup();
+  await print(v,'label');
+  const before=jobs('label').length;
+  await print(v,'label',2);
+  expect(jobs('label').slice(before)).toEqual([[zpl('2'),declaration('2')]]);
+  expect(v.result.current.lot).toMatchObject({label:3,sheet:0});
 });
 
 it.each(['label','sheet'] as const)('mantém o final 7555 em 13º após resposta 16 antes de 13, reinício e novas vendas, começando por %s',async first=>{
@@ -300,4 +353,34 @@ it('Brother entrega o mesmo PDF da prévia e mantém o lote mesmo se o ZPL da po
   expect(v.result.current.preview?.error).toContain('#001');
   expect(jobs('label')).toEqual([]);
   expect(v.result.current.lot).toMatchObject({id:lot,label:0,sheet:3});
+});
+
+it('permite omitir o DANFE sem perder as declarações em um lote misto',async()=>{
+  const key='1'.repeat(44);
+  const danfe='^XA^FDChave de acesso^FS^FD'+key+'^FS^BCN,150,Y,N,N^FD>;'+key+'^FS^FDDANFE SIMPLIFICADO^FS^XZ';
+  api.mockImplementation((fn,args)=>{
+    const answer=respond(fn,args);
+    for(const row of answer.data.results){
+      const extra=row.shipment==='1'?danfe:row.shipment==='2'?atob(declaration('2')):'';
+      row.zpl2=btoa(atob(row.zpl2)+extra);
+    }
+    return answer;
+  });
+  const v=setup();
+  await ready(v);
+  await act(()=>v.result.current.print('label'));
+  expect(v.result.current.preview).toMatchObject({total:3,danfes:1,declarations:1});
+  await act(()=>v.result.current.confirmPrint(false));
+  expect(jobs('label')).toEqual([[zpl('1'),zpl('2'),declaration('2'),zpl('3')]]);
+});
+
+it('mostra a posição do envio quando o validador nativo recusa a segunda folha',async()=>{
+  api.mockImplementation(respondWithDeclarations);
+  native.mockImplementation((cmd,args)=>cmd==='dispatch_validate'&&args.pages[0]===zpl('26')?
+    Promise.reject('Arquivo 4 inválido'):spool(cmd,args));
+  const v=setup(orders(27));
+  await ready(v);
+  await act(()=>v.result.current.print('label'));
+  expect(v.result.current.preview?.error).toContain('#027');
+  expect(jobs('label')).toEqual([]);
 });

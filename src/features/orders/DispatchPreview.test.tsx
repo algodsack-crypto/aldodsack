@@ -143,3 +143,16 @@ it('mantém o foco no diálogo, cancela com Escape durante a preparação e devo
   unmount();
   expect(document.activeElement).toBe(trigger);
 });
+
+it('distingue folhas físicas, documentos e posições e permite excluir somente o DANFE',()=>{
+  const onConfirm=vi.fn();
+  render(<DispatchPreview preview={{...preview,verified:true,count:4,total:4,from:1,danfes:1,declarations:1}}
+    onCancel={vi.fn()} onConfirm={onConfirm}/>);
+  expect(screen.getByText('5 folhas ZPL II')).toBeTruthy();
+  expect(screen.getByText('1 declaração de conteúdo')).toBeTruthy();
+  expect(screen.getByText(/1 envio sem segunda folha/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('checkbox',{name:/Incluir 1 DANFE simplificado/}));
+  expect(screen.getByText('4 folhas ZPL II')).toBeTruthy();
+  fireEvent.click(confirmButton());
+  expect(onConfirm).toHaveBeenCalledWith(false);
+});
