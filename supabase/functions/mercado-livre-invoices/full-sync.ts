@@ -5,15 +5,21 @@ import { collectFull } from './full-api.ts';
 import { collectSales,dayOf,type Cursor } from './full-orders.ts';
 import { shipmentSchedule } from './agenda.ts';
 
-type State=Cursor & {offset?:number;lastOps?:string;opsByCode?:Record<string,string>;lastListing?:string;lastInventory?:string;reportDay?:string};
+type State=Cursor & {opsUntil?:number;opsFailures?:number;offset?:number;lastOps?:string;opsByCode?:Record<string,string>;lastListing?:string;lastInventory?:string;reportDay?:string};
 export async function syncFull(db:Database,org:string,account:string,cycle:string,seller:string,
   api:(path:string)=>Promise<Response>,state:State) {
   const now=Date.now(),today=dayOf(now),yesterday=dayOf(now-86400000);
-  let stopped=false;
+  let stopped=false,opsUntil=0;
+  const operationCount=(state.opsUntil??0)>now?0:state.opsFailures?1:4;
   async function get(path:string){
     if(stopped||Date.now()-now>95000)throw Error('limit');
     const res=await api(path);
-    if(res.status===429||res.status===401)stopped=true;
+    // A quota on the movement report must not freeze independent order and inventory cursors.
+    if(res.status===429&&path.startsWith('/stock/fulfillment/operations/')){
+      const retry=res.headers.get('Retry-After')??'';
+      const until=/^\d+$/.test(retry)?now+Number(retry)*1000:Date.parse(retry);
+      opsUntil=Math.max(Number.isFinite(until)?until:0,now+Math.min(3600000,270000*2**Math.min(4,state.opsFailures??0)));
+    }else if(res.status===429||res.status===401)stopped=true;
     return res;
   }
   const listings=await db`select l.external_listing_id id from public.listings l
@@ -22,15 +28,15 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
   const inventory=await db`select i.inventory from (
     select inventory from ml_private.full_stock where org=${org} and account=${account}
     union select inventory from ml_private.full_items where org=${org} and account=${account} and inventory is not null
-    ) i order by i.inventory<=${state.lastInventory??''},i.inventory limit 16`;
+    ) i order by coalesce((${db.json(state.opsByCode??{})}::jsonb->>i.inventory),'') asc,i.inventory<=${state.lastInventory??''},i.inventory limit 16`;
   const prior=state.opsByCode??{};
-  const start=dayOf(now-14*86400000);
-  const since=inventory.length<16?start:inventory.reduce((date,row)=>{
+  const start=dayOf(now-7*86400000);
+  const since=inventory.length<operationCount?start:inventory.slice(0,operationCount).reduce((date,row)=>{
     const last=prior[row.inventory];
     return !last||last<dayOf(now-50*86400000)?(date<start?date:start):last<date?last:date;
   },yesterday);
   const collected=await collectFull({seller,get,listings:listings.map(r=>r.id),
-    inventories:inventory.map(r=>r.inventory),discover:true,offset:state.offset??0,
+    inventories:inventory.map(r=>r.inventory),discover:true,operationCount,offset:state.offset??0,
     since,today,scroll:null});
   const sales=stopped?{orders:[],next:state,errors:[]}:await collectSales(seller,get,state,now);
   const errors=new Set([...collected.errors,...sales.errors]);
@@ -40,10 +46,16 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
     next.lastListing=listings.at(-1)?.id??'';
     next.lastInventory=inventory.at(-1)?.inventory??'';
   }
+  if(opsUntil){
+    next.opsFailures=(state.opsFailures??0)+1;
+    next.opsUntil=opsUntil;
+  }
   if(!stopped&&!collected.errors.some(e=>e.startsWith('operations:'))){
+    delete next.opsFailures;
+    delete next.opsUntil;
     next.lastOps=today;
     next.opsByCode={...prior};
-    for(const row of collected.stocks)next.opsByCode[row.inventory]=today;
+    for(const row of collected.stocks.slice(0,operationCount))next.opsByCode[row.inventory]=today;
   }
   const {items,plans,stocks,operations}=collected;
   const unique=<T>(rows:T[],key:(row:T)=>string)=>Array.from(new Map(rows.map(row=>[key(row),row])).values());
