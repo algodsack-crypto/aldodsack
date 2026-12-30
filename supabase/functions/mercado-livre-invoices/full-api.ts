@@ -202,7 +202,7 @@ export async function collectFull(input:Input):Promise<Full>{
     output.offset=offset+rows.length<total?offset+rows.length:0;
   });
 
-  if(stopped)return output;
+  if(stopped||input.operationCount===0)return output;
 
   try{
     check(date(since)<date(today) && Date.parse(today)-Date.parse(since)<=60*86400000);
@@ -213,7 +213,6 @@ export async function collectFull(input:Input):Promise<Full>{
   // Only request movements of inventory codes confirmed by the seller's stock endpoint.
   // A scroll expires after five minutes, so finish paging in this invocation.
   const codes=output.stocks.slice(0,input.operationCount).map(s=>s.inventory);
-  if(input.operationCount===0){fail('operations',429);return output;}
   if(input.discover&&!codes.length)return output;
   for(let n=0;n<6&&!stopped;n++){
     const params=new URLSearchParams({seller_id:seller,date_from:since,date_to:today,limit:'100'});

@@ -27,18 +27,22 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
   const listings=await db`select l.external_listing_id id from public.listings l
     where (l.organization_id,l.channel,l.account_id)=(${org},'ML',${account})
     order by l.external_listing_id<=${state.lastListing??''},l.external_listing_id limit 60`;
+  // Rotate all stock codes even when the movement report is throttled. Sort only
+  // inside the selected page for the report, never move the stock cursor with it.
   const inventory=await db`select i.inventory from (
     select inventory from ml_private.full_stock where org=${org} and account=${account}
     union select inventory from ml_private.full_items where org=${org} and account=${account} and inventory is not null
-    ) i order by coalesce((${db.json(state.opsByCode??{})}::jsonb->>i.inventory),'') asc,i.inventory<=${state.lastInventory??''},i.inventory limit 16`;
+    ) i order by i.inventory<=${state.lastInventory??''},i.inventory limit 16`;
   const prior=state.opsByCode??{};
+  const codes:string[]=inventory.map(r=>r.inventory);
+  if(operationCount)codes.sort((a,b)=>String(prior[a]??'').localeCompare(String(prior[b]??'')));
   const start=dayOf(now-7*86400000);
-  const since=inventory.length<operationCount?start:inventory.slice(0,operationCount).reduce((date,row)=>{
-    const last=prior[row.inventory]?.slice(0,10);
+  const since=codes.length<operationCount?start:codes.slice(0,operationCount).reduce((date,code)=>{
+    const last=prior[code]?.slice(0,10);
     return !last||last<dayOf(now-50*86400000)?(date<start?date:start):last<date?last:date;
   },yesterday);
   const collected=await collectFull({seller,get,listings:listings.map(r=>r.id),
-    inventories:inventory.map(r=>r.inventory),discover:true,operationCount,offset:state.offset??0,
+    inventories:codes,discover:true,operationCount,offset:state.offset??0,
     since,today,scroll:null});
   const sales=stopped?{orders:[],next:state,errors:[]}:await collectSales(seller,get,state,now);
   const errors=new Set([...collected.errors,...sales.errors]);
@@ -52,7 +56,7 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
     next.opsFailures=(state.opsFailures??0)+1;
     next.opsUntil=opsUntil;
   }
-  if(!stopped&&!collected.errors.some(e=>e.startsWith('operations:'))){
+  if(operationCount&&collected.stocks.length&&!stopped&&!collected.errors.some(e=>e.startsWith('operations:'))){
     delete next.opsFailures;
     delete next.opsUntil;
     next.lastOps=today;
@@ -133,12 +137,15 @@ export async function syncFull(db:Database,org:string,account:string,cycle:strin
     if(items.some(i=>i.observed))await db`update ml_private.full_control set alerts=${db.json(alerts)},
       cursor_state=cursor_state||jsonb_build_object('reportDay',${today}::text) where cycle=${cycle}`;
   }
-  return {errors:[...errors],total:stocks.length,observed:Boolean(stocks.length||items.length||operations.length||sales.orders.length)};
+  return {errors:[...errors],waitingForOperations:operationCount===0,total:stocks.length,observed:Boolean(stocks.length||items.length||operations.length||sales.orders.length)};
 }
 
-export async function finishFull(db:Database,cycle:string,result:{errors:string[];total:number;observed:boolean}){
+export async function finishFull(db:Database,cycle:string,result:{errors:string[];total:number;observed:boolean;waitingForOperations?:boolean}){
+  // Keep the partial-history notice on the FULL page. Only actual errors in this
+  // run count towards the automation log, never the intervening cooldown cycles.
+  const notices=result.waitingForOperations?[...result.errors,'operations:429']:result.errors;
   await db`with done as (
-    update ml_private.full_control set errors=${db.json(result.errors)},finished=now(),
+    update ml_private.full_control set errors=${db.json(notices)},finished=now(),
       successful=case when ${result.observed} or ${!result.errors.length} then now() else successful end
     where cycle=${cycle} and finished is null returning org,account)
     insert into ml_private.automation_log(org,account,kind,event,total,errors)
