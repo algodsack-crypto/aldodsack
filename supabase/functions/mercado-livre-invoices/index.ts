@@ -98,12 +98,17 @@ Deno.serve(async request=>{
         where m.org=${org} and a.status='connected' and not m.recovery order by m.account`;
       return json({accountIds:accounts.map(row=>row.account),through:Date.now()});
     }
+    // Only fetch the latest snapshot for each selected ERP order. Resolve cancellations
+    // after choosing the latest version, including for the snapshot-only branch below.
     const orders=scan?[]:await db`select o.id,o.external_order_id,o.marketplace_account_id,o.status::text,'order'::text source,
         s.kind snapshot_kind,s.payload->>'status' snapshot_status,s.payload->>'shipmentId' snapshot_shipment_id,s.payload->>'pack' snapshot_pack,
         to_jsonb(a) agenda
       from public.orders o
-      left join ml_private.fiscal_sales s on (s.org,s.account,s.id)=
-        (o.organization_id,o.marketplace_account_id,o.external_order_id)
+      left join lateral (
+        select f.kind,f.payload from ml_private.fiscal_sales f
+        where (f.org,f.account,f.id)=(o.organization_id,o.marketplace_account_id,o.external_order_id)
+        limit 1
+      ) s on true
       left join ml_private.fiscal_agenda a on (a.org,a.order_id)=(o.organization_id,o.id)
       where o.organization_id=${org} and o.channel='ML' and o.id=any(${ids}::uuid[])
       union all
