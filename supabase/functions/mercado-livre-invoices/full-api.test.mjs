@@ -224,7 +224,7 @@ test('limite do relatório não perde saldos e pausa só as operações',async()
         return new Response(null,{status:429});
       }
     });
-    assert.deepEqual(r.errors,['operations:429']);
+    assert.deepEqual(r.errors,operationCount?['operations:429']:[]);
     assert.equal(requests,operationCount);
     assert.equal(r.stocks.length,2);
   }
